@@ -1,6 +1,8 @@
 # Celestite
 
-最小 Tauri 2 + TypeScript + Vite 起点，不包含业务实现或前端框架。
+最小 Tauri 2 + SolidJS + TypeScript + Vite 起点，不包含业务实现。
+
+界面包含可折叠的示例文件树与内容占位区；点击文件切换当前路径，文件读取与编辑功能尚未接入。
 
 ## 开发
 

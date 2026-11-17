@@ -12,9 +12,14 @@
     "format": "prettier --write . ../src-tauri/*.json ../src-tauri/capabilities/*.json ../README.md",
     "format:check": "prettier --check . ../src-tauri/*.json ../src-tauri/capabilities/*.json ../README.md"
   },
+  "dependencies": {
+    "@solidjs/web": "2.0.0",
+    "solid-js": "2.0.0"
+  },
   "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.0",
     "prettier": "3.9.9",
-    "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "typescript": "~7.0.2",
+    "vite": "^8.3.8"
   }
 }
