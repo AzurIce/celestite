@@ -1,0 +1,20 @@
+{
+  "name": "celestite",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "bun run typecheck && vite build",
+    "preview": "vite preview",
+    "tauri": "cd .. && cargo tauri",
+    "format": "prettier --write . ../src-tauri/*.json ../src-tauri/capabilities/*.json ../README.md",
+    "format:check": "prettier --check . ../src-tauri/*.json ../src-tauri/capabilities/*.json ../README.md"
+  },
+  "devDependencies": {
+    "prettier": "3.9.9",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}

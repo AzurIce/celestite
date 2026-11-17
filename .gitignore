@@ -1,0 +1,12 @@
+.direnv/
+node_modules/
+.cache/
+test-results/
+dist/
+target/
+/result
+/result-*
+/gen/
+/src-tauri/gen/
+/.celestite-state/
+/.delta/
