@@ -8,6 +8,7 @@ import type {
   NoteDocument,
   TreeNode,
 } from "../types";
+import { renderFileTypeIcon, renderFolderTypeIcon } from "./FileIcons";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -116,8 +117,9 @@ function InlineCreateRow(props: InlineCreateRowProps) {
   return (
     <div
       class="tree-row tree-row-editing"
-      style={{ "padding-left": `${8 + props.depth * 14}px` }}
+      style={{ "padding-left": `${6 + props.depth * 14}px` }}
     >
+      <span class="tree-chevron-slot" />
       <span class="tree-icon">
         <Show when={props.kind === "folder"} fallback={<FileIcon />}>
           <FolderIcon />
@@ -207,7 +209,7 @@ export function FileTree(props: FileTreeProps) {
                       props.selectedFolder === node.path &&
                       props.activeDocId === null,
                   }}
-                  style={{ "padding-left": `${8 + depth() * 14}px` }}
+                  style={{ "padding-left": `${6 + depth() * 14}px` }}
                   role="treeitem"
                   tabindex={0}
                   aria-expanded={isExpanded() ? "true" : "false"}
@@ -246,10 +248,16 @@ export function FileTree(props: FileTreeProps) {
                   onDrop={(e) => props.onDropOnFolder(e, node.path)}
                   onDragEnd={() => props.onDragEndItem()}
                 >
-                  <span class="tree-icon">
-                    <Show when={isExpanded()} fallback={<ChevronRightIcon />}>
-                      <ChevronDownIcon />
+                  <span class="tree-chevron-slot">
+                    <Show
+                      when={isExpanded()}
+                      fallback={<ChevronRightIcon size={12} />}
+                    >
+                      <ChevronDownIcon size={12} />
                     </Show>
+                  </span>
+                  <span class="tree-icon">
+                    {renderFolderTypeIcon(isExpanded())}
                   </span>
                   <Show
                     when={isRenaming()}
@@ -273,7 +281,7 @@ export function FileTree(props: FileTreeProps) {
                   <div class="tree-children">
                     <span
                       class="tree-guide"
-                      style={{ left: `${15 + depth() * 14}px` }}
+                      style={{ left: `${12 + depth() * 14}px` }}
                     />
                     <FileTree
                       nodes={node.children}
@@ -327,7 +335,7 @@ export function FileTree(props: FileTreeProps) {
                 "is-active": isActive(),
                 "is-dragging": isDragging(),
               }}
-              style={{ "padding-left": `${8 + depth() * 14}px` }}
+              style={{ "padding-left": `${6 + depth() * 14}px` }}
               role="treeitem"
               tabindex={0}
               aria-selected={isActive() ? "true" : "false"}
@@ -362,9 +370,8 @@ export function FileTree(props: FileTreeProps) {
               onDrop={(e) => props.onDropOnFolder(e, node.folder)}
               onDragEnd={() => props.onDragEndItem()}
             >
-              <span class="tree-icon">
-                <FileIcon />
-              </span>
+              <span class="tree-chevron-slot" />
+              <span class="tree-icon">{renderFileTypeIcon(node.name)}</span>
               <Show
                 when={isRenaming()}
                 fallback={<span class="tree-label">{node.name}</span>}

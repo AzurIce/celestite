@@ -1,0 +1,168 @@
+import type { JSX } from "@solidjs/web";
+import { getFileExtension } from "../store/workspace";
+import { FileIcon, FolderIcon } from "./Icons";
+
+interface FileIconProps {
+  size?: number;
+}
+
+const defaultSize = 14;
+
+export function FolderOpenIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2 5a1 1 0 0 1 1-1h2.7l1.2 1.35h4.85a1 1 0 0 1 1 1v.9H4.15a1 1 0 0 0-.96.72L2 12V5Z" />
+      <path d="M2.2 12.25 3.65 7.7a.75.75 0 0 1 .72-.52h9.38a.65.65 0 0 1 .62.84l-1.3 4.23a1 1 0 0 1-.95.7H3.15a.95.95 0 0 1-.95-.7Z" />
+    </svg>
+  );
+}
+
+export function FileMarkdownIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M5.25 11.75V8.5l1.65 1.85L8.55 8.5v3.25" />
+      <path d="M10.5 8.5v3.25" />
+    </svg>
+  );
+}
+
+export function FileTextIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M5.25 8.75h5.5M5.25 11.25h3.75" />
+    </svg>
+  );
+}
+
+export function FileCodeIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M6.5 8.5 5 10l1.5 1.5M9.5 8.5 11 10l-1.5 1.5" />
+    </svg>
+  );
+}
+
+export function FileBracesIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M6.4 8.25c-.55 0-.75.25-.75.7v.55c0 .3-.2.5-.55.5.35 0 .55.2.55.5v.55c0 .45.2.7.75.7" />
+      <path d="M9.6 8.25c.55 0 .75.25.75.7v.55c0 .3.2.5.55.5-.35 0-.55.2-.55.5v.55c0 .45-.2.7-.75.7" />
+    </svg>
+  );
+}
+
+export function FileImageIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.5" />
+      <circle cx="6" cy="6.25" r="1" />
+      <path d="m2.75 11.25 3.1-3.1 2.4 2.4 1.9-1.9 3.1 3.1" />
+    </svg>
+  );
+}
+
+type IconRenderer = () => JSX.Element;
+
+const EXTENSION_ICONS: Record<string, IconRenderer> = {
+  md: () => <FileMarkdownIcon />,
+  markdown: () => <FileMarkdownIcon />,
+  txt: () => <FileTextIcon />,
+  log: () => <FileTextIcon />,
+  ts: () => <FileCodeIcon />,
+  tsx: () => <FileCodeIcon />,
+  js: () => <FileCodeIcon />,
+  jsx: () => <FileCodeIcon />,
+  mjs: () => <FileCodeIcon />,
+  cjs: () => <FileCodeIcon />,
+  rs: () => <FileCodeIcon />,
+  py: () => <FileCodeIcon />,
+  go: () => <FileCodeIcon />,
+  sh: () => <FileCodeIcon />,
+  nix: () => <FileCodeIcon />,
+  not: () => <FileCodeIcon />,
+  css: () => <FileCodeIcon />,
+  html: () => <FileCodeIcon />,
+  json: () => <FileBracesIcon />,
+  toml: () => <FileBracesIcon />,
+  yaml: () => <FileBracesIcon />,
+  yml: () => <FileBracesIcon />,
+  xml: () => <FileBracesIcon />,
+  png: () => <FileImageIcon />,
+  jpg: () => <FileImageIcon />,
+  jpeg: () => <FileImageIcon />,
+  webp: () => <FileImageIcon />,
+  gif: () => <FileImageIcon />,
+  svg: () => <FileImageIcon />,
+};
+
+export function renderFileTypeIcon(fileName: string): JSX.Element {
+  const ext = getFileExtension(fileName);
+  const renderer = EXTENSION_ICONS[ext];
+  return renderer ? renderer() : <FileIcon />;
+}
+
+export function renderFolderTypeIcon(expanded: boolean): JSX.Element {
+  return expanded ? <FolderOpenIcon /> : <FolderIcon />;
+}

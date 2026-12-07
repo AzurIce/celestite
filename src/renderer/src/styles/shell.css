@@ -393,7 +393,7 @@ input:focus-visible,
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   padding-right: 8px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
@@ -403,6 +403,16 @@ input:focus-visible,
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
+}
+
+.tree-chevron-slot {
+  width: 12px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .tree-row:hover {
