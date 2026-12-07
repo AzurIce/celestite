@@ -1,4 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
+import type { GitFileStatus } from "@shared/ipc";
 import { isDocDirty } from "../store/workspace";
 import type {
   ContextMenuTarget,
@@ -20,7 +21,7 @@ interface InlineInputProps {
   initialValue: string;
   placeholder: string;
   selectStem?: boolean;
-  onCommit: (value: string) => boolean;
+  onCommit: (value: string) => boolean | Promise<boolean>;
   onCancel: () => void;
 }
 
@@ -42,7 +43,7 @@ function InlineNameInput(props: InlineInputProps) {
     }
   });
 
-  const commit = () => {
+  const commit = async () => {
     if (settled) return;
     const trimmed = (inputEl?.value ?? value()).trim();
     if (!trimmed) {
@@ -50,10 +51,10 @@ function InlineNameInput(props: InlineInputProps) {
       props.onCancel();
       return;
     }
-    const ok = props.onCommit(trimmed);
-    if (ok) {
-      settled = true;
-    } else {
+    settled = true;
+    const ok = await props.onCommit(trimmed);
+    if (!ok) {
+      settled = false;
       setInvalid(true);
       inputEl?.focus();
     }
@@ -82,7 +83,7 @@ function InlineNameInput(props: InlineInputProps) {
         e.stopPropagation();
         if (e.key === "Enter") {
           e.preventDefault();
-          commit();
+          void commit();
         } else if (e.key === "Escape") {
           e.preventDefault();
           cancel();
@@ -96,11 +97,12 @@ function InlineNameInput(props: InlineInputProps) {
           cancel();
           return;
         }
-        if (!props.onCommit(trimmed)) {
-          cancel();
-        } else {
-          settled = true;
-        }
+        settled = true;
+        void Promise.resolve(props.onCommit(trimmed)).then((ok) => {
+          if (!ok) {
+            props.onCancel();
+          }
+        });
       }}
     />
   );
@@ -109,7 +111,7 @@ function InlineNameInput(props: InlineInputProps) {
 interface InlineCreateRowProps {
   kind: "file" | "folder";
   depth: number;
-  onCommit: (name: string) => boolean;
+  onCommit: (name: string) => boolean | Promise<boolean>;
   onCancel: () => void;
 }
 
@@ -145,15 +147,19 @@ interface FileTreeProps {
   inlineRename: InlineRenameState | null;
   dragItem: DragPayload | null;
   dropTarget: string | null;
+  getGitStatus: (path: string) => GitFileStatus | undefined;
   parentPath?: string;
   depth?: number;
   onToggleFolder: (path: string) => void;
   onSelectFolder: (path: string) => void;
   onSelectFile: (docId: string, folder: string) => void;
-  onCommitCreate: (name: string) => boolean;
+  onCommitCreate: (name: string) => boolean | Promise<boolean>;
   onCancelCreate: () => void;
   onStartRename: (target: InlineRenameState) => void;
-  onCommitRename: (target: InlineRenameState, name: string) => boolean;
+  onCommitRename: (
+    target: InlineRenameState,
+    name: string,
+  ) => boolean | Promise<boolean>;
   onCancelRename: () => void;
   onOpenContextMenu: (e: MouseEvent, target: ContextMenuTarget) => void;
   onDragStartItem: (payload: DragPayload) => void;
@@ -193,6 +199,7 @@ export function FileTree(props: FileTreeProps) {
             const isDragging = () =>
               props.dragItem?.kind === "folder" &&
               props.dragItem.path === node.path;
+            const git = () => props.getGitStatus(node.path);
 
             return (
               <div
@@ -208,6 +215,10 @@ export function FileTree(props: FileTreeProps) {
                     "is-selected-folder":
                       props.selectedFolder === node.path &&
                       props.activeDocId === null,
+                    "git-added": git() === "added",
+                    "git-modified": git() === "modified",
+                    "git-conflict": git() === "conflict",
+                    "git-ignored": git() === "ignored",
                   }}
                   style={{ "padding-left": `${6 + depth() * 14}px` }}
                   role="treeitem"
@@ -293,6 +304,7 @@ export function FileTree(props: FileTreeProps) {
                       inlineRename={props.inlineRename}
                       dragItem={props.dragItem}
                       dropTarget={props.dropTarget}
+                      getGitStatus={props.getGitStatus}
                       parentPath={node.path}
                       depth={depth() + 1}
                       onToggleFolder={props.onToggleFolder}
@@ -327,6 +339,7 @@ export function FileTree(props: FileTreeProps) {
             const d = doc();
             return d ? isDocDirty(d) : false;
           };
+          const git = () => props.getGitStatus(node.path);
 
           return (
             <div
@@ -334,6 +347,10 @@ export function FileTree(props: FileTreeProps) {
                 "tree-row": true,
                 "is-active": isActive(),
                 "is-dragging": isDragging(),
+                "git-added": git() === "added",
+                "git-modified": git() === "modified",
+                "git-conflict": git() === "conflict",
+                "git-ignored": git() === "ignored",
               }}
               style={{ "padding-left": `${6 + depth() * 14}px` }}
               role="treeitem"

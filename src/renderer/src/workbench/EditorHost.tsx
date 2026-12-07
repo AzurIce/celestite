@@ -45,10 +45,29 @@ export function EditorHost(props: EditorHostProps) {
         keyed
         fallback={
           <div class="editor-empty">
-            <p class="editor-empty-title">No file open</p>
-            <p class="editor-empty-hint">
-              Select a file from the explorer or right-click to create one
-            </p>
+            <Show
+              when={props.workspace.rootPath() !== null}
+              fallback={
+                <>
+                  <p class="editor-empty-title">No folder open</p>
+                  <p class="editor-empty-hint">
+                    Open a local folder to browse and edit files
+                  </p>
+                  <button
+                    type="button"
+                    class="subtle-btn editor-empty-action"
+                    onClick={() => void props.workspace.pickWorkspaceFolder()}
+                  >
+                    Open folder
+                  </button>
+                </>
+              }
+            >
+              <p class="editor-empty-title">No file open</p>
+              <p class="editor-empty-hint">
+                Select a file from the explorer or right-click to create one
+              </p>
+            </Show>
           </div>
         }
       >

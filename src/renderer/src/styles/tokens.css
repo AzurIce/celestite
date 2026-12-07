@@ -26,6 +26,11 @@
   --indicator: #18181b;
   --indicator-soft: rgba(24, 24, 27, 0.36);
 
+  /* Toned-down semantic git colors (only on file tree labels) */
+  --git-added: #2d7a47;
+  --git-modified: #9a6715;
+  --git-conflict: #b83737;
+
   /* Shadows — neutral and minimal, only for floating modal */
   --shadow-modal:
     0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
@@ -79,6 +84,10 @@
 
   --indicator: #ececee;
   --indicator-soft: rgba(236, 236, 238, 0.36);
+
+  --git-added: #6cc288;
+  --git-modified: #d8a64f;
+  --git-conflict: #e06c6c;
 
   --shadow-modal:
     0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);

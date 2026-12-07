@@ -15,10 +15,7 @@ import { createTabManager } from "./workbench/tabs";
 export default function App() {
   const workspace = createWorkspaceState();
   const resolver = createEditorResolver(EDITOR_PROVIDERS);
-  const tabs = createTabManager(resolver, workspace, [
-    "readme",
-    "architecture",
-  ]);
+  const tabs = createTabManager(resolver, workspace);
   const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
 
   const applyResolvedTheme = (mode: "system" | "light" | "dark") => {
@@ -43,6 +40,18 @@ export default function App() {
   );
 
   onSettled(() => {
+    const unsubSwitch = workspace.onWorkspaceSwitched(() => {
+      tabs.closeAllTabs();
+    });
+    const unsubRemoved = workspace.onDocsRemoved((ids) => {
+      tabs.closeTabsForDocs(ids);
+    });
+    const unsubWatch = window.celestite.onWorkspaceChanged(() => {
+      void workspace.refreshFromDisk();
+    });
+
+    void workspace.initialize();
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
@@ -54,6 +63,9 @@ export default function App() {
       } else if (key === "e") {
         e.preventDefault();
         tabs.cycleActiveTabEditor();
+      } else if (key === "o") {
+        e.preventDefault();
+        void workspace.pickWorkspaceFolder();
       } else if (key === "s") {
         e.preventDefault();
         tabs.saveActiveTab();
@@ -67,7 +79,12 @@ export default function App() {
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      unsubSwitch();
+      unsubRemoved();
+      unsubWatch();
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   });
 
   const hasLeftViews = () => layout.docks.left.viewIds.length > 0;

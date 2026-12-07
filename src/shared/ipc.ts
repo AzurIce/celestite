@@ -1,6 +1,19 @@
 export const IPC_CHANNELS = {
   PING: "app:ping",
   GET_VERSIONS: "app:get-versions",
+  WORKSPACE_INIT: "workspace:init",
+  WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
+  WORKSPACE_OPEN: "workspace:open",
+  WORKSPACE_REMOVE_RECENT: "workspace:remove-recent",
+  WORKSPACE_GIT_STATUS: "workspace:git-status",
+  WORKSPACE_CHANGED: "workspace:changed",
+  FS_LIST_DIR: "fs:list-dir",
+  FS_READ_FILE: "fs:read-file",
+  FS_WRITE_FILE: "fs:write-file",
+  FS_CREATE_FILE: "fs:create-file",
+  FS_CREATE_FOLDER: "fs:create-folder",
+  FS_RENAME_ENTRY: "fs:rename-entry",
+  FS_DELETE_ENTRY: "fs:delete-entry",
 } as const;
 
 export interface AppVersions {
@@ -10,7 +23,63 @@ export interface AppVersions {
   platform: string;
 }
 
+export interface WorkspaceEntry {
+  kind: "file" | "folder";
+  /** POSIX-style path relative to workspace root, e.g. "notes/arch.md" */
+  path: string;
+  name: string;
+  /** Parent folder relative path, "" for root */
+  folder: string;
+}
+
+export type GitFileStatus = "added" | "modified" | "conflict" | "ignored";
+
+export interface GitStatusSnapshot {
+  isRepo: boolean;
+  /** Direct file & propagated ancestor folder statuses by relative path */
+  statuses: Record<string, GitFileStatus>;
+  /** Folder paths ignored by git (descendants inherit "ignored") */
+  ignoredDirs: string[];
+  /** Untracked folder paths (descendants inherit "added") */
+  untrackedDirs: string[];
+}
+
+export interface RecentWorkspace {
+  path: string;
+  name: string;
+  displayPath: string;
+  lastOpenedAt: number;
+}
+
+export interface WorkspaceSnapshot {
+  rootPath: string;
+  name: string;
+  displayPath: string;
+  /** Top-level entries of the workspace root (subfolders load lazily) */
+  entries: WorkspaceEntry[];
+  git: GitStatusSnapshot;
+  recent: RecentWorkspace[];
+}
+
+export interface WorkspaceInitResult {
+  workspace: WorkspaceSnapshot | null;
+  recent: RecentWorkspace[];
+}
+
 export interface CelestiteApi {
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
+  getInitialWorkspace: () => Promise<WorkspaceInitResult>;
+  pickWorkspaceFolder: () => Promise<WorkspaceSnapshot | null>;
+  openWorkspace: (dirPath: string) => Promise<WorkspaceSnapshot | null>;
+  removeRecentWorkspace: (dirPath: string) => Promise<RecentWorkspace[]>;
+  getGitStatus: () => Promise<GitStatusSnapshot>;
+  onWorkspaceChanged: (listener: () => void) => () => void;
+  listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
+  readFile: (relPath: string) => Promise<string>;
+  writeFile: (relPath: string, content: string) => Promise<void>;
+  createFile: (relPath: string) => Promise<void>;
+  createFolder: (relPath: string) => Promise<void>;
+  renameEntry: (oldRelPath: string, newRelPath: string) => Promise<void>;
+  deleteEntry: (relPath: string) => Promise<void>;
 }

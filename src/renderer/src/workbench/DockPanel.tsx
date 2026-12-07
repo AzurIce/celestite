@@ -3,6 +3,7 @@ import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
 import type { TabManager } from "./tabs";
 import type { DockSide } from "./types";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 interface DockPanelProps {
   side: DockSide;
@@ -89,12 +90,10 @@ export function DockPanel(props: DockPanelProps) {
           >
             <div class="dock-panel-header">
               <Show when={props.showWorkspaceHeader}>
-                <div class="workspace-title">
-                  <span class="workspace-mark" />
-                  <span class="workspace-name">
-                    {props.workspace.workspaceName}
-                  </span>
-                </div>
+                <WorkspaceSwitcher
+                  workspace={props.workspace}
+                  side={props.side}
+                />
               </Show>
             </div>
 

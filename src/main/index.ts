@@ -1,8 +1,10 @@
 import { join } from "node:path";
 import { app, BrowserWindow, ipcMain, nativeTheme, shell } from "electron";
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
+import { registerWorkspaceIpc, WorkspaceService } from "./workspace";
 
 const isDev = !app.isPackaged;
+const workspaceService = new WorkspaceService();
 
 function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PING, (_event, message: string): string => {
@@ -17,6 +19,8 @@ function registerIpcHandlers(): void {
       platform: process.platform,
     };
   });
+
+  registerWorkspaceIpc(workspaceService);
 }
 
 function createMainWindow(): BrowserWindow {
@@ -66,6 +70,10 @@ void app.whenReady().then(() => {
       createMainWindow();
     }
   });
+});
+
+app.on("before-quit", () => {
+  workspaceService.dispose();
 });
 
 app.on("window-all-closed", () => {

@@ -1,0 +1,627 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import {
+  IPC_CHANNELS,
+  type GitFileStatus,
+  type GitStatusSnapshot,
+  type RecentWorkspace,
+  type WorkspaceEntry,
+  type WorkspaceInitResult,
+  type WorkspaceSnapshot,
+} from "@shared/ipc";
+
+const execFileAsync = promisify(execFile);
+
+const MAX_RECENT = 10;
+const TEMP_PREFIX = ".celestite-tmp-";
+
+const EMPTY_GIT_STATUS: GitStatusSnapshot = {
+  isRepo: false,
+  statuses: {},
+  ignoredDirs: [],
+  untrackedDirs: [],
+};
+
+const GIT_STATUS_WEIGHT: Record<GitFileStatus, number> = {
+  ignored: 0,
+  added: 1,
+  modified: 2,
+  conflict: 3,
+};
+
+interface PersistedWorkspaceState {
+  lastOpened: string | null;
+  recent: RecentWorkspace[];
+}
+
+function formatDisplayPath(absPath: string): string {
+  const home = homedir();
+  if (absPath === home) return "~";
+  if (absPath.startsWith(home + sep)) {
+    return `~/${absPath
+      .slice(home.length + 1)
+      .split(sep)
+      .join("/")}`;
+  }
+  return absPath;
+}
+
+function getStateFilePath(): string {
+  return join(app.getPath("userData"), "recent-workspaces.json");
+}
+
+async function isDirectory(dirPath: string): Promise<boolean> {
+  try {
+    const info = await stat(dirPath);
+    return info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function exists(targetPath: string): Promise<boolean> {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadPersistedState(): Promise<PersistedWorkspaceState> {
+  try {
+    const raw = await readFile(getStateFilePath(), "utf8");
+    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceState>;
+    const recent = Array.isArray(parsed.recent)
+      ? parsed.recent
+          .filter(
+            (item): item is RecentWorkspace =>
+              Boolean(item) && typeof item.path === "string",
+          )
+          .map((item) => ({
+            path: item.path,
+            name: item.name || basename(item.path) || item.path,
+            displayPath: formatDisplayPath(item.path),
+            lastOpenedAt:
+              typeof item.lastOpenedAt === "number" ? item.lastOpenedAt : 0,
+          }))
+      : [];
+    return {
+      lastOpened:
+        typeof parsed.lastOpened === "string" ? parsed.lastOpened : null,
+      recent: recent.slice(0, MAX_RECENT),
+    };
+  } catch {
+    return { lastOpened: null, recent: [] };
+  }
+}
+
+async function savePersistedState(
+  state: PersistedWorkspaceState,
+): Promise<void> {
+  const filePath = getStateFilePath();
+  await mkdir(dirname(filePath), { recursive: true });
+  await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
+}
+
+function parseRelSegments(relPath: string): string[] {
+  const normalized = relPath.trim();
+  if (!normalized || normalized.includes("\0") || normalized.includes("\\")) {
+    throw new Error(`Invalid relative path: ${relPath}`);
+  }
+  const segments = normalized.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`Unsafe relative path segment in: ${relPath}`);
+    }
+  }
+  return segments;
+}
+
+async function resolveInsideRoot(
+  rootRealPath: string,
+  relPath: string,
+  allowRoot = false,
+): Promise<string> {
+  if (allowRoot && relPath.trim() === "") {
+    return rootRealPath;
+  }
+
+  const segments = parseRelSegments(relPath);
+  const candidate = resolve(rootRealPath, ...segments);
+  if (candidate !== rootRealPath && !candidate.startsWith(rootRealPath + sep)) {
+    throw new Error("Path escapes workspace root");
+  }
+
+  let checkPath = candidate;
+  while (checkPath !== rootRealPath) {
+    if (await exists(checkPath)) {
+      const real = await realpath(checkPath);
+      if (real !== rootRealPath && !real.startsWith(rootRealPath + sep)) {
+        throw new Error("Symlink escapes workspace root");
+      }
+      break;
+    }
+    const parent = dirname(checkPath);
+    if (parent === checkPath) break;
+    checkPath = parent;
+  }
+
+  return candidate;
+}
+
+/**
+ * Reads a single directory level (lazy explorer loading — matches Zed / `ls -a`).
+ * Resolves symlinks so symlinked files and directories appear accurately.
+ */
+async function listDirectoryEntries(
+  rootRealPath: string,
+  relFolder: string,
+): Promise<WorkspaceEntry[]> {
+  const absDir = await resolveInsideRoot(rootRealPath, relFolder, true);
+  let dirents;
+  try {
+    dirents = await readdir(absDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const entries: WorkspaceEntry[] = [];
+  for (const dirent of dirents) {
+    const name = dirent.name;
+    if (name.startsWith(TEMP_PREFIX)) continue;
+
+    const relPath = relFolder ? `${relFolder}/${name}` : name;
+    let kind: "file" | "folder" | null = null;
+
+    if (dirent.isDirectory()) {
+      kind = "folder";
+    } else if (dirent.isFile()) {
+      kind = "file";
+    } else if (dirent.isSymbolicLink()) {
+      try {
+        const targetStat = await stat(join(absDir, name));
+        if (targetStat.isDirectory()) kind = "folder";
+        else if (targetStat.isFile()) kind = "file";
+      } catch {
+        kind = null;
+      }
+    }
+
+    if (kind) {
+      entries.push({
+        kind,
+        path: relPath,
+        name,
+        folder: relFolder,
+      });
+    }
+  }
+
+  return entries;
+}
+
+function classifyGitXY(xy: string): GitFileStatus | null {
+  if (xy === "!!") return "ignored";
+  if (xy === "??") return "added";
+
+  const x = xy[0];
+  const y = xy[1];
+  const isConflict =
+    x === "U" ||
+    y === "U" ||
+    (x === "A" && y === "A") ||
+    (x === "D" && y === "D");
+  if (isConflict || x === "D" || y === "D") {
+    return "conflict";
+  }
+  if (x === "A" || y === "A") {
+    return "added";
+  }
+  if (
+    x === "M" ||
+    y === "M" ||
+    x === "R" ||
+    y === "R" ||
+    x === "C" ||
+    y === "C" ||
+    x === "T" ||
+    y === "T"
+  ) {
+    return "modified";
+  }
+  return null;
+}
+
+function mergeStatus(
+  current: GitFileStatus | undefined,
+  incoming: GitFileStatus,
+): GitFileStatus {
+  if (!current) return incoming;
+  return GIT_STATUS_WEIGHT[incoming] > GIT_STATUS_WEIGHT[current]
+    ? incoming
+    : current;
+}
+
+async function computeGitStatus(
+  rootRealPath: string,
+): Promise<GitStatusSnapshot> {
+  let prefix = "";
+  try {
+    const res = await execFileAsync(
+      "git",
+      ["-C", rootRealPath, "rev-parse", "--show-prefix"],
+      { maxBuffer: 1024 * 1024, timeout: 4000 },
+    );
+    prefix = res.stdout.trim();
+  } catch {
+    return EMPTY_GIT_STATUS;
+  }
+
+  let raw = "";
+  try {
+    const res = await execFileAsync(
+      "git",
+      [
+        "-C",
+        rootRealPath,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--ignored=matching",
+      ],
+      { maxBuffer: 16 * 1024 * 1024, timeout: 8000 },
+    );
+    raw = res.stdout;
+  } catch {
+    return { ...EMPTY_GIT_STATUS, isRepo: true };
+  }
+
+  const statuses: Record<string, GitFileStatus> = {};
+  const ignoredDirs: string[] = [];
+  const untrackedDirs: string[] = [];
+
+  // Always dim `.git` itself when present at the repo root
+  if (prefix === "") {
+    statuses[".git"] = "ignored";
+    ignoredDirs.push(".git");
+  }
+
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.length < 4) continue;
+
+    const xy = token.slice(0, 2);
+    const repoRelPath = token.slice(3);
+
+    // Rename / copy entries in `-z` output are followed by an extra source path token
+    if (xy[0] === "R" || xy[0] === "C") {
+      i += 1;
+    }
+
+    const status = classifyGitXY(xy);
+    if (!status) continue;
+
+    let relPath = repoRelPath;
+    if (prefix) {
+      if (!relPath.startsWith(prefix)) continue;
+      relPath = relPath.slice(prefix.length);
+    }
+
+    const isDirEntry = relPath.endsWith("/");
+    const cleanPath = isDirEntry ? relPath.slice(0, -1) : relPath;
+    if (!cleanPath) continue;
+
+    statuses[cleanPath] = mergeStatus(statuses[cleanPath], status);
+
+    if (isDirEntry) {
+      if (status === "ignored") {
+        ignoredDirs.push(cleanPath);
+      } else if (status === "added") {
+        untrackedDirs.push(cleanPath);
+      }
+    }
+
+    // Propagate non-ignored changes upward to ancestor folders (like Zed / VS Code)
+    if (status !== "ignored") {
+      const parts = cleanPath.split("/");
+      let acc = "";
+      for (let j = 0; j < parts.length - 1; j++) {
+        acc = acc ? `${acc}/${parts[j]}` : parts[j];
+        statuses[acc] = mergeStatus(statuses[acc], status);
+      }
+    }
+  }
+
+  return {
+    isRepo: true,
+    statuses,
+    ignoredDirs,
+    untrackedDirs,
+  };
+}
+
+function findCliWorkspaceDir(): string | null {
+  const args = process.argv.slice(app.isPackaged ? 1 : 2);
+  for (const arg of args) {
+    if (!arg || arg.startsWith("-")) continue;
+    return resolve(arg);
+  }
+  return null;
+}
+
+export class WorkspaceService {
+  private rootRealPath: string | null = null;
+  private watcher: FSWatcher | null = null;
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private suppressWatchUntil = 0;
+
+  private markSelfMutation(): void {
+    this.suppressWatchUntil = Date.now() + 300;
+  }
+
+  private stopWatcher(): void {
+    if (this.notifyTimer) {
+      clearTimeout(this.notifyTimer);
+      this.notifyTimer = null;
+    }
+    if (this.watcher) {
+      this.watcher.close();
+      this.watcher = null;
+    }
+  }
+
+  private startWatcher(rootPath: string): void {
+    this.stopWatcher();
+    try {
+      this.watcher = watch(rootPath, (_eventType, filename) => {
+        if (Date.now() < this.suppressWatchUntil) return;
+        if (typeof filename === "string" && filename.startsWith(TEMP_PREFIX)) {
+          return;
+        }
+        if (this.notifyTimer) clearTimeout(this.notifyTimer);
+        this.notifyTimer = setTimeout(() => {
+          for (const win of BrowserWindow.getAllWindows()) {
+            win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED);
+          }
+        }, 300);
+      });
+      this.watcher.on("error", () => {
+        this.stopWatcher();
+      });
+    } catch {
+      this.watcher = null;
+    }
+  }
+
+  private requireRoot(): string {
+    if (!this.rootRealPath) {
+      throw new Error("No workspace folder is currently open");
+    }
+    return this.rootRealPath;
+  }
+
+  async openWorkspace(dirPath: string): Promise<WorkspaceSnapshot | null> {
+    const abs = resolve(dirPath);
+    if (!(await isDirectory(abs))) return null;
+
+    const real = await realpath(abs);
+    this.rootRealPath = real;
+    this.startWatcher(real);
+
+    const state = await loadPersistedState();
+    const entry: RecentWorkspace = {
+      path: real,
+      name: basename(real) || real,
+      displayPath: formatDisplayPath(real),
+      lastOpenedAt: Date.now(),
+    };
+    const nextRecent = [
+      entry,
+      ...state.recent.filter((item) => item.path !== real),
+    ].slice(0, MAX_RECENT);
+
+    await savePersistedState({
+      lastOpened: real,
+      recent: nextRecent,
+    });
+
+    const [entries, git] = await Promise.all([
+      listDirectoryEntries(real, ""),
+      computeGitStatus(real),
+    ]);
+
+    return {
+      rootPath: real,
+      name: entry.name,
+      displayPath: entry.displayPath,
+      entries,
+      git,
+      recent: nextRecent,
+    };
+  }
+
+  async getInitialWorkspace(): Promise<WorkspaceInitResult> {
+    const cliDir = findCliWorkspaceDir();
+    if (cliDir && (await isDirectory(cliDir))) {
+      const snapshot = await this.openWorkspace(cliDir);
+      if (snapshot) {
+        return { workspace: snapshot, recent: snapshot.recent };
+      }
+    }
+
+    const state = await loadPersistedState();
+    if (state.lastOpened && (await isDirectory(state.lastOpened))) {
+      const snapshot = await this.openWorkspace(state.lastOpened);
+      if (snapshot) {
+        return { workspace: snapshot, recent: snapshot.recent };
+      }
+    }
+
+    return { workspace: null, recent: state.recent };
+  }
+
+  async pickWorkspaceFolder(): Promise<WorkspaceSnapshot | null> {
+    const win = BrowserWindow.getFocusedWindow() ?? undefined;
+    const options: Electron.OpenDialogOptions = {
+      properties: ["openDirectory", "createDirectory"],
+      title: "Open folder",
+    };
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return this.openWorkspace(result.filePaths[0]);
+  }
+
+  async removeRecentWorkspace(dirPath: string): Promise<RecentWorkspace[]> {
+    const state = await loadPersistedState();
+    const nextRecent = state.recent.filter((item) => item.path !== dirPath);
+    const nextLastOpened =
+      state.lastOpened === dirPath ? null : state.lastOpened;
+    await savePersistedState({
+      lastOpened: nextLastOpened,
+      recent: nextRecent,
+    });
+    return nextRecent;
+  }
+
+  async listDir(relFolder: string): Promise<WorkspaceEntry[]> {
+    return listDirectoryEntries(this.requireRoot(), relFolder);
+  }
+
+  async getGitStatus(): Promise<GitStatusSnapshot> {
+    if (!this.rootRealPath) return EMPTY_GIT_STATUS;
+    return computeGitStatus(this.rootRealPath);
+  }
+
+  async readFileContent(relPath: string): Promise<string> {
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    return readFile(abs, "utf8");
+  }
+
+  async writeFileContent(relPath: string, content: string): Promise<void> {
+    const root = this.requireRoot();
+    const abs = await resolveInsideRoot(root, relPath);
+    const dir = dirname(abs);
+    const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
+    this.markSelfMutation();
+    try {
+      await writeFile(tmp, content, "utf8");
+      await rename(tmp, abs);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  async createEmptyFile(relPath: string): Promise<void> {
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    this.markSelfMutation();
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, "", { encoding: "utf8", flag: "wx" });
+  }
+
+  async createDirectory(relPath: string): Promise<void> {
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    if (await exists(abs)) {
+      throw new Error(`Directory already exists: ${relPath}`);
+    }
+    this.markSelfMutation();
+    await mkdir(abs, { recursive: true });
+  }
+
+  async renameOrMoveEntry(
+    oldRelPath: string,
+    newRelPath: string,
+  ): Promise<void> {
+    const root = this.requireRoot();
+    const oldAbs = await resolveInsideRoot(root, oldRelPath);
+    const newAbs = await resolveInsideRoot(root, newRelPath);
+    if (oldAbs === newAbs) return;
+    if (await exists(newAbs)) {
+      throw new Error(`Destination already exists: ${newRelPath}`);
+    }
+    this.markSelfMutation();
+    await mkdir(dirname(newAbs), { recursive: true });
+    await rename(oldAbs, newAbs);
+  }
+
+  async deleteEntry(relPath: string): Promise<void> {
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    this.markSelfMutation();
+    try {
+      await shell.trashItem(abs);
+    } catch {
+      await rm(abs, { recursive: true });
+    }
+  }
+
+  dispose(): void {
+    this.stopWatcher();
+  }
+}
+
+export function registerWorkspaceIpc(service: WorkspaceService): void {
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_INIT, () =>
+    service.getInitialWorkspace(),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_PICK_FOLDER, () =>
+    service.pickWorkspaceFolder(),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN, (_event, dirPath: string) =>
+    service.openWorkspace(dirPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_REMOVE_RECENT,
+    (_event, dirPath: string) => service.removeRecentWorkspace(dirPath),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_GIT_STATUS, () =>
+    service.getGitStatus(),
+  );
+  ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, (_event, relFolder: string) =>
+    service.listDir(relFolder),
+  );
+  ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, (_event, relPath: string) =>
+    service.readFileContent(relPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FS_WRITE_FILE,
+    (_event, relPath: string, content: string) =>
+      service.writeFileContent(relPath, content),
+  );
+  ipcMain.handle(IPC_CHANNELS.FS_CREATE_FILE, (_event, relPath: string) =>
+    service.createEmptyFile(relPath),
+  );
+  ipcMain.handle(IPC_CHANNELS.FS_CREATE_FOLDER, (_event, relPath: string) =>
+    service.createDirectory(relPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FS_RENAME_ENTRY,
+    (_event, oldRelPath: string, newRelPath: string) =>
+      service.renameOrMoveEntry(oldRelPath, newRelPath),
+  );
+  ipcMain.handle(IPC_CHANNELS.FS_DELETE_ENTRY, (_event, relPath: string) =>
+    service.deleteEntry(relPath),
+  );
+}

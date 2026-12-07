@@ -1,9 +1,11 @@
 import { createMemo, createSignal, createStore } from "solid-js";
-import {
-  SEED_DOCUMENTS,
-  SEED_FOLDERS,
-  WORKSPACE_NAME,
-} from "../data/seedWorkspace";
+import type {
+  GitFileStatus,
+  GitStatusSnapshot,
+  RecentWorkspace,
+  WorkspaceEntry,
+  WorkspaceSnapshot,
+} from "@shared/ipc";
 import type {
   DragPayload,
   NoteDocument,
@@ -11,6 +13,13 @@ import type {
   TreeFolder,
   TreeNode,
 } from "../types";
+
+const EMPTY_GIT: GitStatusSnapshot = {
+  isRepo: false,
+  statuses: {},
+  ignoredDirs: [],
+  untrackedDirs: [],
+};
 
 export function getDocPath(doc: NoteDocument): string {
   return doc.folder ? `${doc.folder}/${doc.name}` : doc.name;
@@ -33,7 +42,7 @@ export function getBaseName(path: string): string {
 }
 
 export function isDocDirty(doc: NoteDocument): boolean {
-  return doc.content !== doc.savedContent;
+  return doc.loaded && doc.content !== doc.savedContent;
 }
 
 function normalizeName(raw: string): string {
@@ -48,6 +57,10 @@ function isValidSegment(name: string): boolean {
     !name.includes("/") &&
     !name.includes("\\")
   );
+}
+
+function isSameOrDescendant(path: string, ancestor: string): boolean {
+  return path === ancestor || path.startsWith(`${ancestor}/`);
 }
 
 function buildTree(
@@ -126,19 +139,39 @@ function buildTree(
 }
 
 export function createWorkspaceState() {
-  const [folders, setFolders] = createSignal<string[]>([...SEED_FOLDERS]);
-  const [documents, setDocuments] = createStore<NoteDocument[]>(
-    SEED_DOCUMENTS.map((d) => ({ ...d })),
-  );
+  const [rootPath, setRootPath] = createSignal<string | null>(null);
+  const [workspaceName, setWorkspaceName] = createSignal<string>("");
+  const [workspaceDisplayPath, setWorkspaceDisplayPath] =
+    createSignal<string>("");
+  const [recentWorkspaces, setRecentWorkspaces] = createSignal<
+    RecentWorkspace[]
+  >([]);
+  const [gitStatus, setGitStatus] = createSignal<GitStatusSnapshot>(EMPTY_GIT);
+  const [initialized, setInitialized] = createSignal(false);
+
+  const [folders, setFolders] = createSignal<string[]>([]);
+  const [documents, setDocuments] = createStore<NoteDocument[]>([]);
   const [expandedFolders, setExpandedFolders] = createSignal<
     Record<string, boolean>
-  >({
-    notes: true,
-    journal: true,
-  });
+  >({});
   const [themeMode, setThemeMode] = createSignal<ThemeMode>("system");
 
   let docSeq = 1;
+  const loadedFolders = new Set<string>();
+  const inflightDirLoads = new Map<string, Promise<void>>();
+  const inflightFileLoads = new Map<string, Promise<void>>();
+  const workspaceChangeListeners = new Set<() => void>();
+  const removedDocsListeners = new Set<(docIds: string[]) => void>();
+
+  const onWorkspaceSwitched = (listener: () => void) => {
+    workspaceChangeListeners.add(listener);
+    return () => workspaceChangeListeners.delete(listener);
+  };
+
+  const onDocsRemoved = (listener: (docIds: string[]) => void) => {
+    removedDocsListeners.add(listener);
+    return () => removedDocsListeners.delete(listener);
+  };
 
   const fileTree = createMemo<TreeNode[]>(() =>
     buildTree(folders(), documents),
@@ -146,6 +179,280 @@ export function createWorkspaceState() {
 
   const getDocument = (docId: string): NoteDocument | undefined =>
     documents.find((d) => d.id === docId);
+
+  const getGitStatus = (relPath: string): GitFileStatus | undefined => {
+    const git = gitStatus();
+    if (!git.isRepo) return undefined;
+
+    const direct = git.statuses[relPath];
+    if (direct) return direct;
+
+    for (const dir of git.ignoredDirs) {
+      if (isSameOrDescendant(relPath, dir)) return "ignored";
+    }
+    for (const dir of git.untrackedDirs) {
+      if (isSameOrDescendant(relPath, dir)) return "added";
+    }
+    return undefined;
+  };
+
+  const refreshGitStatus = async (): Promise<void> => {
+    if (!rootPath()) return;
+    try {
+      const next = await window.celestite.getGitStatus();
+      setGitStatus(next);
+    } catch {
+      // Ignore transient git errors (e.g. index.lock during external git command)
+    }
+  };
+
+  /**
+   * Reconciles direct children of `parentFolder` with fresh `listDir` entries,
+   * preserving nested loaded subtrees, doc IDs, and unsaved buffers.
+   */
+  const mergeDirectoryEntries = (
+    parentFolder: string,
+    entries: WorkspaceEntry[],
+  ) => {
+    const nextDirectFolders = new Set<string>();
+    const nextDirectFiles = new Map<string, WorkspaceEntry>();
+
+    for (const entry of entries) {
+      if (entry.kind === "folder") {
+        nextDirectFolders.add(entry.path);
+      } else {
+        nextDirectFiles.set(entry.path, entry);
+      }
+    }
+
+    const removedFolders: string[] = [];
+    setFolders((prev) => {
+      const kept: string[] = [];
+      for (const existing of prev) {
+        if (getParentFolder(existing) === parentFolder) {
+          if (nextDirectFolders.has(existing)) {
+            kept.push(existing);
+          } else {
+            removedFolders.push(existing);
+          }
+        } else {
+          kept.push(existing);
+        }
+      }
+
+      const filtered =
+        removedFolders.length > 0
+          ? kept.filter(
+              (f) => !removedFolders.some((rf) => isSameOrDescendant(f, rf)),
+            )
+          : kept;
+
+      const existingSet = new Set(filtered);
+      for (const f of nextDirectFolders) {
+        if (!existingSet.has(f)) {
+          filtered.push(f);
+        }
+      }
+      return filtered;
+    });
+
+    const existingDirectDocsByPath = new Map<string, NoteDocument>();
+    const removedDocIds: string[] = [];
+    const nextDocs: NoteDocument[] = [];
+
+    for (const doc of documents) {
+      if (
+        removedFolders.length > 0 &&
+        removedFolders.some((rf) => isSameOrDescendant(doc.folder, rf))
+      ) {
+        removedDocIds.push(doc.id);
+        continue;
+      }
+
+      if (doc.folder === parentFolder) {
+        const docPath = getDocPath(doc);
+        if (nextDirectFiles.has(docPath)) {
+          existingDirectDocsByPath.set(docPath, doc);
+          nextDocs.push({ ...doc });
+        } else {
+          removedDocIds.push(doc.id);
+        }
+      } else {
+        nextDocs.push({ ...doc });
+      }
+    }
+
+    for (const [filePath, entry] of nextDirectFiles) {
+      if (!existingDirectDocsByPath.has(filePath)) {
+        nextDocs.push({
+          id: `doc-${docSeq++}`,
+          name: entry.name,
+          folder: entry.folder,
+          loaded: false,
+          savedContent: "",
+          content: "",
+        });
+      }
+    }
+
+    setDocuments(() => nextDocs);
+    loadedFolders.add(parentFolder);
+
+    if (removedFolders.length > 0) {
+      for (const lf of Array.from(loadedFolders)) {
+        if (removedFolders.some((rf) => isSameOrDescendant(lf, rf))) {
+          loadedFolders.delete(lf);
+        }
+      }
+    }
+
+    if (removedDocIds.length > 0) {
+      for (const listener of removedDocsListeners) {
+        listener(removedDocIds);
+      }
+    }
+  };
+
+  const loadFolder = async (
+    folderPath: string,
+    force = false,
+  ): Promise<void> => {
+    if (!rootPath()) return;
+    if (!force && loadedFolders.has(folderPath)) return;
+
+    const inflight = inflightDirLoads.get(folderPath);
+    if (inflight) return inflight;
+
+    const expectedRoot = rootPath();
+    const task = window.celestite
+      .listDir(folderPath)
+      .then((entries) => {
+        if (rootPath() !== expectedRoot) return;
+        mergeDirectoryEntries(folderPath, entries);
+      })
+      .catch((err) => {
+        console.error("Failed to list folder:", folderPath, err);
+      })
+      .finally(() => {
+        inflightDirLoads.delete(folderPath);
+      });
+
+    inflightDirLoads.set(folderPath, task);
+    return task;
+  };
+
+  const applyWorkspaceSnapshot = (snapshot: WorkspaceSnapshot) => {
+    inflightDirLoads.clear();
+    inflightFileLoads.clear();
+    loadedFolders.clear();
+    loadedFolders.add("");
+
+    const rootFolders: string[] = [];
+    const rootDocs: NoteDocument[] = [];
+    for (const entry of snapshot.entries) {
+      if (entry.kind === "folder") {
+        rootFolders.push(entry.path);
+      } else {
+        rootDocs.push({
+          id: `doc-${docSeq++}`,
+          name: entry.name,
+          folder: entry.folder,
+          loaded: false,
+          savedContent: "",
+          content: "",
+        });
+      }
+    }
+
+    setRootPath(snapshot.rootPath);
+    setWorkspaceName(snapshot.name);
+    setWorkspaceDisplayPath(snapshot.displayPath);
+    setRecentWorkspaces(snapshot.recent);
+    setGitStatus(snapshot.git);
+    setFolders(rootFolders);
+    setDocuments(() => rootDocs);
+    setExpandedFolders({});
+
+    for (const listener of workspaceChangeListeners) {
+      listener();
+    }
+  };
+
+  const initialize = async () => {
+    try {
+      const result = await window.celestite.getInitialWorkspace();
+      setRecentWorkspaces(result.recent);
+      if (result.workspace) {
+        applyWorkspaceSnapshot(result.workspace);
+      }
+    } finally {
+      setInitialized(true);
+    }
+  };
+
+  const pickWorkspaceFolder = async (): Promise<boolean> => {
+    const snapshot = await window.celestite.pickWorkspaceFolder();
+    if (!snapshot) return false;
+    applyWorkspaceSnapshot(snapshot);
+    return true;
+  };
+
+  const openWorkspace = async (dirPath: string): Promise<boolean> => {
+    const snapshot = await window.celestite.openWorkspace(dirPath);
+    if (!snapshot) return false;
+    applyWorkspaceSnapshot(snapshot);
+    return true;
+  };
+
+  const removeRecentWorkspace = async (dirPath: string): Promise<void> => {
+    const updated = await window.celestite.removeRecentWorkspace(dirPath);
+    setRecentWorkspaces(updated);
+  };
+
+  const refreshFromDisk = async (): Promise<void> => {
+    if (!rootPath()) return;
+    const dirsToRefresh = [
+      "",
+      ...Object.entries(expandedFolders())
+        .filter(([, isOpen]) => isOpen)
+        .map(([dir]) => dir),
+    ];
+    await Promise.all([
+      ...dirsToRefresh.map((dir) => loadFolder(dir, true)),
+      refreshGitStatus(),
+    ]);
+  };
+
+  const ensureDocumentLoaded = async (docId: string): Promise<void> => {
+    const doc = getDocument(docId);
+    if (!doc || doc.loaded) return;
+
+    const inflight = inflightFileLoads.get(docId);
+    if (inflight) return inflight;
+
+    const relPath = getDocPath(doc);
+    const task = window.celestite
+      .readFile(relPath)
+      .then((content) => {
+        setDocuments((draft) => {
+          const target = draft.find((d) => d.id === docId);
+          if (target && !target.loaded) {
+            target.savedContent = content;
+            target.content = content;
+            target.loaded = true;
+          }
+        });
+      })
+      .catch((err) => {
+        console.error("Failed to read file:", relPath, err);
+      })
+      .finally(() => {
+        inflightFileLoads.delete(docId);
+      });
+
+    inflightFileLoads.set(docId, task);
+    return task;
+  };
 
   const hasFileCollision = (
     folder: string,
@@ -167,31 +474,46 @@ export function createWorkspaceState() {
   const expandAncestors = (folderPath: string) => {
     if (!folderPath) return;
     const parts = folderPath.split("/").filter(Boolean);
+    const toLoad: string[] = [];
     setExpandedFolders((prev) => {
       const next = { ...prev };
       let acc = "";
       for (const part of parts) {
         acc = acc ? `${acc}/${part}` : part;
         next[acc] = true;
+        toLoad.push(acc);
       }
       return next;
     });
+    for (const dir of toLoad) {
+      void loadFolder(dir);
+    }
   };
 
-  /** Creates a new file and returns its docId, or null if invalid/colliding. */
-  const createFile = (folder: string, rawName: string): string | null => {
+  const createFile = async (
+    folder: string,
+    rawName: string,
+  ): Promise<string | null> => {
+    if (!rootPath()) return null;
     const cleaned = normalizeName(rawName);
     if (!isValidSegment(cleaned)) return null;
 
     const name = cleaned.includes(".") ? cleaned : `${cleaned}.md`;
     if (hasFileCollision(folder, name)) return null;
 
-    const id = `doc-${Date.now()}-${docSeq++}`;
+    const relPath = folder ? `${folder}/${name}` : name;
+    try {
+      await window.celestite.createFile(relPath);
+    } catch {
+      return null;
+    }
 
+    const id = `doc-${docSeq++}`;
     const newDoc: NoteDocument = {
       id,
       name,
       folder,
+      loaded: true,
       savedContent: "",
       content: "",
     };
@@ -203,22 +525,39 @@ export function createWorkspaceState() {
       draft.push(newDoc);
     });
     expandAncestors(folder);
+    void refreshGitStatus();
     return id;
   };
 
-  const createFolder = (parentFolder: string, rawName: string): boolean => {
+  const createFolder = async (
+    parentFolder: string,
+    rawName: string,
+  ): Promise<boolean> => {
+    if (!rootPath()) return false;
     const cleaned = normalizeName(rawName);
     if (!isValidSegment(cleaned)) return false;
 
     const nextPath = parentFolder ? `${parentFolder}/${cleaned}` : cleaned;
     if (hasFolderCollision(nextPath)) return false;
 
+    try {
+      await window.celestite.createFolder(nextPath);
+    } catch {
+      return false;
+    }
+
     setFolders((prev) => [...prev, nextPath]);
+    loadedFolders.add(nextPath);
     expandAncestors(nextPath);
+    void refreshGitStatus();
     return true;
   };
 
-  const renameFile = (docId: string, rawName: string): boolean => {
+  const renameFile = async (
+    docId: string,
+    rawName: string,
+  ): Promise<boolean> => {
+    if (!rootPath()) return false;
     const target = documents.find((d) => d.id === docId);
     if (!target) return false;
 
@@ -227,22 +566,24 @@ export function createWorkspaceState() {
     if (cleaned === target.name) return true;
     if (hasFileCollision(target.folder, cleaned, docId)) return false;
 
+    const oldPath = getDocPath(target);
+    const newPath = target.folder ? `${target.folder}/${cleaned}` : cleaned;
+
+    try {
+      await window.celestite.renameEntry(oldPath, newPath);
+    } catch {
+      return false;
+    }
+
     setDocuments((draft) => {
       const doc = draft.find((d) => d.id === docId);
       if (doc) doc.name = cleaned;
     });
+    void refreshGitStatus();
     return true;
   };
 
-  const renameFolder = (oldPath: string, rawName: string): boolean => {
-    const cleaned = normalizeName(rawName);
-    if (!isValidSegment(cleaned)) return false;
-
-    const parent = getParentFolder(oldPath);
-    const newPath = parent ? `${parent}/${cleaned}` : cleaned;
-    if (newPath === oldPath) return true;
-    if (hasFolderCollision(newPath, oldPath)) return false;
-
+  const rewriteFolderPrefix = (oldPath: string, newPath: string) => {
     const prefix = `${oldPath}/`;
     const rewrite = (path: string): string => {
       if (path === oldPath) return newPath;
@@ -267,34 +608,81 @@ export function createWorkspaceState() {
       }
       return next;
     });
+
+    const nextLoaded = Array.from(loadedFolders).map(rewrite);
+    loadedFolders.clear();
+    for (const item of nextLoaded) loadedFolders.add(item);
+  };
+
+  const renameFolder = async (
+    oldPath: string,
+    rawName: string,
+  ): Promise<boolean> => {
+    if (!rootPath()) return false;
+    const cleaned = normalizeName(rawName);
+    if (!isValidSegment(cleaned)) return false;
+
+    const parent = getParentFolder(oldPath);
+    const newPath = parent ? `${parent}/${cleaned}` : cleaned;
+    if (newPath === oldPath) return true;
+    if (hasFolderCollision(newPath, oldPath)) return false;
+
+    try {
+      await window.celestite.renameEntry(oldPath, newPath);
+    } catch {
+      return false;
+    }
+
+    rewriteFolderPrefix(oldPath, newPath);
+    void refreshGitStatus();
     return true;
   };
 
-  /** Deletes a file and returns the removed docId. */
-  const deleteFile = (docId: string): string[] => {
+  const deleteFile = async (docId: string): Promise<string[]> => {
+    if (!rootPath()) return [];
+    const target = documents.find((d) => d.id === docId);
+    if (!target) return [];
+
+    try {
+      await window.celestite.deleteEntry(getDocPath(target));
+    } catch {
+      return [];
+    }
+
     setDocuments((draft) => draft.filter((d) => d.id !== docId));
+    void refreshGitStatus();
     return [docId];
   };
 
-  /** Deletes a folder and nested files, returning all removed docIds. */
-  const deleteFolder = (folderPath: string): string[] => {
-    const prefix = `${folderPath}/`;
-    const isInside = (path: string) =>
-      path === folderPath || path.startsWith(prefix);
+  const deleteFolder = async (folderPath: string): Promise<string[]> => {
+    if (!rootPath()) return [];
+    try {
+      await window.celestite.deleteEntry(folderPath);
+    } catch {
+      return [];
+    }
 
     const removedIds = documents
-      .filter((d) => isInside(d.folder))
+      .filter((d) => isSameOrDescendant(d.folder, folderPath))
       .map((d) => d.id);
 
-    setDocuments((draft) => draft.filter((d) => !isInside(d.folder)));
-    setFolders((prev) => prev.filter((f) => !isInside(f)));
+    setDocuments((draft) =>
+      draft.filter((d) => !isSameOrDescendant(d.folder, folderPath)),
+    );
+    setFolders((prev) =>
+      prev.filter((f) => !isSameOrDescendant(f, folderPath)),
+    );
     setExpandedFolders((prev) => {
       const next: Record<string, boolean> = {};
       for (const [key, val] of Object.entries(prev)) {
-        if (!isInside(key)) next[key] = val;
+        if (!isSameOrDescendant(key, folderPath)) next[key] = val;
       }
       return next;
     });
+    for (const lf of Array.from(loadedFolders)) {
+      if (isSameOrDescendant(lf, folderPath)) loadedFolders.delete(lf);
+    }
+    void refreshGitStatus();
     return removedIds;
   };
 
@@ -308,7 +696,7 @@ export function createWorkspaceState() {
     }
 
     const oldPath = drag.path;
-    if (targetFolder === oldPath || targetFolder.startsWith(`${oldPath}/`)) {
+    if (isSameOrDescendant(targetFolder, oldPath)) {
       return false;
     }
     if (getParentFolder(oldPath) === targetFolder) return false;
@@ -319,47 +707,43 @@ export function createWorkspaceState() {
     return true;
   };
 
-  const moveItem = (drag: DragPayload, targetFolder: string): boolean => {
-    if (!canMoveItem(drag, targetFolder)) return false;
+  const moveItem = async (
+    drag: DragPayload,
+    targetFolder: string,
+  ): Promise<boolean> => {
+    if (!rootPath() || !canMoveItem(drag, targetFolder)) return false;
 
     if (drag.kind === "file") {
+      const doc = documents.find((d) => d.id === drag.docId);
+      if (!doc) return false;
+      const oldPath = getDocPath(doc);
+      const newPath = targetFolder ? `${targetFolder}/${doc.name}` : doc.name;
+      try {
+        await window.celestite.renameEntry(oldPath, newPath);
+      } catch {
+        return false;
+      }
       setDocuments((draft) => {
-        const doc = draft.find((d) => d.id === drag.docId);
-        if (doc) doc.folder = targetFolder;
+        const target = draft.find((d) => d.id === drag.docId);
+        if (target) target.folder = targetFolder;
       });
       expandAncestors(targetFolder);
+      void refreshGitStatus();
       return true;
     }
 
     const oldPath = drag.path;
     const folderName = getBaseName(oldPath);
     const newPath = targetFolder ? `${targetFolder}/${folderName}` : folderName;
-    const prefix = `${oldPath}/`;
+    try {
+      await window.celestite.renameEntry(oldPath, newPath);
+    } catch {
+      return false;
+    }
 
-    const rewrite = (path: string): string => {
-      if (path === oldPath) return newPath;
-      if (path.startsWith(prefix)) {
-        return `${newPath}/${path.slice(prefix.length)}`;
-      }
-      return path;
-    };
-
-    setFolders((prev) => prev.map(rewrite));
-    setDocuments((draft) => {
-      for (const doc of draft) {
-        if (doc.folder === oldPath || doc.folder.startsWith(prefix)) {
-          doc.folder = rewrite(doc.folder);
-        }
-      }
-    });
-    setExpandedFolders((prev) => {
-      const next: Record<string, boolean> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        next[rewrite(key)] = val;
-      }
-      return next;
-    });
+    rewriteFolderPrefix(oldPath, newPath);
     expandAncestors(targetFolder);
+    void refreshGitStatus();
     return true;
   };
 
@@ -370,18 +754,33 @@ export function createWorkspaceState() {
     });
   };
 
-  const saveDocument = (docId: string) => {
+  const saveDocument = async (docId: string): Promise<boolean> => {
+    const doc = getDocument(docId);
+    if (!doc || !doc.loaded || !rootPath()) return false;
+    const contentToSave = doc.content;
+    try {
+      await window.celestite.writeFile(getDocPath(doc), contentToSave);
+    } catch (err) {
+      console.error("Failed to save file:", getDocPath(doc), err);
+      return false;
+    }
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
-      if (target) target.savedContent = target.content;
+      if (target) target.savedContent = contentToSave;
     });
+    void refreshGitStatus();
+    return true;
   };
 
   const toggleFolder = (folderPath: string) => {
+    const willExpand = !expandedFolders()[folderPath];
     setExpandedFolders((prev) => ({
       ...prev,
-      [folderPath]: !prev[folderPath],
+      [folderPath]: willExpand,
     }));
+    if (willExpand) {
+      void loadFolder(folderPath);
+    }
   };
 
   const collapseAllFolders = () => {
@@ -397,12 +796,28 @@ export function createWorkspaceState() {
   };
 
   return {
-    workspaceName: WORKSPACE_NAME,
+    rootPath,
+    workspaceName,
+    workspaceDisplayPath,
+    recentWorkspaces,
+    gitStatus,
+    getGitStatus,
+    initialized,
     folders,
     documents,
     fileTree,
     expandedFolders,
     themeMode,
+    initialize,
+    pickWorkspaceFolder,
+    openWorkspace,
+    removeRecentWorkspace,
+    refreshFromDisk,
+    refreshGitStatus,
+    loadFolder,
+    ensureDocumentLoaded,
+    onWorkspaceSwitched,
+    onDocsRemoved,
     getDocument,
     createFile,
     createFolder,

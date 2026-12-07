@@ -42,8 +42,13 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     ]);
   };
 
+  const loadedDoc = () => {
+    const d = props.ctx.doc();
+    return d && d.loaded ? d : undefined;
+  };
+
   return (
-    <Show when={props.ctx.doc()}>
+    <Show when={loadedDoc()}>
       {(doc) => (
         <CodeMirrorSurface
           docId={doc().id}

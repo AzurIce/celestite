@@ -34,7 +34,10 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   const [dragItem, setDragItem] = createSignal<DragPayload | null>(null);
   const [dropTarget, setDropTarget] = createSignal<string | null>(null);
 
+  const hasWorkspace = () => props.workspace.rootPath() !== null;
+
   const startCreate = (kind: "file" | "folder", parentFolder?: string) => {
+    if (!hasWorkspace()) return;
     const targetFolder = parentFolder ?? selectedFolder();
     setInlineRename(null);
     if (targetFolder) {
@@ -43,17 +46,20 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     setInlineCreate({ kind, parentFolder: targetFolder });
   };
 
-  const commitCreate = (name: string): boolean => {
+  const commitCreate = async (name: string): Promise<boolean> => {
     const state = inlineCreate();
     if (!state) return false;
     if (state.kind === "file") {
-      const createdId = props.workspace.createFile(state.parentFolder, name);
+      const createdId = await props.workspace.createFile(
+        state.parentFolder,
+        name,
+      );
       if (!createdId) return false;
       setInlineCreate(null);
       props.tabs.openFile(createdId);
       return true;
     }
-    const ok = props.workspace.createFolder(state.parentFolder, name);
+    const ok = await props.workspace.createFolder(state.parentFolder, name);
     if (ok) {
       setInlineCreate(null);
     }
@@ -65,16 +71,19 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     setInlineRename(target);
   };
 
-  const commitRename = (target: InlineRenameState, name: string): boolean => {
+  const commitRename = async (
+    target: InlineRenameState,
+    name: string,
+  ): Promise<boolean> => {
     if (target.kind === "file") {
-      const ok = props.workspace.renameFile(target.docId, name);
+      const ok = await props.workspace.renameFile(target.docId, name);
       if (ok) {
         setInlineRename(null);
         props.tabs.handleFileRenamed(target.docId);
       }
       return ok;
     }
-    const ok = props.workspace.renameFolder(target.path, name);
+    const ok = await props.workspace.renameFolder(target.path, name);
     if (ok) {
       setInlineRename(null);
     }
@@ -82,6 +91,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const openContextMenu = (e: MouseEvent, target: ContextMenuTarget) => {
+    if (!hasWorkspace()) return;
     setContextMenu({ x: e.clientX, y: e.clientY, target });
   };
 
@@ -95,7 +105,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       setDropTarget(folderPath);
     } else {
       if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
-      if (dropTarget() === folderPath) setDropTarget(null);
+      setDropTarget(null);
     }
   };
 
@@ -104,7 +114,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     if (!drag) return;
     e.preventDefault();
     e.stopPropagation();
-    props.workspace.moveItem(drag, folderPath);
+    void props.workspace.moveItem(drag, folderPath);
     setDragItem(null);
     setDropTarget(null);
   };
@@ -160,8 +170,9 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           id: "delete",
           label: "Delete",
           onSelect: () => {
-            const removed = props.workspace.deleteFile(target.docId);
-            props.tabs.closeTabsForDocs(removed);
+            void props.workspace.deleteFile(target.docId).then((removed) => {
+              props.tabs.closeTabsForDocs(removed);
+            });
           },
         },
       ];
@@ -196,8 +207,9 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             ) {
               setSelectedFolder("");
             }
-            const removed = props.workspace.deleteFolder(target.path);
-            props.tabs.closeTabsForDocs(removed);
+            void props.workspace.deleteFolder(target.path).then((removed) => {
+              props.tabs.closeTabsForDocs(removed);
+            });
           },
         },
       ];
@@ -226,86 +238,107 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   return (
     <div class="view-container">
       <DockViewHeader title="Files">
-        <button
-          type="button"
-          class="icon-btn"
-          title="New file"
-          aria-label="New file"
-          onClick={() => startCreate("file")}
-        >
-          <FilePlusIcon size={14} />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          title="New folder"
-          aria-label="New folder"
-          onClick={() => startCreate("folder")}
-        >
-          <FolderPlusIcon size={14} />
-        </button>
-        <button
-          type="button"
-          class="icon-btn"
-          title="Collapse all folders"
-          aria-label="Collapse all folders"
-          onClick={() => props.workspace.collapseAllFolders()}
-        >
-          <CollapseAllIcon size={14} />
-        </button>
+        <Show when={hasWorkspace()}>
+          <button
+            type="button"
+            class="icon-btn"
+            title="New file"
+            aria-label="New file"
+            onClick={() => startCreate("file")}
+          >
+            <FilePlusIcon size={14} />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            title="New folder"
+            aria-label="New folder"
+            onClick={() => startCreate("folder")}
+          >
+            <FolderPlusIcon size={14} />
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            title="Collapse all folders"
+            aria-label="Collapse all folders"
+            onClick={() => props.workspace.collapseAllFolders()}
+          >
+            <CollapseAllIcon size={14} />
+          </button>
+        </Show>
       </DockViewHeader>
 
-      <div
-        class={{
-          "view-scroll": true,
-          "is-drop-root": dropTarget() === "",
-        }}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            setSelectedFolder("");
-          }
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setSelectedFolder("");
-          openContextMenu(e, { kind: "root" });
-        }}
-        onDragOver={(e) => handleDragOverFolder(e, "")}
-        onDragLeave={(e) => {
-          if (e.target === e.currentTarget && dropTarget() === "") {
-            setDropTarget(null);
-          }
-        }}
-        onDrop={(e) => handleDropOnFolder(e, "")}
+      <Show
+        when={hasWorkspace()}
+        fallback={
+          <div class="view-empty">
+            <p class="view-empty-text">No folder open</p>
+            <button
+              type="button"
+              class="subtle-btn"
+              onClick={() => void props.workspace.pickWorkspaceFolder()}
+            >
+              Open folder
+            </button>
+          </div>
+        }
       >
-        <FileTree
-          nodes={props.workspace.fileTree()}
-          documents={props.workspace.documents}
-          activeDocId={props.tabs.activeDocId()}
-          selectedFolder={selectedFolder()}
-          expandedFolders={props.workspace.expandedFolders()}
-          inlineCreate={inlineCreate()}
-          inlineRename={inlineRename()}
-          dragItem={dragItem()}
-          dropTarget={dropTarget()}
-          onToggleFolder={(path) => props.workspace.toggleFolder(path)}
-          onSelectFolder={(path) => setSelectedFolder(path)}
-          onSelectFile={(docId, folder) => {
-            setSelectedFolder(folder);
-            props.tabs.openFile(docId);
+        <div
+          class={{
+            "view-scroll": true,
+            "is-drop-root": dropTarget() === "",
           }}
-          onCommitCreate={commitCreate}
-          onCancelCreate={() => setInlineCreate(null)}
-          onStartRename={startRename}
-          onCommitRename={commitRename}
-          onCancelRename={() => setInlineRename(null)}
-          onOpenContextMenu={openContextMenu}
-          onDragStartItem={(payload) => setDragItem(payload)}
-          onDragOverFolder={handleDragOverFolder}
-          onDropOnFolder={handleDropOnFolder}
-          onDragEndItem={handleDragEnd}
-        />
-      </div>
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setSelectedFolder("");
+            }
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setSelectedFolder("");
+            openContextMenu(e, { kind: "root" });
+          }}
+          onDragOver={(e) => handleDragOverFolder(e, "")}
+          onDragLeave={(e) => {
+            const related = e.relatedTarget as Node | null;
+            if (related && (e.currentTarget as HTMLElement).contains(related)) {
+              return;
+            }
+            setDropTarget(null);
+          }}
+          onDrop={(e) => handleDropOnFolder(e, "")}
+        >
+          <FileTree
+            nodes={props.workspace.fileTree()}
+            documents={props.workspace.documents}
+            activeDocId={props.tabs.activeDocId()}
+            selectedFolder={selectedFolder()}
+            expandedFolders={props.workspace.expandedFolders()}
+            inlineCreate={inlineCreate()}
+            inlineRename={inlineRename()}
+            dragItem={dragItem()}
+            dropTarget={dropTarget()}
+            getGitStatus={(path) => props.workspace.getGitStatus(path)}
+            onToggleFolder={(path) => props.workspace.toggleFolder(path)}
+            onSelectFolder={(path) => setSelectedFolder(path)}
+            onSelectFile={(docId, folder) => {
+              setSelectedFolder(folder);
+              props.tabs.openFile(docId);
+            }}
+            onCommitCreate={commitCreate}
+            onCancelCreate={() => setInlineCreate(null)}
+            onStartRename={startRename}
+            onCommitRename={commitRename}
+            onCancelRename={() => setInlineRename(null)}
+            onOpenContextMenu={openContextMenu}
+            onDragStartItem={(payload) => setDragItem(payload)}
+            onDragOverFolder={handleDragOverFolder}
+            onDropOnFolder={handleDropOnFolder}
+            onDragEndItem={handleDragEnd}
+          />
+        </div>
+      </Show>
 
       <Show when={contextMenu()}>
         {(menu) => (

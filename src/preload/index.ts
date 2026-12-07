@@ -4,6 +4,34 @@ import { IPC_CHANNELS, type CelestiteApi } from "@shared/ipc";
 const api: CelestiteApi = {
   ping: (message) => ipcRenderer.invoke(IPC_CHANNELS.PING, message),
   getVersions: () => ipcRenderer.invoke(IPC_CHANNELS.GET_VERSIONS),
+  getInitialWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_INIT),
+  pickWorkspaceFolder: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_FOLDER),
+  openWorkspace: (dirPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN, dirPath),
+  removeRecentWorkspace: (dirPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_RECENT, dirPath),
+  getGitStatus: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_GIT_STATUS),
+  onWorkspaceChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IPC_CHANNELS.WORKSPACE_CHANGED, handler);
+    return () => {
+      ipcRenderer.off(IPC_CHANNELS.WORKSPACE_CHANGED, handler);
+    };
+  },
+  listDir: (relFolder) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, relFolder),
+  readFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, relPath),
+  writeFile: (relPath, content) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_WRITE_FILE, relPath, content),
+  createFile: (relPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_CREATE_FILE, relPath),
+  createFolder: (relPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_CREATE_FOLDER, relPath),
+  renameEntry: (oldRelPath, newRelPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_RENAME_ENTRY, oldRelPath, newRelPath),
+  deleteEntry: (relPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_DELETE_ENTRY, relPath),
 };
 
 contextBridge.exposeInMainWorld("celestite", api);

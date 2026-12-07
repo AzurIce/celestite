@@ -11,31 +11,11 @@ import type {
 export function createTabManager(
   resolver: EditorResolver,
   workspace: WorkspaceState,
-  initialDocIds: readonly string[] = [],
 ) {
   let tabSeq = 1;
 
-  const makeInitialTabs = (): TabInstance[] => {
-    const list: TabInstance[] = [];
-    for (const docId of initialDocIds) {
-      const doc = workspace.getDocument(docId);
-      if (!doc) continue;
-      const provider = resolver.resolveDefault(doc);
-      if (!provider) continue;
-      list.push({
-        id: `tab-${tabSeq++}`,
-        editorId: provider.id,
-        target: { kind: "file", docId },
-      });
-    }
-    return list;
-  };
-
-  const seedTabs = makeInitialTabs();
-  const [tabs, setTabs] = createSignal<TabInstance[]>(seedTabs);
-  const [activeTabId, setActiveTabId] = createSignal<string | null>(
-    seedTabs[0]?.id ?? null,
-  );
+  const [tabs, setTabs] = createSignal<TabInstance[]>([]);
+  const [activeTabId, setActiveTabId] = createSignal<string | null>(null);
   const [statusItems, setStatusItems] = createSignal<StatusItem[]>([]);
 
   let activeSaveHandler: (() => void) | null = null;
@@ -73,6 +53,10 @@ export function createTabManager(
     resolver.getAvailableEditors(doc);
 
   const activateTab = (tabId: string) => {
+    const tab = tabs().find((t) => t.id === tabId);
+    if (tab) {
+      void workspace.ensureDocumentLoaded(tab.target.docId);
+    }
     if (activeTabId() === tabId) return;
     setActiveTabId(tabId);
   };
@@ -81,6 +65,7 @@ export function createTabManager(
     const doc = workspace.getDocument(docId);
     if (!doc) return;
 
+    void workspace.ensureDocumentLoaded(docId);
     const currentTabs = tabs();
 
     if (!preferredEditorId) {
@@ -158,9 +143,18 @@ export function createTabManager(
         activeSaveHandler = null;
       } else {
         const nextIndex = Math.min(index, nextTabs.length - 1);
-        setActiveTabId(nextTabs[nextIndex].id);
+        const nextTab = nextTabs[nextIndex];
+        setActiveTabId(nextTab.id);
+        void workspace.ensureDocumentLoaded(nextTab.target.docId);
       }
     }
+  };
+
+  const closeAllTabs = () => {
+    setTabs([]);
+    setActiveTabId(null);
+    setStatusItems([]);
+    activeSaveHandler = null;
   };
 
   const closeTabsForDocs = (docIds: readonly string[]) => {
@@ -209,7 +203,7 @@ export function createTabManager(
     }
     const doc = activeDoc();
     if (doc) {
-      workspace.saveDocument(doc.id);
+      void workspace.saveDocument(doc.id);
     }
   };
 
@@ -234,6 +228,7 @@ export function createTabManager(
     switchTabEditor,
     cycleActiveTabEditor,
     closeTab,
+    closeAllTabs,
     closeTabsForDocs,
     handleFileRenamed,
     registerSaveHandler,

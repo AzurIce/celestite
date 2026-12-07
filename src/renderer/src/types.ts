@@ -4,6 +4,8 @@ export interface NoteDocument {
   name: string;
   /** Parent folder path relative to workspace root, e.g. "notes" or "" */
   folder: string;
+  /** Whether file content has been loaded from disk */
+  loaded: boolean;
   /** Saved content snapshot */
   savedContent: string;
   /** Live working content */

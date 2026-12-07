@@ -198,10 +198,11 @@ input:focus-visible,
 }
 
 .dock-panel-header {
+  position: relative;
   height: var(--tabbar-height);
   display: flex;
   align-items: center;
-  padding: 0 12px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
   flex-shrink: 0;
@@ -214,15 +215,36 @@ input:focus-visible,
   flex-direction: column;
 }
 
-.workspace-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* ── Workspace Switcher (Top-left clickable folder menu) ────────────── */
+
+.workspace-switcher {
+  position: relative;
   min-width: 0;
+  max-width: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.workspace-trigger {
+  height: 26px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   letter-spacing: -0.01em;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.workspace-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.workspace-trigger.is-open {
+  background: var(--bg-active);
 }
 
 .workspace-mark {
@@ -238,6 +260,199 @@ input:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspace-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.workspace-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 200;
+  width: 264px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.workspace-menu.is-left {
+  left: 0;
+}
+
+.workspace-menu.is-right {
+  right: 0;
+}
+
+.workspace-menu-section {
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.workspace-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.workspace-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.workspace-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.workspace-menu-item.is-current {
+  background: var(--bg-active);
+}
+
+.workspace-menu-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.workspace-menu-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-menu-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-menu-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.workspace-menu-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  opacity: 0;
+  flex-shrink: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.workspace-menu-item:hover .workspace-menu-remove {
+  opacity: 1;
+}
+
+.workspace-menu-remove:hover {
+  color: var(--text-primary);
+  background: var(--bg-active);
+}
+
+.workspace-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+
+.workspace-menu-action {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.workspace-menu-action:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+/* Empty workspace quiet state */
+.view-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.view-empty-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.subtle-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.subtle-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.editor-empty-action {
+  margin-top: 16px;
 }
 
 /* Standard view container & header inside any dock panel */
@@ -451,6 +666,43 @@ input:focus-visible,
 
 .tree-row.is-active .tree-icon {
   color: var(--text-secondary);
+}
+
+/* Git status indicators in file tree (Zed-style restrained semantic tones) */
+.tree-row.git-added {
+  color: var(--git-added);
+}
+
+.tree-row.git-added:hover,
+.tree-row.git-added.is-active {
+  color: var(--git-added);
+}
+
+.tree-row.git-modified {
+  color: var(--git-modified);
+}
+
+.tree-row.git-modified:hover,
+.tree-row.git-modified.is-active {
+  color: var(--git-modified);
+}
+
+.tree-row.git-conflict {
+  color: var(--git-conflict);
+}
+
+.tree-row.git-conflict:hover,
+.tree-row.git-conflict.is-active {
+  color: var(--git-conflict);
+}
+
+.tree-row.git-ignored {
+  opacity: 0.45;
+}
+
+.tree-row.git-ignored:hover,
+.tree-row.git-ignored.is-active {
+  opacity: 0.68;
 }
 
 .tree-label {
