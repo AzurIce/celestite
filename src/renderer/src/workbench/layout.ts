@@ -1,0 +1,168 @@
+import { createSignal, createStore } from "solid-js";
+import type { DockSide, DockSlotState, WorkbenchViewDefinition } from "./types";
+
+export const VIEW_DRAG_MIME = "application/x-celestite-view";
+
+const DEFAULT_DOCK_WIDTH = 244;
+export const MIN_DOCK_WIDTH = 200;
+export const MAX_DOCK_WIDTH = 360;
+
+export function createWorkbenchLayout(
+  views: readonly WorkbenchViewDefinition[],
+) {
+  const viewMap = new Map<string, WorkbenchViewDefinition>();
+  const initialLeft: string[] = [];
+  const initialRight: string[] = [];
+
+  for (const view of views) {
+    viewMap.set(view.id, view);
+    if (view.defaultSide === "right") {
+      initialRight.push(view.id);
+    } else {
+      initialLeft.push(view.id);
+    }
+  }
+
+  const [docks, setDocks] = createStore<Record<DockSide, DockSlotState>>({
+    left: {
+      viewIds: initialLeft,
+      activeViewId: initialLeft[0] ?? null,
+      open: initialLeft.length > 0,
+      width: DEFAULT_DOCK_WIDTH,
+    },
+    right: {
+      viewIds: initialRight,
+      activeViewId: initialRight[0] ?? null,
+      open: initialRight.length > 0,
+      width: DEFAULT_DOCK_WIDTH,
+    },
+  });
+
+  const [draggingViewId, setDraggingViewId] = createSignal<string | null>(null);
+  const [dropSide, setDropSide] = createSignal<DockSide | null>(null);
+
+  const getView = (viewId: string): WorkbenchViewDefinition | undefined =>
+    viewMap.get(viewId);
+
+  const findViewSide = (viewId: string): DockSide | null => {
+    if (docks.left.viewIds.includes(viewId)) return "left";
+    if (docks.right.viewIds.includes(viewId)) return "right";
+    return null;
+  };
+
+  const toggleDock = (side: DockSide) => {
+    const slot = docks[side];
+    if (slot.viewIds.length === 0) return;
+
+    setDocks((draft) => {
+      const target = draft[side];
+      if (!target.open && !target.activeViewId) {
+        target.activeViewId = target.viewIds[0] ?? null;
+      }
+      target.open = !target.open;
+    });
+  };
+
+  const togglePrimaryDock = () => {
+    if (docks.left.viewIds.length > 0) {
+      toggleDock("left");
+    } else if (docks.right.viewIds.length > 0) {
+      toggleDock("right");
+    }
+  };
+
+  const selectView = (side: DockSide, viewId: string) => {
+    setDocks((draft) => {
+      const target = draft[side];
+      if (!target.viewIds.includes(viewId)) return;
+
+      if (target.open && target.activeViewId === viewId) {
+        target.open = false;
+      } else {
+        target.activeViewId = viewId;
+        target.open = true;
+      }
+    });
+  };
+
+  const setDockWidth = (side: DockSide, width: number) => {
+    const clamped = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, width));
+    setDocks((draft) => {
+      draft[side].width = clamped;
+    });
+  };
+
+  const moveView = (
+    viewId: string,
+    targetSide: DockSide,
+    insertIndex?: number,
+  ) => {
+    if (!viewMap.has(viewId)) return;
+    const sourceSide = findViewSide(viewId);
+    if (!sourceSide) return;
+
+    setDocks((draft) => {
+      const source = draft[sourceSide];
+      const target = draft[targetSide];
+
+      const sourceIdx = source.viewIds.indexOf(viewId);
+      if (sourceIdx === -1) return;
+
+      // Reordering within the same dock
+      if (sourceSide === targetSide) {
+        if (insertIndex === undefined) return;
+        source.viewIds.splice(sourceIdx, 1);
+        const bounded = Math.max(
+          0,
+          Math.min(insertIndex, source.viewIds.length),
+        );
+        source.viewIds.splice(bounded, 0, viewId);
+        return;
+      }
+
+      // Moving across docks
+      source.viewIds.splice(sourceIdx, 1);
+      if (source.activeViewId === viewId) {
+        source.activeViewId = source.viewIds[0] ?? null;
+      }
+      if (source.viewIds.length === 0) {
+        source.open = false;
+      }
+
+      const pos =
+        insertIndex === undefined
+          ? target.viewIds.length
+          : Math.max(0, Math.min(insertIndex, target.viewIds.length));
+      target.viewIds.splice(pos, 0, viewId);
+      target.activeViewId = viewId;
+      target.open = true;
+    });
+  };
+
+  const startDragView = (viewId: string) => {
+    setDraggingViewId(viewId);
+  };
+
+  const endDragView = () => {
+    setDraggingViewId(null);
+    setDropSide(null);
+  };
+
+  return {
+    docks,
+    getView,
+    findViewSide,
+    toggleDock,
+    togglePrimaryDock,
+    selectView,
+    setDockWidth,
+    moveView,
+    draggingViewId,
+    dropSide,
+    setDropSide,
+    startDragView,
+    endDragView,
+  };
+}
+
+export type WorkbenchLayout = ReturnType<typeof createWorkbenchLayout>;

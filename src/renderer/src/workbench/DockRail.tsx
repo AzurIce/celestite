@@ -1,0 +1,141 @@
+import { For, Show } from "solid-js";
+import { SidebarLeftIcon, SidebarRightIcon } from "../components/Icons";
+import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
+import type { DockSide } from "./types";
+
+interface DockRailProps {
+  side: DockSide;
+  layout: WorkbenchLayout;
+}
+
+export function DockRail(props: DockRailProps) {
+  const slot = () => props.layout.docks[props.side];
+  const isDropActive = () =>
+    props.layout.draggingViewId() !== null &&
+    props.layout.dropSide() === props.side;
+
+  const resolveDraggedViewId = (e: DragEvent): string | null => {
+    const fromState = props.layout.draggingViewId();
+    if (fromState) return fromState;
+    const fromData = e.dataTransfer?.getData(VIEW_DRAG_MIME);
+    return fromData || null;
+  };
+
+  const handleRailDragOver = (e: DragEvent) => {
+    const viewId = props.layout.draggingViewId();
+    if (!viewId) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    props.layout.setDropSide(props.side);
+  };
+
+  const handleRailDragLeave = (e: DragEvent) => {
+    const related = e.relatedTarget as Node | null;
+    if (related && (e.currentTarget as HTMLElement).contains(related)) return;
+    if (props.layout.dropSide() === props.side) {
+      props.layout.setDropSide(null);
+    }
+  };
+
+  const handleRailDrop = (e: DragEvent) => {
+    const viewId = resolveDraggedViewId(e);
+    if (!viewId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    props.layout.moveView(viewId, props.side);
+    props.layout.endDragView();
+  };
+
+  return (
+    <nav
+      class={{
+        "dock-rail": true,
+        [`is-${props.side}`]: true,
+        "is-drop-active": isDropActive(),
+      }}
+      aria-label={`${props.side} dock navigation`}
+      onDragOver={handleRailDragOver}
+      onDragLeave={handleRailDragLeave}
+      onDrop={handleRailDrop}
+    >
+      <div class="dock-rail-header">
+        <button
+          type="button"
+          class="icon-btn"
+          title={
+            slot().open
+              ? `Hide ${props.side} panel`
+              : `Show ${props.side} panel`
+          }
+          aria-label={`Toggle ${props.side} panel`}
+          aria-pressed={slot().open ? "true" : "false"}
+          onClick={() => props.layout.toggleDock(props.side)}
+        >
+          <Show
+            when={props.side === "left"}
+            fallback={<SidebarRightIcon size={15} />}
+          >
+            <SidebarLeftIcon size={15} />
+          </Show>
+        </button>
+      </div>
+
+      <div class="dock-rail-items">
+        <For each={slot().viewIds}>
+          {(viewId, index) => {
+            const view = () => props.layout.getView(viewId);
+            const isActive = () =>
+              slot().open && slot().activeViewId === viewId;
+            const isDragging = () => props.layout.draggingViewId() === viewId;
+
+            return (
+              <Show when={view()}>
+                {(v) => (
+                  <button
+                    type="button"
+                    class={{
+                      "dock-rail-btn": true,
+                      "is-active": isActive(),
+                      "is-dragging": isDragging(),
+                    }}
+                    title={`${v().title} (drag to move)`}
+                    aria-label={v().title}
+                    aria-pressed={isActive() ? "true" : "false"}
+                    draggable="true"
+                    onClick={() => props.layout.selectView(props.side, viewId)}
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      e.dataTransfer?.setData(VIEW_DRAG_MIME, viewId);
+                      e.dataTransfer?.setData("text/plain", viewId);
+                      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                      props.layout.startDragView(viewId);
+                    }}
+                    onDragOver={(e) => {
+                      const dragged = props.layout.draggingViewId();
+                      if (!dragged) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                      props.layout.setDropSide(props.side);
+                    }}
+                    onDrop={(e) => {
+                      const dragged = resolveDraggedViewId(e);
+                      if (!dragged) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      props.layout.moveView(dragged, props.side, index());
+                      props.layout.endDragView();
+                    }}
+                    onDragEnd={() => props.layout.endDragView()}
+                  >
+                    {v().icon()}
+                  </button>
+                )}
+              </Show>
+            );
+          }}
+        </For>
+      </div>
+    </nav>
+  );
+}

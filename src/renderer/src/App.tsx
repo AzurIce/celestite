@@ -1,14 +1,17 @@
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, onSettled, Show } from "solid-js";
 import { EditorPane } from "./components/EditorPane";
-import { Ribbon } from "./components/Ribbon";
-import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
 import { TabBar } from "./components/TabBar";
 import { createWorkspaceState } from "./store/workspace";
+import { WORKBENCH_VIEWS } from "./views";
+import { DockDropZone } from "./workbench/DockDropZone";
+import { DockPanel } from "./workbench/DockPanel";
+import { DockRail } from "./workbench/DockRail";
+import { createWorkbenchLayout } from "./workbench/layout";
 
 export default function App() {
   const workspace = createWorkspaceState();
-  const [resizing, setResizing] = createSignal(false);
+  const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
 
   const applyResolvedTheme = (mode: "system" | "light" | "dark") => {
     const prefersDark = window.matchMedia(
@@ -39,7 +42,7 @@ export default function App() {
       const key = e.key.toLowerCase();
       if (key === "b") {
         e.preventDefault();
-        workspace.toggleSidebar();
+        layout.togglePrimaryDock();
       } else if (key === "s") {
         e.preventDefault();
         workspace.saveDocument();
@@ -56,50 +59,41 @@ export default function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   });
 
-  const startResize = (e: MouseEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = workspace.sidebarWidth();
-    setResizing(true);
-
-    const onMove = (moveEvent: MouseEvent) => {
-      const next = Math.max(
-        200,
-        Math.min(360, startWidth + (moveEvent.clientX - startX)),
-      );
-      workspace.setSidebarWidth(next);
-    };
-
-    const onUp = () => {
-      setResizing(false);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
+  const hasLeftViews = () => layout.docks.left.viewIds.length > 0;
+  const hasRightViews = () => layout.docks.right.viewIds.length > 0;
 
   return (
     <div class="workspace">
       <div class="workspace-body">
-        <Ribbon workspace={workspace} />
-
-        <Show when={workspace.sidebarOpen()}>
-          <Sidebar workspace={workspace} />
-          <div
-            class={{ "sidebar-resizer": true, "is-dragging": resizing() }}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize sidebar"
-            onMouseDown={startResize}
-          />
+        <Show when={hasLeftViews()}>
+          <DockRail side="left" layout={layout} />
         </Show>
+
+        <DockPanel
+          side="left"
+          layout={layout}
+          workspace={workspace}
+          showWorkspaceHeader={hasLeftViews()}
+        />
 
         <div class="workspace-main">
           <TabBar workspace={workspace} />
           <EditorPane workspace={workspace} />
         </div>
+
+        <DockPanel
+          side="right"
+          layout={layout}
+          workspace={workspace}
+          showWorkspaceHeader={!hasLeftViews()}
+        />
+
+        <Show when={hasRightViews()}>
+          <DockRail side="right" layout={layout} />
+        </Show>
+
+        <DockDropZone side="left" layout={layout} />
+        <DockDropZone side="right" layout={layout} />
       </div>
 
       <StatusBar workspace={workspace} />

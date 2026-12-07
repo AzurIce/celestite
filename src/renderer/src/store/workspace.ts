@@ -137,8 +137,6 @@ export function createWorkspaceState() {
     journal: true,
   });
 
-  const [sidebarOpen, setSidebarOpen] = createSignal(true);
-  const [sidebarWidth, setSidebarWidth] = createSignal(244);
   const [themeMode, setThemeMode] = createSignal<ThemeMode>("system");
   const [cursor, setCursor] = createSignal<CursorPosition>({
     line: 1,
@@ -445,10 +443,6 @@ export function createWorkspaceState() {
     setExpandedFolders({});
   };
 
-  const toggleSidebar = () => {
-    setSidebarOpen((v) => !v);
-  };
-
   const cycleTheme = () => {
     setThemeMode((current) => {
       if (current === "system") return "light";
@@ -466,10 +460,6 @@ export function createWorkspaceState() {
     activeDoc,
     fileTree,
     expandedFolders,
-    sidebarOpen,
-    setSidebarOpen,
-    sidebarWidth,
-    setSidebarWidth,
     themeMode,
     cursor,
     setCursor,
@@ -489,7 +479,6 @@ export function createWorkspaceState() {
     toggleFolder,
     collapseAllFolders,
     expandAncestors,
-    toggleSidebar,
     cycleTheme,
   };
 }

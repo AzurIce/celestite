@@ -79,19 +79,31 @@ input:focus-visible,
   position: relative;
 }
 
-/* ── Left Ribbon (Obsidian-style vertical icon rail) ────────────────── */
+/* ── Generic Dock Rail (Left & Right Ribbon) ────────────────────────── */
 
-.ribbon {
+.dock-rail {
   width: 44px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-chrome);
-  border-right: 1px solid var(--border);
   user-select: none;
+  transition: background-color var(--dur-fast) var(--ease);
 }
 
-.ribbon-header {
+.dock-rail.is-left {
+  border-right: 1px solid var(--border);
+}
+
+.dock-rail.is-right {
+  border-left: 1px solid var(--border);
+}
+
+.dock-rail.is-drop-active {
+  background: var(--bg-hover);
+}
+
+.dock-rail-header {
   height: var(--tabbar-height);
   display: flex;
   align-items: center;
@@ -101,11 +113,11 @@ input:focus-visible,
   flex-shrink: 0;
 }
 
-.ribbon-header .icon-btn {
+.dock-rail-header .icon-btn {
   -webkit-app-region: no-drag;
 }
 
-.ribbon-items {
+.dock-rail-items {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -114,7 +126,7 @@ input:focus-visible,
   padding: 4px 0;
 }
 
-.ribbon-btn {
+.dock-rail-btn {
   position: relative;
   width: 28px;
   height: 28px;
@@ -123,25 +135,34 @@ input:focus-visible,
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
+  cursor: grab;
   transition:
     color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
+    background-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
 }
 
-.ribbon-btn:hover {
+.dock-rail-btn:active {
+  cursor: grabbing;
+}
+
+.dock-rail-btn:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
 }
 
-.ribbon-btn.is-active {
+.dock-rail-btn.is-active {
   color: var(--text-primary);
   background: var(--bg-active);
 }
 
-.ribbon-btn.is-active::before {
+.dock-rail-btn.is-dragging {
+  opacity: 0.45;
+}
+
+.dock-rail-btn.is-active::before {
   content: "";
   position: absolute;
-  left: -8px;
   top: 6px;
   bottom: 6px;
   width: 2px;
@@ -149,19 +170,34 @@ input:focus-visible,
   background: var(--indicator-soft);
 }
 
-/* ── Sidebar (File Explorer) ────────────────────────────────────────── */
+.dock-rail.is-left .dock-rail-btn.is-active::before {
+  left: -8px;
+}
 
-.sidebar {
+.dock-rail.is-right .dock-rail-btn.is-active::before {
+  right: -8px;
+}
+
+/* ── Generic Dock Panel (Left & Right Sidebar Drawer) ───────────────── */
+
+.dock-panel {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   background: var(--bg-chrome);
-  border-right: 1px solid var(--border);
   user-select: none;
   min-width: 0;
 }
 
-.sidebar-header {
+.dock-panel.is-left {
+  border-right: 1px solid var(--border);
+}
+
+.dock-panel.is-right {
+  border-left: 1px solid var(--border);
+}
+
+.dock-panel-header {
   height: var(--tabbar-height);
   display: flex;
   align-items: center;
@@ -169,6 +205,13 @@ input:focus-visible,
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
   flex-shrink: 0;
+}
+
+.dock-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .workspace-title {
@@ -197,8 +240,15 @@ input:focus-visible,
   white-space: nowrap;
 }
 
-/* File tree integrated toolbar */
-.file-tree-toolbar {
+/* Standard view container & header inside any dock panel */
+.view-container {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dock-view-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -207,13 +257,13 @@ input:focus-visible,
   flex-shrink: 0;
 }
 
-.file-tree-title {
+.dock-view-title {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
 }
 
-.file-tree-actions {
+.dock-view-actions {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -237,7 +287,7 @@ input:focus-visible,
   background: var(--bg-hover);
 }
 
-.sidebar-content {
+.view-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -245,13 +295,13 @@ input:focus-visible,
   transition: background-color var(--dur-fast) var(--ease);
 }
 
-.sidebar-content.is-drop-root {
+.view-scroll.is-drop-root {
   background: var(--bg-hover);
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 /* Resize handle */
-.sidebar-resizer {
+.dock-resizer {
   width: 5px;
   margin-left: -3px;
   margin-right: -2px;
@@ -261,7 +311,7 @@ input:focus-visible,
   flex-shrink: 0;
 }
 
-.sidebar-resizer::after {
+.dock-resizer::after {
   content: "";
   position: absolute;
   top: 0;
@@ -272,9 +322,51 @@ input:focus-visible,
   transition: background-color var(--dur-fast) var(--ease);
 }
 
-.sidebar-resizer:hover::after,
-.sidebar-resizer.is-dragging::after {
+.dock-resizer:hover::after,
+.dock-resizer.is-dragging::after {
   background: var(--border-strong);
+}
+
+/* Edge drop zone revealed only while dragging a view to an empty side */
+.dock-drop-zone {
+  position: absolute;
+  top: var(--tabbar-height);
+  bottom: 0;
+  width: 48px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 8px;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.dock-drop-zone.is-left {
+  left: 0;
+}
+
+.dock-drop-zone.is-right {
+  right: 0;
+}
+
+.dock-drop-zone-pill {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-hover);
+  opacity: 0.65;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.dock-drop-zone.is-hover .dock-drop-zone-pill {
+  opacity: 1;
+  background: var(--bg-active);
+  border-style: solid;
+  border-color: var(--indicator-soft);
 }
 
 /* ── File Tree ──────────────────────────────────────────────────────── */

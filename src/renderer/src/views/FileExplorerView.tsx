@@ -1,4 +1,11 @@
 import { createMemo, createSignal, Show } from "solid-js";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { FileTree } from "../components/FileTree";
+import {
+  CollapseAllIcon,
+  FilePlusIcon,
+  FolderPlusIcon,
+} from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
 import type {
   ContextMenuState,
@@ -7,15 +14,13 @@ import type {
   InlineCreateState,
   InlineRenameState,
 } from "../types";
-import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
-import { FileTree } from "./FileTree";
-import { CollapseAllIcon, FilePlusIcon, FolderPlusIcon } from "./Icons";
+import { DockViewHeader } from "../workbench/DockViewHeader";
 
-interface SidebarProps {
+interface FileExplorerViewProps {
   workspace: WorkspaceState;
 }
 
-export function Sidebar(props: SidebarProps) {
+export function FileExplorerView(props: FileExplorerViewProps) {
   const [selectedFolder, setSelectedFolder] = createSignal("");
   const [inlineCreate, setInlineCreate] =
     createSignal<InlineCreateState | null>(null);
@@ -192,54 +197,40 @@ export function Sidebar(props: SidebarProps) {
   });
 
   return (
-    <aside
-      class="sidebar"
-      style={{ width: `${props.workspace.sidebarWidth()}px` }}
-      aria-label="File explorer"
-    >
-      <div class="sidebar-header">
-        <div class="workspace-title">
-          <span class="workspace-mark" />
-          <span class="workspace-name">{props.workspace.workspaceName}</span>
-        </div>
-      </div>
-
-      <div class="file-tree-toolbar">
-        <span class="file-tree-title">Files</span>
-        <div class="file-tree-actions">
-          <button
-            type="button"
-            class="icon-btn"
-            title="New file"
-            aria-label="New file"
-            onClick={() => startCreate("file")}
-          >
-            <FilePlusIcon size={14} />
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            title="New folder"
-            aria-label="New folder"
-            onClick={() => startCreate("folder")}
-          >
-            <FolderPlusIcon size={14} />
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            title="Collapse all folders"
-            aria-label="Collapse all folders"
-            onClick={() => props.workspace.collapseAllFolders()}
-          >
-            <CollapseAllIcon size={14} />
-          </button>
-        </div>
-      </div>
+    <div class="view-container">
+      <DockViewHeader title="Files">
+        <button
+          type="button"
+          class="icon-btn"
+          title="New file"
+          aria-label="New file"
+          onClick={() => startCreate("file")}
+        >
+          <FilePlusIcon size={14} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          title="New folder"
+          aria-label="New folder"
+          onClick={() => startCreate("folder")}
+        >
+          <FolderPlusIcon size={14} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          title="Collapse all folders"
+          aria-label="Collapse all folders"
+          onClick={() => props.workspace.collapseAllFolders()}
+        >
+          <CollapseAllIcon size={14} />
+        </button>
+      </DockViewHeader>
 
       <div
         class={{
-          "sidebar-content": true,
+          "view-scroll": true,
           "is-drop-root": dropTarget() === "",
         }}
         onClick={(e) => {
@@ -299,6 +290,6 @@ export function Sidebar(props: SidebarProps) {
           />
         )}
       </Show>
-    </aside>
+    </div>
   );
 }
