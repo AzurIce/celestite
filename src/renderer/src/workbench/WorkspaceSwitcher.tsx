@@ -11,6 +11,8 @@ import type { DockSide } from "./types";
 interface WorkspaceSwitcherProps {
   workspace: WorkspaceState;
   side: DockSide;
+  onRequestOpenFolder: () => void;
+  onRequestSwitchWorkspace: (dirPath: string) => void;
 }
 
 export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
@@ -48,13 +50,13 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
   const handleOpenFolder = () => {
     setOpen(false);
-    void props.workspace.pickWorkspaceFolder();
+    props.onRequestOpenFolder();
   };
 
   const handleSelectRecent = (path: string) => {
     setOpen(false);
     if (path === props.workspace.rootPath()) return;
-    void props.workspace.openWorkspace(path);
+    props.onRequestSwitchWorkspace(path);
   };
 
   return (

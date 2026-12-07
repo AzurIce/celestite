@@ -1,6 +1,8 @@
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { indentUnit } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { onSettled, Show } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
 import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
@@ -11,7 +13,7 @@ interface MarkdownEditorProps {
   ctx: EditorContext;
 }
 
-const markdownExtensions = [
+const baseMarkdownExtensions = [
   markdown({ base: markdownLanguage }),
   createMarkdownLivePreviewExtension(),
   EditorView.lineWrapping,
@@ -23,6 +25,15 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     return () => {
       props.ctx.setStatusItems([]);
     };
+  });
+
+  const extensions = createMemo(() => {
+    const tabSize = props.ctx.workspace.settings().tabSize;
+    return [
+      ...baseMarkdownExtensions,
+      EditorState.tabSize.of(tabSize),
+      indentUnit.of(" ".repeat(tabSize)),
+    ];
   });
 
   const handleMetrics = (m: TextMetrics) => {
@@ -44,7 +55,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         <CodeMirrorSurface
           docId={doc().id}
           content={doc().content}
-          extensions={markdownExtensions}
+          extensions={extensions()}
           class="cm-surface"
           onChange={(event) => {
             props.ctx.workspace.updateContent(event.docId, event.content);

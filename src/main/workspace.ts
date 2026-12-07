@@ -18,13 +18,17 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
 import {
+  DEFAULT_WORKSPACE_SETTINGS,
   IPC_CHANNELS,
+  type AutoSaveMode,
   type FileStatInfo,
   type GitFileStatus,
   type GitStatusSnapshot,
   type RecentWorkspace,
+  type ThemePreference,
   type WorkspaceEntry,
   type WorkspaceInitResult,
+  type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 
@@ -32,6 +36,84 @@ const execFileAsync = promisify(execFile);
 
 const MAX_RECENT = 10;
 const TEMP_PREFIX = ".celestite-tmp-";
+const WORKSPACE_CONFIG_DIR = ".celestite";
+const WORKSPACE_SETTINGS_FILE = "settings.json";
+
+function sanitizeSettings(raw: unknown): WorkspaceSettings {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_WORKSPACE_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const theme: ThemePreference =
+    obj.theme === "light" || obj.theme === "dark" || obj.theme === "system"
+      ? obj.theme
+      : DEFAULT_WORKSPACE_SETTINGS.theme;
+  const autoSave: AutoSaveMode =
+    obj.autoSave === "off" ||
+    obj.autoSave === "afterDelay" ||
+    obj.autoSave === "onBlur"
+      ? obj.autoSave
+      : DEFAULT_WORKSPACE_SETTINGS.autoSave;
+  const editorFontSize =
+    typeof obj.editorFontSize === "number" &&
+    obj.editorFontSize >= 12 &&
+    obj.editorFontSize <= 22
+      ? Math.round(obj.editorFontSize)
+      : DEFAULT_WORKSPACE_SETTINGS.editorFontSize;
+  const markdownMaxWidth =
+    typeof obj.markdownMaxWidth === "number" &&
+    obj.markdownMaxWidth >= 560 &&
+    obj.markdownMaxWidth <= 1100
+      ? Math.round(obj.markdownMaxWidth)
+      : DEFAULT_WORKSPACE_SETTINGS.markdownMaxWidth;
+  const tabSize =
+    obj.tabSize === 2 || obj.tabSize === 4
+      ? obj.tabSize
+      : DEFAULT_WORKSPACE_SETTINGS.tabSize;
+  const autoSaveDelayMs =
+    typeof obj.autoSaveDelayMs === "number" &&
+    obj.autoSaveDelayMs >= 300 &&
+    obj.autoSaveDelayMs <= 10000
+      ? Math.round(obj.autoSaveDelayMs)
+      : DEFAULT_WORKSPACE_SETTINGS.autoSaveDelayMs;
+
+  return {
+    theme,
+    editorFontSize,
+    markdownMaxWidth,
+    tabSize,
+    wordWrap:
+      typeof obj.wordWrap === "boolean"
+        ? obj.wordWrap
+        : DEFAULT_WORKSPACE_SETTINGS.wordWrap,
+    autoSave,
+    autoSaveDelayMs,
+    showHiddenFiles:
+      typeof obj.showHiddenFiles === "boolean"
+        ? obj.showHiddenFiles
+        : DEFAULT_WORKSPACE_SETTINGS.showHiddenFiles,
+    showGitStatus:
+      typeof obj.showGitStatus === "boolean"
+        ? obj.showGitStatus
+        : DEFAULT_WORKSPACE_SETTINGS.showGitStatus,
+  };
+}
+
+async function loadWorkspaceSettings(
+  rootRealPath: string,
+): Promise<WorkspaceSettings> {
+  const settingsPath = join(
+    rootRealPath,
+    WORKSPACE_CONFIG_DIR,
+    WORKSPACE_SETTINGS_FILE,
+  );
+  try {
+    const raw = await readFile(settingsPath, "utf8");
+    return sanitizeSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_WORKSPACE_SETTINGS };
+  }
+}
 
 const EMPTY_GIT_STATUS: GitStatusSnapshot = {
   isRepo: false,
@@ -445,9 +527,10 @@ export class WorkspaceService {
       recent: nextRecent,
     });
 
-    const [entries, git] = await Promise.all([
+    const [entries, git, settings] = await Promise.all([
       listDirectoryEntries(real, ""),
       computeGitStatus(real),
+      loadWorkspaceSettings(real),
     ]);
 
     return {
@@ -456,6 +539,7 @@ export class WorkspaceService {
       displayPath: entry.displayPath,
       entries,
       git,
+      settings,
       recent: nextRecent,
     };
   }
@@ -515,6 +599,23 @@ export class WorkspaceService {
   async getGitStatus(): Promise<GitStatusSnapshot> {
     if (!this.rootRealPath) return EMPTY_GIT_STATUS;
     return computeGitStatus(this.rootRealPath);
+  }
+
+  async saveSettings(settings: WorkspaceSettings): Promise<void> {
+    const root = this.requireRoot();
+    const clean = sanitizeSettings(settings);
+    const dir = join(root, WORKSPACE_CONFIG_DIR);
+    const target = join(dir, WORKSPACE_SETTINGS_FILE);
+    const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
+    this.markSelfMutation();
+    await mkdir(dir, { recursive: true });
+    try {
+      await writeFile(tmp, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
+      await rename(tmp, target);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => undefined);
+      throw err;
+    }
   }
 
   async statFile(relPath: string): Promise<FileStatInfo> {
@@ -613,6 +714,10 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   );
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_GIT_STATUS, () =>
     service.getGitStatus(),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SAVE_SETTINGS,
+    (_event, settings: WorkspaceSettings) => service.saveSettings(settings),
   );
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, (_event, relFolder: string) =>
     service.listDir(relFolder),

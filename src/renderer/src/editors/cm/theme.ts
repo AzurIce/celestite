@@ -186,7 +186,7 @@ export const celestiteBaseTheme = EditorView.theme({
 export const codeEditorTheme = EditorView.theme({
   "&": {
     fontFamily: "var(--font-mono)",
-    fontSize: "13px",
+    fontSize: "var(--code-font-size, 13px)",
   },
   ".cm-scroller": {
     lineHeight: "1.65",
@@ -201,7 +201,7 @@ export const codeEditorTheme = EditorView.theme({
 export const markdownEditorTheme = EditorView.theme({
   "&": {
     fontFamily: "var(--font-editor)",
-    fontSize: "15px",
+    fontSize: "var(--editor-font-size, 15px)",
   },
   ".cm-scroller": {
     lineHeight: "1.75",
@@ -209,7 +209,7 @@ export const markdownEditorTheme = EditorView.theme({
   ".cm-content": {
     boxSizing: "border-box",
     width: "100%",
-    maxWidth: "720px",
+    maxWidth: "var(--markdown-max-width, 720px)",
     margin: "0 auto",
     padding: "12px 40px 96px",
   },

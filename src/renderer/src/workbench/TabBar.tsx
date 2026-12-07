@@ -7,6 +7,7 @@ import type { TabManager } from "./tabs";
 interface TabBarProps {
   tabs: TabManager;
   workspace: WorkspaceState;
+  onRequestCloseTabs: (tabIds: string[], afterClose: () => void) => void;
 }
 
 interface TabContextMenuState {
@@ -46,19 +47,34 @@ export function TabBar(props: TabBarProps) {
         label: "Close",
         shortcut: "Ctrl+W",
         separatorBefore: target.preview,
-        onSelect: () => props.tabs.closeTab(target.id),
+        onSelect: () =>
+          props.onRequestCloseTabs([target.id], () =>
+            props.tabs.closeTab(target.id),
+          ),
       },
       {
         id: "close-others",
         label: "Close others",
         disabled: !hasOthers,
-        onSelect: () => props.tabs.closeOtherTabs(target.id),
+        onSelect: () => {
+          const closing = allTabs
+            .filter((t) => t.id !== target.id)
+            .map((t) => t.id);
+          props.onRequestCloseTabs(closing, () =>
+            props.tabs.closeOtherTabs(target.id),
+          );
+        },
       },
       {
         id: "close-right",
         label: "Close to the right",
         disabled: !hasRight,
-        onSelect: () => props.tabs.closeTabsToRight(target.id),
+        onSelect: () => {
+          const closing = allTabs.slice(idx + 1).map((t) => t.id);
+          props.onRequestCloseTabs(closing, () =>
+            props.tabs.closeTabsToRight(target.id),
+          );
+        },
       },
       {
         id: "close-saved",
@@ -70,7 +86,10 @@ export function TabBar(props: TabBarProps) {
       {
         id: "close-all",
         label: "Close all",
-        onSelect: () => props.tabs.closeAllTabs(),
+        onSelect: () => {
+          const closing = allTabs.map((t) => t.id);
+          props.onRequestCloseTabs(closing, () => props.tabs.closeAllTabs());
+        },
       },
     );
 
@@ -108,7 +127,9 @@ export function TabBar(props: TabBarProps) {
                     onMouseDown={(e) => {
                       if (e.button === 1) {
                         e.preventDefault();
-                        props.tabs.closeTab(tab.id);
+                        props.onRequestCloseTabs([tab.id], () =>
+                          props.tabs.closeTab(tab.id),
+                        );
                       }
                     }}
                   >
@@ -124,7 +145,9 @@ export function TabBar(props: TabBarProps) {
                         aria-label={`Close ${d().name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          props.tabs.closeTab(tab.id);
+                          props.onRequestCloseTabs([tab.id], () =>
+                            props.tabs.closeTab(tab.id),
+                          );
                         }}
                       >
                         <CloseIcon />

@@ -1,18 +1,14 @@
 import { createMemo, createSignal, createStore } from "solid-js";
-import type {
-  GitFileStatus,
-  GitStatusSnapshot,
-  RecentWorkspace,
-  WorkspaceEntry,
-  WorkspaceSnapshot,
+import {
+  DEFAULT_WORKSPACE_SETTINGS,
+  type GitFileStatus,
+  type GitStatusSnapshot,
+  type RecentWorkspace,
+  type WorkspaceEntry,
+  type WorkspaceSettings,
+  type WorkspaceSnapshot,
 } from "@shared/ipc";
-import type {
-  DragPayload,
-  NoteDocument,
-  ThemeMode,
-  TreeFolder,
-  TreeNode,
-} from "../types";
+import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 
 const EMPTY_GIT: GitStatusSnapshot = {
   isRepo: false,
@@ -66,7 +62,11 @@ function isSameOrDescendant(path: string, ancestor: string): boolean {
 function buildTree(
   folders: readonly string[],
   documents: readonly NoteDocument[],
+  showHiddenFiles: boolean,
 ): TreeNode[] {
+  const isHiddenPath = (path: string) =>
+    !showHiddenFiles && path.split("/").some((seg) => seg.startsWith("."));
+
   const folderMap = new Map<string, TreeFolder>();
   const rootFiles: TreeNode[] = [];
 
@@ -101,16 +101,18 @@ function buildTree(
   };
 
   for (const folderPath of folders) {
-    if (folderPath) ensureFolder(folderPath);
+    if (folderPath && !isHiddenPath(folderPath)) ensureFolder(folderPath);
   }
 
   for (const doc of documents) {
+    const docPath = getDocPath(doc);
+    if (isHiddenPath(docPath)) continue;
     const fileNode: TreeNode = {
       kind: "file",
       docId: doc.id,
       name: doc.name,
       folder: doc.folder,
-      path: getDocPath(doc),
+      path: docPath,
     };
     if (!doc.folder) {
       rootFiles.push(fileNode);
@@ -147,6 +149,9 @@ export function createWorkspaceState() {
     RecentWorkspace[]
   >([]);
   const [gitStatus, setGitStatus] = createSignal<GitStatusSnapshot>(EMPTY_GIT);
+  const [settings, setSettings] = createSignal<WorkspaceSettings>({
+    ...DEFAULT_WORKSPACE_SETTINGS,
+  });
   const [initialized, setInitialized] = createSignal(false);
 
   const [folders, setFolders] = createSignal<string[]>([]);
@@ -154,15 +159,32 @@ export function createWorkspaceState() {
   const [expandedFolders, setExpandedFolders] = createSignal<
     Record<string, boolean>
   >({});
-  const [themeMode, setThemeMode] = createSignal<ThemeMode>("system");
 
   let docSeq = 1;
   const loadedFolders = new Set<string>();
   const inflightDirLoads = new Map<string, Promise<void>>();
   const inflightFileLoads = new Map<string, Promise<void>>();
+  const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const workspaceChangeListeners = new Set<() => void>();
   const removedDocsListeners = new Set<(docIds: string[]) => void>();
   const editedDocListeners = new Set<(docId: string) => void>();
+
+  const clearAutoSaveTimer = (docId: string) => {
+    const timer = autoSaveTimers.get(docId);
+    if (timer) {
+      clearTimeout(timer);
+      autoSaveTimers.delete(docId);
+    }
+  };
+
+  const clearAllAutoSaveTimers = () => {
+    for (const timer of autoSaveTimers.values()) {
+      clearTimeout(timer);
+    }
+    autoSaveTimers.clear();
+  };
+
+  const themeMode = () => settings().theme;
 
   const onWorkspaceSwitched = (listener: () => void) => {
     workspaceChangeListeners.add(listener);
@@ -180,13 +202,17 @@ export function createWorkspaceState() {
   };
 
   const fileTree = createMemo<TreeNode[]>(() =>
-    buildTree(folders(), documents),
+    buildTree(folders(), documents, settings().showHiddenFiles),
   );
 
   const getDocument = (docId: string): NoteDocument | undefined =>
     documents.find((d) => d.id === docId);
 
+  const getDirtyDocuments = (): NoteDocument[] =>
+    documents.filter((d) => isDocDirty(d));
+
   const getGitStatus = (relPath: string): GitFileStatus | undefined => {
+    if (!settings().showGitStatus) return undefined;
     const git = gitStatus();
     if (!git.isRepo) return undefined;
 
@@ -348,6 +374,7 @@ export function createWorkspaceState() {
   };
 
   const applyWorkspaceSnapshot = (snapshot: WorkspaceSnapshot) => {
+    clearAllAutoSaveTimers();
     inflightDirLoads.clear();
     inflightFileLoads.clear();
     loadedFolders.clear();
@@ -375,12 +402,34 @@ export function createWorkspaceState() {
     setWorkspaceDisplayPath(snapshot.displayPath);
     setRecentWorkspaces(snapshot.recent);
     setGitStatus(snapshot.git);
+    setSettings({ ...DEFAULT_WORKSPACE_SETTINGS, ...snapshot.settings });
     setFolders(rootFolders);
     setDocuments(() => rootDocs);
     setExpandedFolders({});
 
     for (const listener of workspaceChangeListeners) {
       listener();
+    }
+  };
+
+  const updateSettings = async (
+    patch: Partial<WorkspaceSettings>,
+  ): Promise<void> => {
+    const next: WorkspaceSettings = { ...settings(), ...patch };
+    setSettings(next);
+    if (next.autoSave === "off") {
+      clearAllAutoSaveTimers();
+    }
+    if (!rootPath()) return;
+    const hadConfigDir = folders().includes(".celestite");
+    try {
+      await window.celestite.saveWorkspaceSettings(next);
+      if (!hadConfigDir) {
+        void loadFolder("", true);
+        void refreshGitStatus();
+      }
+    } catch (err) {
+      console.error("Failed to save workspace settings:", err);
     }
   };
 
@@ -761,9 +810,29 @@ export function createWorkspaceState() {
     for (const listener of editedDocListeners) {
       listener(docId);
     }
+    const currentSettings = settings();
+    if (currentSettings.autoSave === "afterDelay") {
+      clearAutoSaveTimer(docId);
+      const timer = setTimeout(() => {
+        autoSaveTimers.delete(docId);
+        void saveDocument(docId);
+      }, currentSettings.autoSaveDelayMs);
+      autoSaveTimers.set(docId, timer);
+    }
+  };
+
+  const discardDocument = (docId: string) => {
+    clearAutoSaveTimer(docId);
+    setDocuments((draft) => {
+      const target = draft.find((d) => d.id === docId);
+      if (target && target.loaded) {
+        target.content = target.savedContent;
+      }
+    });
   };
 
   const saveDocument = async (docId: string): Promise<boolean> => {
+    clearAutoSaveTimer(docId);
     const doc = getDocument(docId);
     if (!doc || !doc.loaded || !rootPath()) return false;
     const contentToSave = doc.content;
@@ -779,6 +848,12 @@ export function createWorkspaceState() {
     });
     void refreshGitStatus();
     return true;
+  };
+
+  const saveAllDirtyDocuments = async (): Promise<boolean> => {
+    const dirty = getDirtyDocuments();
+    const results = await Promise.all(dirty.map((d) => saveDocument(d.id)));
+    return results.every(Boolean);
   };
 
   const toggleFolder = (folderPath: string) => {
@@ -797,11 +872,10 @@ export function createWorkspaceState() {
   };
 
   const cycleTheme = () => {
-    setThemeMode((current) => {
-      if (current === "system") return "light";
-      if (current === "light") return "dark";
-      return "system";
-    });
+    const current = settings().theme;
+    const next =
+      current === "system" ? "light" : current === "light" ? "dark" : "system";
+    void updateSettings({ theme: next });
   };
 
   return {
@@ -811,6 +885,8 @@ export function createWorkspaceState() {
     recentWorkspaces,
     gitStatus,
     getGitStatus,
+    settings,
+    updateSettings,
     initialized,
     folders,
     documents,
@@ -829,6 +905,7 @@ export function createWorkspaceState() {
     onDocsRemoved,
     onDocEdited,
     getDocument,
+    getDirtyDocuments,
     createFile,
     createFolder,
     renameFile,
@@ -838,7 +915,9 @@ export function createWorkspaceState() {
     canMoveItem,
     moveItem,
     updateContent,
+    discardDocument,
     saveDocument,
+    saveAllDirtyDocuments,
     toggleFolder,
     collapseAllFolders,
     expandAncestors,

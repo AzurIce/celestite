@@ -1,11 +1,14 @@
 export const IPC_CHANNELS = {
   PING: "app:ping",
   GET_VERSIONS: "app:get-versions",
+  APP_CLOSE_REQUESTED: "app:close-requested",
+  APP_CONFIRM_CLOSE: "app:confirm-close",
   WORKSPACE_INIT: "workspace:init",
   WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
   WORKSPACE_OPEN: "workspace:open",
   WORKSPACE_REMOVE_RECENT: "workspace:remove-recent",
   WORKSPACE_GIT_STATUS: "workspace:git-status",
+  WORKSPACE_SAVE_SETTINGS: "workspace:save-settings",
   WORKSPACE_CHANGED: "workspace:changed",
   FS_LIST_DIR: "fs:list-dir",
   FS_STAT_FILE: "fs:stat-file",
@@ -16,6 +19,33 @@ export const IPC_CHANNELS = {
   FS_RENAME_ENTRY: "fs:rename-entry",
   FS_DELETE_ENTRY: "fs:delete-entry",
 } as const;
+
+export type ThemePreference = "system" | "light" | "dark";
+export type AutoSaveMode = "off" | "afterDelay" | "onBlur";
+
+export interface WorkspaceSettings {
+  theme: ThemePreference;
+  editorFontSize: number;
+  markdownMaxWidth: number;
+  tabSize: number;
+  wordWrap: boolean;
+  autoSave: AutoSaveMode;
+  autoSaveDelayMs: number;
+  showHiddenFiles: boolean;
+  showGitStatus: boolean;
+}
+
+export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
+  theme: "system",
+  editorFontSize: 15,
+  markdownMaxWidth: 720,
+  tabSize: 2,
+  wordWrap: false,
+  autoSave: "off",
+  autoSaveDelayMs: 1000,
+  showHiddenFiles: true,
+  showGitStatus: true,
+};
 
 export interface AppVersions {
   electron: string;
@@ -59,6 +89,7 @@ export interface WorkspaceSnapshot {
   /** Top-level entries of the workspace root (subfolders load lazily) */
   entries: WorkspaceEntry[];
   git: GitStatusSnapshot;
+  settings: WorkspaceSettings;
   recent: RecentWorkspace[];
 }
 
@@ -75,11 +106,14 @@ export interface FileStatInfo {
 export interface CelestiteApi {
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
+  onCloseRequested: (listener: () => void) => () => void;
+  confirmCloseWindow: () => Promise<void>;
   getInitialWorkspace: () => Promise<WorkspaceInitResult>;
   pickWorkspaceFolder: () => Promise<WorkspaceSnapshot | null>;
   openWorkspace: (dirPath: string) => Promise<WorkspaceSnapshot | null>;
   removeRecentWorkspace: (dirPath: string) => Promise<RecentWorkspace[]>;
   getGitStatus: () => Promise<GitStatusSnapshot>;
+  saveWorkspaceSettings: (settings: WorkspaceSettings) => Promise<void>;
   onWorkspaceChanged: (listener: () => void) => () => void;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
   statFile: (relPath: string) => Promise<FileStatInfo>;

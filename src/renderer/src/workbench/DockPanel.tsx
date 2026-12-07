@@ -1,4 +1,5 @@
 import { createSignal, Show } from "solid-js";
+import { SettingsIcon } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
 import type { TabManager } from "./tabs";
@@ -11,6 +12,9 @@ interface DockPanelProps {
   workspace: WorkspaceState;
   tabs: TabManager;
   showWorkspaceHeader?: boolean;
+  onOpenSettings: () => void;
+  onRequestOpenFolder: () => void;
+  onRequestSwitchWorkspace: (dirPath: string) => void;
 }
 
 export function DockPanel(props: DockPanelProps) {
@@ -93,7 +97,18 @@ export function DockPanel(props: DockPanelProps) {
                 <WorkspaceSwitcher
                   workspace={props.workspace}
                   side={props.side}
+                  onRequestOpenFolder={props.onRequestOpenFolder}
+                  onRequestSwitchWorkspace={props.onRequestSwitchWorkspace}
                 />
+                <button
+                  type="button"
+                  class="icon-btn dock-header-action"
+                  title="Settings (Ctrl/Cmd+,)"
+                  aria-label="Settings"
+                  onClick={() => props.onOpenSettings()}
+                >
+                  <SettingsIcon size={14} />
+                </button>
               </Show>
             </div>
 

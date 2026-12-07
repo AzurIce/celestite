@@ -1,3 +1,6 @@
+import { indentUnit } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { createMemo, onSettled, Show } from "solid-js";
 import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
@@ -23,11 +26,20 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
 
   const extensions = createMemo(() => {
     const doc = props.ctx.doc();
+    const s = props.ctx.workspace.settings();
     const lang = doc ? resolveLanguageExtension(doc.name) : [];
-    return [...baseCodeExtensions, ...lang];
+    const wrap = s.wordWrap ? [EditorView.lineWrapping] : [];
+    return [
+      ...baseCodeExtensions,
+      ...lang,
+      ...wrap,
+      EditorState.tabSize.of(s.tabSize),
+      indentUnit.of(" ".repeat(s.tabSize)),
+    ];
   });
 
   const handleMetrics = (m: TextMetrics) => {
+    const tabSize = props.ctx.workspace.settings().tabSize;
     const sel =
       m.selectionCount > 1
         ? ` (${m.selectionCount} selections)`
@@ -37,7 +49,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     props.ctx.setStatusItems([
       { id: "cursor", label: `Ln ${m.line}, Col ${m.column}${sel}` },
       { id: "lines", label: `${m.totalLines} lines` },
-      { id: "indent", label: "Spaces: 2" },
+      { id: "indent", label: `Spaces: ${tabSize}` },
       { id: "encoding", label: "UTF-8" },
     ]);
   };

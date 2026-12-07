@@ -48,6 +48,8 @@ function registerIpcHandlers(): void {
 }
 
 function createMainWindow(): BrowserWindow {
+  let allowClose = false;
+
   const mainWindow = new BrowserWindow({
     width: 1200,
     height: 780,
@@ -67,6 +69,23 @@ function createMainWindow(): BrowserWindow {
 
   mainWindow.on("ready-to-show", () => {
     mainWindow.show();
+  });
+
+  mainWindow.on("close", (event) => {
+    if (
+      !allowClose &&
+      mainWindow.isVisible() &&
+      !mainWindow.webContents.isLoading()
+    ) {
+      event.preventDefault();
+      mainWindow.webContents.send(IPC_CHANNELS.APP_CLOSE_REQUESTED);
+    }
+  });
+
+  ipcMain.removeHandler(IPC_CHANNELS.APP_CONFIRM_CLOSE);
+  ipcMain.handle(IPC_CHANNELS.APP_CONFIRM_CLOSE, () => {
+    allowClose = true;
+    mainWindow.close();
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

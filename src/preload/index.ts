@@ -4,6 +4,14 @@ import { IPC_CHANNELS, type CelestiteApi } from "@shared/ipc";
 const api: CelestiteApi = {
   ping: (message) => ipcRenderer.invoke(IPC_CHANNELS.PING, message),
   getVersions: () => ipcRenderer.invoke(IPC_CHANNELS.GET_VERSIONS),
+  onCloseRequested: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IPC_CHANNELS.APP_CLOSE_REQUESTED, handler);
+    return () => {
+      ipcRenderer.off(IPC_CHANNELS.APP_CLOSE_REQUESTED, handler);
+    };
+  },
+  confirmCloseWindow: () => ipcRenderer.invoke(IPC_CHANNELS.APP_CONFIRM_CLOSE),
   getInitialWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_INIT),
   pickWorkspaceFolder: () =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_FOLDER),
@@ -12,6 +20,8 @@ const api: CelestiteApi = {
   removeRecentWorkspace: (dirPath) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_RECENT, dirPath),
   getGitStatus: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_GIT_STATUS),
+  saveWorkspaceSettings: (settings) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SAVE_SETTINGS, settings),
   onWorkspaceChanged: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IPC_CHANNELS.WORKSPACE_CHANGED, handler);

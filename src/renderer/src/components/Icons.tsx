@@ -180,6 +180,24 @@ export function FileIcon(props: IconProps) {
   );
 }
 
+export function SettingsIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 14}
+      height={props.size ?? 14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="8" cy="8" r="2.25" />
+      <path d="M8 2v1.35M8 12.65V14M2 8h1.35M12.65 8H14M3.76 3.76l.95.95M11.29 11.29l.95.95M12.24 3.76l-.95.95M4.71 11.29l-.95.95" />
+    </svg>
+  );
+}
+
 export function CheckIcon(props: IconProps) {
   return (
     <svg

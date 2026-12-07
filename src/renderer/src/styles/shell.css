@@ -202,9 +202,16 @@ input:focus-visible,
   height: var(--tabbar-height);
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
+  flex-shrink: 0;
+}
+
+.dock-header-action {
+  -webkit-app-region: no-drag;
   flex-shrink: 0;
 }
 
@@ -1205,4 +1212,301 @@ input:focus-visible,
 .status-dot.is-dirty {
   background: var(--indicator);
   opacity: 0.85;
+}
+
+/* ── Shared Modal Backdrop ──────────────────────────────────────────── */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: var(--bg-backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+/* ── Settings Window (Obsidian-style centered modal) ────────────────── */
+
+.settings-window {
+  width: min(700px, calc(100vw - 48px));
+  height: min(480px, calc(100vh - 64px));
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  overflow: hidden;
+  user-select: none;
+}
+
+.settings-sidebar {
+  width: 176px;
+  flex-shrink: 0;
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 8px 12px;
+}
+
+.settings-sidebar-title {
+  padding: 0 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.settings-nav {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-item {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.settings-nav-item:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.settings-nav-item.is-active {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  font-weight: 500;
+}
+
+.settings-sidebar-footer {
+  padding: 10px 8px 0;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-content-header {
+  height: 48px;
+  padding: 0 16px 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.settings-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.settings-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 24px 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.setting-row:last-child {
+  border-bottom: none;
+}
+
+.setting-info {
+  min-width: 0;
+}
+
+.setting-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.setting-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.segmented-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.segmented-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.segmented-btn:hover {
+  color: var(--text-secondary);
+}
+
+.segmented-btn.is-active {
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  font-weight: 500;
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+
+.toggle-switch {
+  width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  padding: 2px;
+  background: var(--bg-active);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.toggle-switch.is-on {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+}
+
+.toggle-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg-canvas);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.toggle-switch.is-on .toggle-thumb {
+  transform: translateX(14px);
+}
+
+/* ── Zed-style Unsaved Changes Dialog ───────────────────────────────── */
+
+.unsaved-dialog {
+  width: min(340px, calc(100vw - 32px));
+  padding: 20px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  user-select: none;
+}
+
+.unsaved-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.unsaved-path {
+  font-weight: 500;
+}
+
+.unsaved-file-list {
+  margin: -8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.unsaved-file-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unsaved-file-more {
+  color: var(--text-muted);
+}
+
+.unsaved-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.unsaved-btn {
+  width: 100%;
+  height: 30px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.unsaved-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.unsaved-btn.is-primary {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+}
+
+.unsaved-btn.is-primary:hover {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-canvas);
 }
