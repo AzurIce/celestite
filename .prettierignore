@@ -1,0 +1,7 @@
+out/
+dist/
+release/
+target/
+bun.lock
+flake.lock
+*.tsbuildinfo

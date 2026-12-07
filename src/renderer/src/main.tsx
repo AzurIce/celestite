@@ -1,6 +1,6 @@
 /* @refresh reload */
 import { render } from "@solidjs/web";
 import App from "./App";
-import "./style.css";
+import "./styles.css";
 
 render(() => <App />, document.getElementById("root")!);

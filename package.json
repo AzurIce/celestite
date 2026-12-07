@@ -1,0 +1,31 @@
+{
+  "name": "celestite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Celestite Electron + SolidJS desktop application",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "bun run typecheck && electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "bun run typecheck:node && bun run typecheck:web",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "@solidjs/web": "^2.0.0",
+    "solid-js": "^2.0.0"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@types/node": "^24.0.0",
+    "electron": "43.6.0",
+    "electron-vite": "^6.0.0",
+    "prettier": "^3.9.9",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.8"
+  }
+}

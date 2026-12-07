@@ -1,0 +1,73 @@
+import { join } from "node:path";
+import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
+
+const isDev = !app.isPackaged;
+
+function registerIpcHandlers(): void {
+  ipcMain.handle(IPC_CHANNELS.PING, (_event, message: string): string => {
+    return `pong: ${message}`;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.GET_VERSIONS, (): AppVersions => {
+    return {
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      platform: process.platform,
+    };
+  });
+}
+
+function createMainWindow(): BrowserWindow {
+  const mainWindow = new BrowserWindow({
+    width: 1120,
+    height: 760,
+    minWidth: 720,
+    minHeight: 480,
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(import.meta.dirname, "../preload/index.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.on("ready-to-show", () => {
+    mainWindow.show();
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  if (isDev && process.env["ELECTRON_RENDERER_URL"]) {
+    void mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
+  } else {
+    void mainWindow.loadFile(
+      join(import.meta.dirname, "../renderer/index.html"),
+    );
+  }
+
+  return mainWindow;
+}
+
+void app.whenReady().then(() => {
+  registerIpcHandlers();
+  createMainWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow();
+    }
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

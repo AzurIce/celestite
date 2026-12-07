@@ -1,5 +1,5 @@
 {
-  description = "Celestite Tauri development environment";
+  description = "Celestite Electron + Rust development environment";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -24,34 +24,38 @@
           inherit system;
           overlays = [ (import rust-overlay) ];
         };
+        inherit (pkgs) lib;
+
+        rustToolchain = pkgs.rust-bin.nightly."2026-10-01".default.override {
+          extensions = [
+            "rustfmt"
+            "clippy"
+            "rust-src"
+          ];
+        };
       in
       {
         formatter = pkgs.nixfmt;
+
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
-            (rust-bin.nightly."2026-10-01".default.override {
-              extensions = [
-                "rustfmt"
-                "clippy"
-              ];
-            })
-            bun
-            cargo-tauri
+            rustToolchain
             pkg-config
+            bun
+            nodejs
+            electron
           ];
-          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
-            with pkgs;
-            [
-              dbus
-              librsvg
-              webkitgtk_4_1
-              gst_all_1.gst-plugins-base
-            ]
-          );
-          nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.wrapGAppsHook4 ];
-          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            export XDG_DATA_DIRS="$GSETTINGS_SCHEMAS_PATH''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-            export __NV_DISABLE_EXPLICIT_SYNC=1
+
+          env = {
+            ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            ELECTRON_OVERRIDE_DIST_PATH = "${pkgs.electron}/bin";
+            NIXOS_OZONE_WL = "1";
+          };
+
+          shellHook = ''
+            export ELECTRON_EXEC_PATH="${pkgs.electron}/bin/electron"
           '';
         };
       }
