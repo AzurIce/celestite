@@ -42,6 +42,8 @@ export interface TabInstance {
   id: string;
   editorId: string;
   target: TabTarget;
+  /** Preview tabs render italic and are replaced when opening another file with single click. */
+  preview: boolean;
 }
 
 export interface EditorContext {

@@ -4,6 +4,7 @@ export interface ContextMenuItem {
   id: string;
   label: string;
   shortcut?: string;
+  disabled?: boolean;
   separatorBefore?: boolean;
   onSelect: () => void;
 }
@@ -73,7 +74,9 @@ export function ContextMenu(props: ContextMenuProps) {
               type="button"
               role="menuitem"
               class="context-menu-item"
+              disabled={item.disabled}
               onClick={() => {
+                if (item.disabled) return;
                 props.onClose();
                 item.onSelect();
               }}

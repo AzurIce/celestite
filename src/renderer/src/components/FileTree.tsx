@@ -153,6 +153,7 @@ interface FileTreeProps {
   onToggleFolder: (path: string) => void;
   onSelectFolder: (path: string) => void;
   onSelectFile: (docId: string, folder: string) => void;
+  onPinFile: (docId: string, folder: string) => void;
   onCommitCreate: (name: string) => boolean | Promise<boolean>;
   onCancelCreate: () => void;
   onStartRename: (target: InlineRenameState) => void;
@@ -310,6 +311,7 @@ export function FileTree(props: FileTreeProps) {
                       onToggleFolder={props.onToggleFolder}
                       onSelectFolder={props.onSelectFolder}
                       onSelectFile={props.onSelectFile}
+                      onPinFile={props.onPinFile}
                       onCommitCreate={props.onCommitCreate}
                       onCancelCreate={props.onCancelCreate}
                       onStartRename={props.onStartRename}
@@ -358,6 +360,7 @@ export function FileTree(props: FileTreeProps) {
               aria-selected={isActive() ? "true" : "false"}
               draggable={isRenaming() ? "false" : "true"}
               onClick={() => props.onSelectFile(node.docId, node.folder)}
+              onDblClick={() => props.onPinFile(node.docId, node.folder)}
               onKeyDown={(e) => {
                 if (isRenaming()) return;
                 if (e.key === "F2") {

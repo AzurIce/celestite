@@ -8,6 +8,11 @@ import type {
   TabInstance,
 } from "./types";
 
+export interface OpenFileOptions {
+  editorId?: string;
+  preview?: boolean;
+}
+
 export function createTabManager(
   resolver: EditorResolver,
   workspace: WorkspaceState,
@@ -68,54 +73,82 @@ export function createTabManager(
     setActiveTabId(tabId);
   };
 
-  const openFile = (docId: string, preferredEditorId?: string) => {
+  const pinTab = (tabId: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === tabId && t.preview ? { ...t, preview: false } : t,
+      ),
+    );
+  };
+
+  const pinTabsForDoc = (docId: string) => {
+    setTabs((prev) => {
+      const hasPreview = prev.some(
+        (t) => t.target.docId === docId && t.preview,
+      );
+      if (!hasPreview) return prev;
+      return prev.map((t) =>
+        t.target.docId === docId && t.preview ? { ...t, preview: false } : t,
+      );
+    });
+  };
+
+  const openFile = (docId: string, options: OpenFileOptions = {}) => {
     const doc = workspace.getDocument(docId);
     if (!doc) return;
 
+    const preview = options.preview ?? false;
+    const preferredEditorId = options.editorId;
     const currentTabs = tabs();
 
-    if (!preferredEditorId) {
-      const existing = currentTabs.find((t) => t.target.docId === docId);
-      if (existing) {
-        activateTab(existing.id);
-        return;
+    // Check if the document is already open in a tab
+    const existing = preferredEditorId
+      ? (currentTabs.find(
+          (t) => t.target.docId === docId && t.editorId === preferredEditorId,
+        ) ?? currentTabs.find((t) => t.target.docId === docId))
+      : currentTabs.find((t) => t.target.docId === docId);
+
+    if (existing) {
+      if (
+        preferredEditorId &&
+        resolver.getProvider(preferredEditorId) &&
+        existing.editorId !== preferredEditorId
+      ) {
+        switchTabEditor(existing.id, preferredEditorId);
       }
-      const provider = resolver.resolveDefault(doc);
-      if (!provider) return;
-      ensureLoadedForProvider(docId, provider.id);
-      const nextTab: TabInstance = {
-        id: `tab-${tabSeq++}`,
-        editorId: provider.id,
-        target: { kind: "file", docId },
-      };
-      setTabs((prev) => [...prev, nextTab]);
-      setActiveTabId(nextTab.id);
+      if (!preview && existing.preview) {
+        pinTab(existing.id);
+      }
+      activateTab(existing.id);
       return;
     }
 
-    if (!resolver.getProvider(preferredEditorId)) return;
+    const provider = preferredEditorId
+      ? resolver.getProvider(preferredEditorId)
+      : resolver.resolveDefault(doc);
+    if (!provider) return;
 
-    const exact = currentTabs.find(
-      (t) => t.target.docId === docId && t.editorId === preferredEditorId,
-    );
-    if (exact) {
-      activateTab(exact.id);
-      return;
-    }
+    ensureLoadedForProvider(docId, provider.id);
 
-    const sameDoc = currentTabs.find((t) => t.target.docId === docId);
-    if (sameDoc) {
-      switchTabEditor(sameDoc.id, preferredEditorId);
-      activateTab(sameDoc.id);
-      return;
-    }
-
-    ensureLoadedForProvider(docId, preferredEditorId);
     const nextTab: TabInstance = {
       id: `tab-${tabSeq++}`,
-      editorId: preferredEditorId,
+      editorId: provider.id,
       target: { kind: "file", docId },
+      preview,
     };
+
+    // Single-click preview replaces an existing preview tab in place
+    if (preview) {
+      const previewIndex = currentTabs.findIndex((t) => t.preview);
+      if (previewIndex !== -1) {
+        setTabs((prev) =>
+          prev.map((t, idx) => (idx === previewIndex ? nextTab : t)),
+        );
+        setActiveTabId(nextTab.id);
+        return;
+      }
+    }
+
     setTabs((prev) => [...prev, nextTab]);
     setActiveTabId(nextTab.id);
   };
@@ -159,6 +192,43 @@ export function createTabManager(
         setActiveTabId(nextTab.id);
         ensureLoadedForProvider(nextTab.target.docId, nextTab.editorId);
       }
+    }
+  };
+
+  const closeOtherTabs = (keepTabId: string) => {
+    const target = tabs().find((t) => t.id === keepTabId);
+    if (!target) return;
+    setTabs([target]);
+    activateTab(target.id);
+  };
+
+  const closeTabsToRight = (tabId: string) => {
+    const current = tabs();
+    const index = current.findIndex((t) => t.id === tabId);
+    if (index === -1 || index === current.length - 1) return;
+
+    const nextTabs = current.slice(0, index + 1);
+    setTabs(nextTabs);
+
+    const active = activeTabId();
+    if (active && !nextTabs.some((t) => t.id === active)) {
+      activateTab(tabId);
+    }
+  };
+
+  const closeSavedTabs = () => {
+    const current = tabs();
+    const dirtyTabs = current.filter((t) => isTabDirty(t));
+    if (dirtyTabs.length === current.length) return;
+
+    setTabs(dirtyTabs);
+    const active = activeTabId();
+    if (dirtyTabs.length === 0) {
+      setActiveTabId(null);
+      setStatusItems([]);
+      activeSaveHandler = null;
+    } else if (active && !dirtyTabs.some((t) => t.id === active)) {
+      activateTab(dirtyTabs[dirtyTabs.length - 1].id);
     }
   };
 
@@ -236,10 +306,15 @@ export function createTabManager(
     setStatusItems,
     getAvailableEditors,
     activateTab,
+    pinTab,
+    pinTabsForDoc,
     openFile,
     switchTabEditor,
     cycleActiveTabEditor,
     closeTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    closeSavedTabs,
     closeAllTabs,
     closeTabsForDocs,
     handleFileRenamed,

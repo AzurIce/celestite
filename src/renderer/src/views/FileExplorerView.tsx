@@ -56,7 +56,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       );
       if (!createdId) return false;
       setInlineCreate(null);
-      props.tabs.openFile(createdId);
+      props.tabs.openFile(createdId, { preview: false });
       return true;
     }
     const ok = await props.workspace.createFolder(state.parentFolder, name);
@@ -137,7 +137,11 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           ? availableEditors.slice(1).map((provider) => ({
               id: `open-with-${provider.id}`,
               label: `Open as ${provider.label}`,
-              onSelect: () => props.tabs.openFile(target.docId, provider.id),
+              onSelect: () =>
+                props.tabs.openFile(target.docId, {
+                  editorId: provider.id,
+                  preview: false,
+                }),
             }))
           : [];
 
@@ -145,7 +149,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         {
           id: "open",
           label: "Open",
-          onSelect: () => props.tabs.openFile(target.docId),
+          onSelect: () => props.tabs.openFile(target.docId, { preview: false }),
         },
         ...alternateItems,
         {
@@ -324,7 +328,11 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             onSelectFolder={(path) => setSelectedFolder(path)}
             onSelectFile={(docId, folder) => {
               setSelectedFolder(folder);
-              props.tabs.openFile(docId);
+              props.tabs.openFile(docId, { preview: true });
+            }}
+            onPinFile={(docId, folder) => {
+              setSelectedFolder(folder);
+              props.tabs.openFile(docId, { preview: false });
             }}
             onCommitCreate={commitCreate}
             onCancelCreate={() => setInlineCreate(null)}

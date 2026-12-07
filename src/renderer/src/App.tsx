@@ -46,6 +46,9 @@ export default function App() {
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
       tabs.closeTabsForDocs(ids);
     });
+    const unsubEdited = workspace.onDocEdited((docId) => {
+      tabs.pinTabsForDoc(docId);
+    });
     const unsubWatch = window.celestite.onWorkspaceChanged(() => {
       void workspace.refreshFromDisk();
     });
@@ -82,6 +85,7 @@ export default function App() {
     return () => {
       unsubSwitch();
       unsubRemoved();
+      unsubEdited();
       unsubWatch();
       window.removeEventListener("keydown", handleKeyDown);
     };

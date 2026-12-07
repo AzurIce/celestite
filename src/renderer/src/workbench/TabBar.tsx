@@ -1,4 +1,5 @@
-import { For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { CloseIcon } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
 import type { TabManager } from "./tabs";
@@ -8,7 +9,74 @@ interface TabBarProps {
   workspace: WorkspaceState;
 }
 
+interface TabContextMenuState {
+  x: number;
+  y: number;
+  tabId: string;
+}
+
 export function TabBar(props: TabBarProps) {
+  const [menu, setMenu] = createSignal<TabContextMenuState | null>(null);
+
+  const menuItems = createMemo<ContextMenuItem[]>(() => {
+    const state = menu();
+    if (!state) return [];
+
+    const allTabs = props.tabs.tabs();
+    const idx = allTabs.findIndex((t) => t.id === state.tabId);
+    const target = idx === -1 ? undefined : allTabs[idx];
+    if (!target) return [];
+
+    const hasOthers = allTabs.length > 1;
+    const hasRight = idx < allTabs.length - 1;
+    const hasSaved = allTabs.some((t) => !props.tabs.isTabDirty(t));
+
+    const items: ContextMenuItem[] = [];
+    if (target.preview) {
+      items.push({
+        id: "keep-open",
+        label: "Keep open",
+        onSelect: () => props.tabs.pinTab(target.id),
+      });
+    }
+
+    items.push(
+      {
+        id: "close",
+        label: "Close",
+        shortcut: "Ctrl+W",
+        separatorBefore: target.preview,
+        onSelect: () => props.tabs.closeTab(target.id),
+      },
+      {
+        id: "close-others",
+        label: "Close others",
+        disabled: !hasOthers,
+        onSelect: () => props.tabs.closeOtherTabs(target.id),
+      },
+      {
+        id: "close-right",
+        label: "Close to the right",
+        disabled: !hasRight,
+        onSelect: () => props.tabs.closeTabsToRight(target.id),
+      },
+      {
+        id: "close-saved",
+        label: "Close saved",
+        separatorBefore: true,
+        disabled: !hasSaved,
+        onSelect: () => props.tabs.closeSavedTabs(),
+      },
+      {
+        id: "close-all",
+        label: "Close all",
+        onSelect: () => props.tabs.closeAllTabs(),
+      },
+    );
+
+    return items;
+  });
+
   return (
     <header class="tabbar" role="tablist" aria-label="Open tabs">
       <div class="tabs-scroll">
@@ -25,8 +93,18 @@ export function TabBar(props: TabBarProps) {
                     role="tab"
                     tabindex={isActive() ? 0 : -1}
                     aria-selected={isActive() ? "true" : "false"}
-                    class={{ "tab-item": true, "is-active": isActive() }}
+                    class={{
+                      "tab-item": true,
+                      "is-active": isActive(),
+                      "is-preview": tab.preview,
+                    }}
                     onClick={() => props.tabs.activateTab(tab.id)}
+                    onDblClick={() => props.tabs.pinTab(tab.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMenu({ x: e.clientX, y: e.clientY, tabId: tab.id });
+                    }}
                     onMouseDown={(e) => {
                       if (e.button === 1) {
                         e.preventDefault();
@@ -59,6 +137,17 @@ export function TabBar(props: TabBarProps) {
           }}
         </For>
       </div>
+
+      <Show when={menu()}>
+        {(state) => (
+          <ContextMenu
+            x={state().x}
+            y={state().y}
+            items={menuItems()}
+            onClose={() => setMenu(null)}
+          />
+        )}
+      </Show>
     </header>
   );
 }

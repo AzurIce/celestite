@@ -162,6 +162,7 @@ export function createWorkspaceState() {
   const inflightFileLoads = new Map<string, Promise<void>>();
   const workspaceChangeListeners = new Set<() => void>();
   const removedDocsListeners = new Set<(docIds: string[]) => void>();
+  const editedDocListeners = new Set<(docId: string) => void>();
 
   const onWorkspaceSwitched = (listener: () => void) => {
     workspaceChangeListeners.add(listener);
@@ -171,6 +172,11 @@ export function createWorkspaceState() {
   const onDocsRemoved = (listener: (docIds: string[]) => void) => {
     removedDocsListeners.add(listener);
     return () => removedDocsListeners.delete(listener);
+  };
+
+  const onDocEdited = (listener: (docId: string) => void) => {
+    editedDocListeners.add(listener);
+    return () => editedDocListeners.delete(listener);
   };
 
   const fileTree = createMemo<TreeNode[]>(() =>
@@ -752,6 +758,9 @@ export function createWorkspaceState() {
       const target = draft.find((d) => d.id === docId);
       if (target) target.content = content;
     });
+    for (const listener of editedDocListeners) {
+      listener(docId);
+    }
   };
 
   const saveDocument = async (docId: string): Promise<boolean> => {
@@ -818,6 +827,7 @@ export function createWorkspaceState() {
     ensureDocumentLoaded,
     onWorkspaceSwitched,
     onDocsRemoved,
+    onDocEdited,
     getDocument,
     createFile,
     createFolder,

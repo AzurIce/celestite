@@ -790,6 +790,12 @@ input:focus-visible,
   background: var(--bg-active);
 }
 
+.context-menu-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+  pointer-events: none;
+}
+
 .context-menu-shortcut {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -884,6 +890,10 @@ input:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
+}
+
+.tab-item.is-preview .tab-title {
+  font-style: italic;
 }
 
 .tab-slot {
