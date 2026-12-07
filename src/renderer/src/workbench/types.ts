@@ -55,16 +55,33 @@ export interface EditorContext {
 }
 
 /**
- * Self-contained tab content plugin.
- * Multiple providers can match the same file; highest priority wins by default,
- * while lower-priority providers (e.g. fallback plain text, priority 0) serve as
- * automatic fallbacks or alternate "Open with" views.
+ * Non-numeric semantic role for an editor provider:
+ * - "default": primary specialized editor for its matched extensions
+ * - "option": auxiliary view for its matched extensions (never preempts default)
+ * - "fallback": universal catch-all when no specialized default matches
  */
+export type EditorRole = "default" | "option" | "fallback";
+
 export interface EditorProviderDefinition {
   id: string;
   label: string;
-  priority: number;
-  isFallback?: boolean;
-  canOpen: (doc: NoteDocument) => boolean;
+  role: EditorRole;
+  /** File extensions without leading dot (e.g. ["md", "markdown"]). */
+  extensions?: readonly string[];
+  /** Optional custom predicate when extension matching is not sufficient. */
+  canOpen?: (doc: NoteDocument) => boolean;
   render: (ctx: EditorContext) => JSX.Element;
+}
+
+/**
+ * Swappable resolution policy decoupled from concrete editors and tab UI.
+ */
+export interface EditorResolver {
+  getProvider: (editorId: string) => EditorProviderDefinition | undefined;
+  /** All editors usable for `doc` (shown directly as switchable views). */
+  getAvailableEditors: (doc: NoteDocument) => EditorProviderDefinition[];
+  /** Default editor chosen when opening `doc` without explicit override. */
+  resolveDefault: (doc: NoteDocument) => EditorProviderDefinition | undefined;
+  /** Whether an editor can currently open `doc`. */
+  canOpenWith: (editorId: string, doc: NoteDocument) => boolean;
 }

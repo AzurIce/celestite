@@ -688,22 +688,17 @@ input:focus-visible,
   flex-direction: column;
 }
 
-.editor-breadcrumb-bar {
+.editor-header {
+  height: 36px;
   display: flex;
   align-items: center;
-  height: 32px;
-  padding: 0 20px;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
   font-size: 12px;
   color: var(--text-muted);
   user-select: none;
   flex-shrink: 0;
-}
-
-.editor-breadcrumb-centered {
-  width: 100%;
-  max-width: 720px;
-  margin: 12px auto 0;
-  padding: 0 40px;
 }
 
 .editor-breadcrumb {
@@ -718,6 +713,48 @@ input:focus-visible,
 
 .editor-breadcrumb-sep {
   opacity: 0.45;
+}
+
+.editor-view-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.editor-view-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.editor-view-btn:hover {
+  color: var(--text-secondary);
+}
+
+.editor-view-btn.is-active {
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  font-weight: 500;
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+
+.editor-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .cm-surface {

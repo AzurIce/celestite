@@ -1,5 +1,5 @@
-import { createMemo, Show } from "solid-js";
-import type { WorkspaceState } from "../store/workspace";
+import { createMemo, For, Show } from "solid-js";
+import { getDocPath, type WorkspaceState } from "../store/workspace";
 import type { TabManager } from "./tabs";
 import type {
   EditorContext,
@@ -30,6 +30,13 @@ export function EditorHost(props: EditorHostProps) {
         a?.tab.id === b?.tab.id && a?.provider.id === b?.provider.id,
     },
   );
+
+  const pathSegments = createMemo(() => {
+    const doc = props.tabs.activeDoc();
+    return doc ? getDocPath(doc).split("/") : [];
+  });
+
+  const availableEditors = () => props.tabs.activeAvailableEditors();
 
   return (
     <main class="editor-pane">
@@ -62,7 +69,61 @@ export function EditorHost(props: EditorHostProps) {
             },
           };
 
-          return mount.provider.render(ctx);
+          return (
+            <div class="editor-shell">
+              <div class="editor-header">
+                <div class="editor-breadcrumb">
+                  <For each={pathSegments()}>
+                    {(segment, index) => (
+                      <>
+                        <Show when={index() > 0}>
+                          <span class="editor-breadcrumb-sep">/</span>
+                        </Show>
+                        <span>{segment}</span>
+                      </>
+                    )}
+                  </For>
+                </div>
+
+                <Show when={availableEditors().length > 1}>
+                  <div
+                    class="editor-view-switcher"
+                    role="tablist"
+                    aria-label="Editor views"
+                  >
+                    <For each={availableEditors()}>
+                      {(editor) => {
+                        const isActive = () =>
+                          props.tabs.activeTab()?.editorId === editor.id;
+                        return (
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive() ? "true" : "false"}
+                            class={{
+                              "editor-view-btn": true,
+                              "is-active": isActive(),
+                            }}
+                            title={`Switch to ${editor.label} (Ctrl/Cmd+E)`}
+                            onClick={() =>
+                              props.tabs.switchTabEditor(
+                                mount.tab.id,
+                                editor.id,
+                              )
+                            }
+                          >
+                            {editor.label}
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+
+              <div class="editor-body">{mount.provider.render(ctx)}</div>
+            </div>
+          );
         }}
       </Show>
     </main>

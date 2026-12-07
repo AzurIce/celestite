@@ -121,10 +121,10 @@ export function FileExplorerView(props: FileExplorerViewProps) {
 
     if (target.kind === "file") {
       const doc = props.workspace.getDocument(target.docId);
-      const matchingProviders = doc ? props.tabs.getMatchingProviders(doc) : [];
+      const availableEditors = doc ? props.tabs.getAvailableEditors(doc) : [];
       const alternateItems: ContextMenuItem[] =
-        matchingProviders.length > 1
-          ? matchingProviders.slice(1).map((provider) => ({
+        availableEditors.length > 1
+          ? availableEditors.slice(1).map((provider) => ({
               id: `open-with-${provider.id}`,
               label: `Open as ${provider.label}`,
               onSelect: () => props.tabs.openFile(target.docId, provider.id),

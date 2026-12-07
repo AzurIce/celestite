@@ -3,50 +3,24 @@ import { isDocDirty, type WorkspaceState } from "../store/workspace";
 import type { NoteDocument } from "../types";
 import type {
   EditorProviderDefinition,
+  EditorResolver,
   StatusItem,
   TabInstance,
 } from "./types";
 
 export function createTabManager(
-  providers: readonly EditorProviderDefinition[],
+  resolver: EditorResolver,
   workspace: WorkspaceState,
   initialDocIds: readonly string[] = [],
 ) {
-  const providerMap = new Map<string, EditorProviderDefinition>();
-  const sortedProviders = [...providers].sort(
-    (a, b) => b.priority - a.priority,
-  );
-  for (const p of sortedProviders) {
-    providerMap.set(p.id, p);
-  }
-
   let tabSeq = 1;
-
-  const getProvider = (
-    editorId: string,
-  ): EditorProviderDefinition | undefined => providerMap.get(editorId);
-
-  /** Returns all providers capable of opening `doc`, sorted by priority descending. */
-  const getMatchingProviders = (
-    doc: NoteDocument,
-  ): EditorProviderDefinition[] =>
-    sortedProviders.filter((p) => p.canOpen(doc));
-
-  /** Resolves the highest-priority matching provider (falling back to universal fallback). */
-  const resolveDefaultProvider = (
-    doc: NoteDocument,
-  ): EditorProviderDefinition | undefined => {
-    const matched = getMatchingProviders(doc);
-    if (matched.length > 0) return matched[0];
-    return sortedProviders.find((p) => p.isFallback) ?? sortedProviders[0];
-  };
 
   const makeInitialTabs = (): TabInstance[] => {
     const list: TabInstance[] = [];
     for (const docId of initialDocIds) {
       const doc = workspace.getDocument(docId);
       if (!doc) continue;
-      const provider = resolveDefaultProvider(doc);
+      const provider = resolver.resolveDefault(doc);
       if (!provider) continue;
       list.push({
         id: `tab-${tabSeq++}`,
@@ -82,23 +56,27 @@ export function createTabManager(
     () => {
       const tab = activeTab();
       if (!tab) return undefined;
-      return providerMap.get(tab.editorId);
+      return resolver.getProvider(tab.editorId);
     },
   );
+
+  const activeAvailableEditors = createMemo<EditorProviderDefinition[]>(() => {
+    const doc = activeDoc();
+    return doc ? resolver.getAvailableEditors(doc) : [];
+  });
 
   const activeDocId = createMemo<string | null>(
     () => activeTab()?.target.docId ?? null,
   );
+
+  const getAvailableEditors = (doc: NoteDocument) =>
+    resolver.getAvailableEditors(doc);
 
   const activateTab = (tabId: string) => {
     if (activeTabId() === tabId) return;
     setActiveTabId(tabId);
   };
 
-  /**
-   * Opens a file using the highest-priority matching editor (or `preferredEditorId`
-   * if explicitly requested). Reuses an existing tab for the file when appropriate.
-   */
   const openFile = (docId: string, preferredEditorId?: string) => {
     const doc = workspace.getDocument(docId);
     if (!doc) return;
@@ -111,7 +89,7 @@ export function createTabManager(
         activateTab(existing.id);
         return;
       }
-      const provider = resolveDefaultProvider(doc);
+      const provider = resolver.resolveDefault(doc);
       if (!provider) return;
       const nextTab: TabInstance = {
         id: `tab-${tabSeq++}`,
@@ -123,8 +101,7 @@ export function createTabManager(
       return;
     }
 
-    const provider = providerMap.get(preferredEditorId);
-    if (!provider) return;
+    if (!resolver.getProvider(preferredEditorId)) return;
 
     const exact = currentTabs.find(
       (t) => t.target.docId === docId && t.editorId === preferredEditorId,
@@ -150,21 +127,17 @@ export function createTabManager(
     setActiveTabId(nextTab.id);
   };
 
-  /** Switches the editor provider backing an existing tab in place. */
   const switchTabEditor = (tabId: string, editorId: string) => {
-    if (!providerMap.has(editorId)) return;
+    if (!resolver.getProvider(editorId)) return;
     setTabs((prev) =>
       prev.map((t) => (t.id === tabId ? { ...t, editorId } : t)),
     );
   };
 
-  /** Cycles through all compatible editors for the currently active tab. */
   const cycleActiveTabEditor = () => {
     const tab = activeTab();
-    const doc = activeDoc();
-    if (!tab || !doc) return;
-    const candidates = getMatchingProviders(doc);
-    if (candidates.length <= 1) return;
+    const candidates = activeAvailableEditors();
+    if (!tab || candidates.length <= 1) return;
     const idx = candidates.findIndex((p) => p.id === tab.editorId);
     const next = candidates[(idx + 1) % candidates.length];
     switchTabEditor(tab.id, next.id);
@@ -201,25 +174,20 @@ export function createTabManager(
     }
   };
 
-  /**
-   * Re-evaluates default editor when a file's extension changes on rename,
-   * if its current editor can no longer open the renamed file or a higher-priority
-   * editor now matches (e.g. renaming notes.txt -> notes.md).
-   */
   const handleFileRenamed = (docId: string) => {
     const doc = workspace.getDocument(docId);
     if (!doc) return;
-    const defaultProvider = resolveDefaultProvider(doc);
+    const defaultProvider = resolver.resolveDefault(doc);
     if (!defaultProvider) return;
 
     setTabs((prev) =>
       prev.map((t) => {
         if (t.target.docId !== docId) return t;
-        const currentProvider = providerMap.get(t.editorId);
+        const current = resolver.getProvider(t.editorId);
         if (
-          !currentProvider ||
-          !currentProvider.canOpen(doc) ||
-          currentProvider.isFallback
+          !current ||
+          !resolver.canOpenWith(t.editorId, doc) ||
+          current.role === "fallback"
         ) {
           return t.editorId === defaultProvider.id
             ? t
@@ -257,11 +225,10 @@ export function createTabManager(
     activeDoc,
     activeDocId,
     activeProvider,
+    activeAvailableEditors,
     statusItems,
     setStatusItems,
-    getProvider,
-    getMatchingProviders,
-    resolveDefaultProvider,
+    getAvailableEditors,
     activateTab,
     openFile,
     switchTabEditor,

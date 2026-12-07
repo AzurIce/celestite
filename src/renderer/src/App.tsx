@@ -7,13 +7,15 @@ import { DockPanel } from "./workbench/DockPanel";
 import { DockRail } from "./workbench/DockRail";
 import { EditorHost } from "./workbench/EditorHost";
 import { createWorkbenchLayout } from "./workbench/layout";
+import { createEditorResolver } from "./workbench/resolver";
 import { StatusBar } from "./workbench/StatusBar";
 import { TabBar } from "./workbench/TabBar";
 import { createTabManager } from "./workbench/tabs";
 
 export default function App() {
   const workspace = createWorkspaceState();
-  const tabs = createTabManager(EDITOR_PROVIDERS, workspace, [
+  const resolver = createEditorResolver(EDITOR_PROVIDERS);
+  const tabs = createTabManager(resolver, workspace, [
     "readme",
     "architecture",
   ]);
@@ -49,6 +51,9 @@ export default function App() {
       if (key === "b") {
         e.preventDefault();
         layout.togglePrimaryDock();
+      } else if (key === "e") {
+        e.preventDefault();
+        tabs.cycleActiveTabEditor();
       } else if (key === "s") {
         e.preventDefault();
         tabs.saveActiveTab();

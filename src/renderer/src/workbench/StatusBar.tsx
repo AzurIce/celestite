@@ -14,11 +14,9 @@ export function StatusBar(props: StatusBarProps) {
     return isDocDirty(doc);
   });
 
-  const canSwitchEditor = createMemo(() => {
-    const doc = props.tabs.activeDoc();
-    if (!doc) return false;
-    return props.tabs.getMatchingProviders(doc).length > 1;
-  });
+  const canSwitchEditor = createMemo(
+    () => props.tabs.activeAvailableEditors().length > 1,
+  );
 
   const themeLabel = () => {
     const mode = props.workspace.themeMode();
