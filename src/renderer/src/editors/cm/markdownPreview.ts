@@ -1,0 +1,495 @@
+import { syntaxTree } from "@codemirror/language";
+import { RangeSetBuilder, type Extension } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+} from "@codemirror/view";
+
+interface PendingDeco {
+  from: number;
+  to: number;
+  deco: Decoration;
+  isReplace?: boolean;
+}
+
+class BulletWidget extends WidgetType {
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-md-bullet";
+    span.setAttribute("aria-hidden", "true");
+    return span;
+  }
+  eq(): boolean {
+    return true;
+  }
+}
+
+class CheckboxWidget extends WidgetType {
+  constructor(
+    private readonly checked: boolean,
+    private readonly pos: number,
+  ) {
+    super();
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "cm-md-checkbox";
+    input.checked = this.checked;
+    input.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
+    input.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = this.checked ? "[ ]" : "[x]";
+      view.dispatch({
+        changes: { from: this.pos, to: this.pos + 3, insert: next },
+      });
+    });
+    return input;
+  }
+
+  eq(other: CheckboxWidget): boolean {
+    return other.checked === this.checked && other.pos === this.pos;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class HorizontalRuleWidget extends WidgetType {
+  toDOM(): HTMLElement {
+    const hr = document.createElement("hr");
+    hr.className = "cm-md-hr";
+    return hr;
+  }
+  eq(): boolean {
+    return true;
+  }
+}
+
+const hideDeco = Decoration.replace({});
+const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
+const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
+
+function isRangeTouched(view: EditorView, from: number, to: number): boolean {
+  if (!view.hasFocus) return false;
+  for (const range of view.state.selection.ranges) {
+    if (range.from <= to && range.to >= from) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isLineTouched(view: EditorView, pos: number): boolean {
+  if (!view.hasFocus) return false;
+  const line = view.state.doc.lineAt(pos);
+  return isRangeTouched(view, line.from, line.to);
+}
+
+function buildMarkdownDecorations(view: EditorView): DecorationSet {
+  const { state } = view;
+  const doc = state.doc;
+  const pending: PendingDeco[] = [];
+
+  const addMark = (from: number, to: number, cls: string) => {
+    if (to <= from) return;
+    pending.push({ from, to, deco: Decoration.mark({ class: cls }) });
+  };
+
+  const addLine = (pos: number, cls: string) => {
+    const line = doc.lineAt(pos);
+    pending.push({
+      from: line.from,
+      to: line.from,
+      deco: Decoration.line({ class: cls }),
+    });
+  };
+
+  const addReplace = (from: number, to: number, deco: Decoration) => {
+    if (to <= from) return;
+    pending.push({ from, to, deco, isReplace: true });
+  };
+
+  for (const { from, to } of view.visibleRanges) {
+    syntaxTree(state).iterate({
+      from,
+      to,
+      enter(node) {
+        const name = node.name;
+
+        // ATX Headings (# .. ######)
+        if (name.startsWith("ATXHeading")) {
+          const level = name.slice("ATXHeading".length);
+          addLine(node.from, `cm-md-heading cm-md-h${level}`);
+          const lineActive = isLineTouched(view, node.from);
+          const markNode = node.node.getChild("HeaderMark");
+          if (markNode) {
+            if (!lineActive) {
+              const afterMark =
+                doc.sliceString(markNode.to, markNode.to + 1) === " "
+                  ? markNode.to + 1
+                  : markNode.to;
+              addReplace(markNode.from, afterMark, hideDeco);
+            } else {
+              addMark(markNode.from, markNode.to, "cm-md-syntax");
+            }
+          }
+          return;
+        }
+
+        // Bold (**text** / __text__)
+        if (name === "StrongEmphasis") {
+          const active = isRangeTouched(view, node.from, node.to);
+          addMark(node.from, node.to, "cm-md-strong");
+          const marks = node.node.getChildren("EmphasisMark");
+          for (const m of marks) {
+            if (!active) addReplace(m.from, m.to, hideDeco);
+            else addMark(m.from, m.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Italic (*text* / _text_)
+        if (name === "Emphasis") {
+          const active = isRangeTouched(view, node.from, node.to);
+          addMark(node.from, node.to, "cm-md-em");
+          const marks = node.node.getChildren("EmphasisMark");
+          for (const m of marks) {
+            if (!active) addReplace(m.from, m.to, hideDeco);
+            else addMark(m.from, m.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Strikethrough (~~text~~)
+        if (name === "Strikethrough") {
+          const active = isRangeTouched(view, node.from, node.to);
+          addMark(node.from, node.to, "cm-md-strike");
+          const marks = node.node.getChildren("StrikethroughMark");
+          for (const m of marks) {
+            if (!active) addReplace(m.from, m.to, hideDeco);
+            else addMark(m.from, m.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Inline code (`code`)
+        if (name === "InlineCode") {
+          const active = isRangeTouched(view, node.from, node.to);
+          addMark(node.from, node.to, "cm-md-inline-code");
+          const marks = node.node.getChildren("CodeMark");
+          for (const m of marks) {
+            if (!active) addReplace(m.from, m.to, hideDeco);
+            else addMark(m.from, m.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Markdown link ([label](url))
+        if (name === "Link") {
+          const active = isRangeTouched(view, node.from, node.to);
+          const marks = node.node.getChildren("LinkMark");
+          const urlNode = node.node.getChild("URL");
+          if (!active && marks.length >= 2 && urlNode) {
+            const openBracket = marks[0];
+            const closeBracket = marks[1];
+            addReplace(openBracket.from, openBracket.to, hideDeco);
+            addMark(openBracket.to, closeBracket.from, "cm-md-link");
+            addReplace(closeBracket.from, node.to, hideDeco);
+          } else {
+            addMark(node.from, node.to, "cm-md-link-raw");
+          }
+          return;
+        }
+
+        // Blockquote (> quote)
+        if (name === "Blockquote") {
+          const startLine = doc.lineAt(node.from).number;
+          const endLine = doc.lineAt(node.to).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            addLine(doc.line(ln).from, "cm-md-blockquote");
+          }
+          return;
+        }
+
+        if (name === "QuoteMark") {
+          if (!isLineTouched(view, node.from)) {
+            const after =
+              doc.sliceString(node.to, node.to + 1) === " "
+                ? node.to + 1
+                : node.to;
+            addReplace(node.from, after, hideDeco);
+          } else {
+            addMark(node.from, node.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Horizontal rule (---)
+        if (name === "HorizontalRule") {
+          if (!isLineTouched(view, node.from)) {
+            addReplace(node.from, node.to, hrDeco);
+          } else {
+            addMark(node.from, node.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Task list checkbox (- [ ] / - [x])
+        if (name === "TaskMarker") {
+          const text = doc.sliceString(node.from, node.to);
+          const checked = text.toLowerCase() === "[x]";
+          const lineActive = isLineTouched(view, node.from);
+          if (!lineActive) {
+            addReplace(
+              node.from,
+              node.to,
+              Decoration.replace({
+                widget: new CheckboxWidget(checked, node.from),
+              }),
+            );
+            if (checked) {
+              const line = doc.lineAt(node.from);
+              if (line.to > node.to + 1) {
+                addMark(node.to + 1, line.to, "cm-md-task-done");
+              }
+            }
+          }
+          return;
+        }
+
+        // Unordered list bullet (- / * / +)
+        if (name === "ListMark") {
+          const markText = doc.sliceString(node.from, node.to);
+          const isUnordered =
+            markText === "-" || markText === "*" || markText === "+";
+          if (!isUnordered) return;
+
+          const line = doc.lineAt(node.from);
+          const isTaskLine = /^\s*[-*+]\s+\[[ xX]\]/.test(line.text);
+          const lineActive = isLineTouched(view, node.from);
+
+          if (!lineActive) {
+            if (isTaskLine) {
+              const after =
+                doc.sliceString(node.to, node.to + 1) === " "
+                  ? node.to + 1
+                  : node.to;
+              addReplace(node.from, after, hideDeco);
+            } else {
+              addReplace(node.from, node.to, bulletDeco);
+            }
+          } else {
+            addMark(node.from, node.to, "cm-md-syntax");
+          }
+          return;
+        }
+
+        // Fenced code block (``` ... ```)
+        if (name === "FencedCode") {
+          const startLine = doc.lineAt(node.from).number;
+          const endLine = doc.lineAt(node.to).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            const lineObj = doc.line(ln);
+            const classes = ["cm-md-codeblock"];
+            if (ln === startLine) classes.push("cm-md-codeblock-start");
+            if (ln === endLine) classes.push("cm-md-codeblock-end");
+            addLine(lineObj.from, classes.join(" "));
+          }
+          return;
+        }
+
+        if (name === "CodeInfo") {
+          addMark(node.from, node.to, "cm-md-syntax");
+          return;
+        }
+      },
+    });
+  }
+
+  pending.sort(
+    (a, b) =>
+      a.from - b.from || a.deco.startSide - b.deco.startSide || a.to - b.to,
+  );
+
+  const builder = new RangeSetBuilder<Decoration>();
+  let lastReplaceTo = -1;
+
+  for (const item of pending) {
+    if (item.isReplace) {
+      if (item.from < lastReplaceTo) continue;
+      lastReplaceTo = item.to;
+    }
+    builder.add(item.from, item.to, item.deco);
+  }
+
+  return builder.finish();
+}
+
+const markdownLivePreviewPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildMarkdownDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      if (
+        update.docChanged ||
+        update.viewportChanged ||
+        update.selectionSet ||
+        update.focusChanged
+      ) {
+        this.decorations = buildMarkdownDecorations(update.view);
+      }
+    }
+  },
+  {
+    decorations: (v) => v.decorations,
+  },
+);
+
+const markdownLivePreviewTheme = EditorView.theme({
+  ".cm-md-heading": {
+    fontWeight: "500",
+    color: "var(--text-primary)",
+    letterSpacing: "-0.02em",
+  },
+  ".cm-md-h1": {
+    fontSize: "26px",
+    lineHeight: "1.32",
+    paddingTop: "4px",
+    paddingBottom: "8px",
+  },
+  ".cm-md-h2": {
+    fontSize: "20px",
+    lineHeight: "1.4",
+    paddingTop: "14px",
+    paddingBottom: "4px",
+  },
+  ".cm-md-h3": {
+    fontSize: "17px",
+    lineHeight: "1.45",
+    paddingTop: "10px",
+    paddingBottom: "2px",
+  },
+  ".cm-md-h4, .cm-md-h5, .cm-md-h6": {
+    fontSize: "15px",
+    lineHeight: "1.5",
+    paddingTop: "6px",
+  },
+  ".cm-md-strong": {
+    fontWeight: "600",
+    color: "var(--text-primary)",
+  },
+  ".cm-md-em": {
+    fontStyle: "italic",
+  },
+  ".cm-md-strike": {
+    textDecoration: "line-through",
+    color: "var(--text-muted)",
+  },
+  ".cm-md-inline-code": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.88em",
+    backgroundColor: "var(--bg-hover)",
+    border: "1px solid var(--border-subtle)",
+    borderRadius: "4px",
+    padding: "1px 5px",
+  },
+  ".cm-md-link": {
+    color: "var(--text-primary)",
+    textDecoration: "underline",
+    textDecorationColor: "var(--border-strong)",
+    textUnderlineOffset: "3px",
+  },
+  ".cm-md-link-raw": {
+    color: "var(--text-secondary)",
+  },
+  ".cm-md-syntax": {
+    color: "var(--text-muted)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.86em",
+    fontWeight: "400",
+  },
+  ".cm-md-blockquote": {
+    borderLeft: "2px solid var(--border-strong)",
+    paddingLeft: "14px !important",
+    color: "var(--text-secondary)",
+  },
+  ".cm-md-bullet": {
+    display: "inline-block",
+    width: "5px",
+    height: "5px",
+    borderRadius: "50%",
+    backgroundColor: "var(--text-muted)",
+    verticalAlign: "middle",
+    margin: "0 4px 2px 2px",
+  },
+  ".cm-md-checkbox": {
+    appearance: "none",
+    width: "14px",
+    height: "14px",
+    margin: "0 6px -2px 0",
+    borderRadius: "3px",
+    border: "1.25px solid var(--border-strong)",
+    backgroundColor: "transparent",
+    cursor: "pointer",
+    position: "relative",
+    verticalAlign: "baseline",
+  },
+  ".cm-md-checkbox:checked": {
+    backgroundColor: "var(--text-primary)",
+    borderColor: "var(--text-primary)",
+  },
+  ".cm-md-checkbox:checked::after": {
+    content: '""',
+    position: "absolute",
+    left: "4px",
+    top: "1px",
+    width: "4px",
+    height: "7px",
+    border: "solid var(--bg-canvas)",
+    borderWidth: "0 1.5px 1.5px 0",
+    transform: "rotate(45deg)",
+  },
+  ".cm-md-task-done": {
+    color: "var(--text-muted)",
+    textDecoration: "line-through",
+  },
+  ".cm-md-hr": {
+    border: "none",
+    borderTop: "1px solid var(--border)",
+    margin: "12px 0",
+  },
+  ".cm-md-codeblock": {
+    backgroundColor: "var(--bg-chrome)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "13px",
+    lineHeight: "1.6",
+    paddingLeft: "14px !important",
+    paddingRight: "14px !important",
+  },
+  ".cm-md-codeblock-start": {
+    borderTopLeftRadius: "6px",
+    borderTopRightRadius: "6px",
+    paddingTop: "8px !important",
+  },
+  ".cm-md-codeblock-end": {
+    borderBottomLeftRadius: "6px",
+    borderBottomRightRadius: "6px",
+    paddingBottom: "8px !important",
+  },
+});
+
+export function createMarkdownLivePreviewExtension(): Extension {
+  return [markdownLivePreviewPlugin, markdownLivePreviewTheme];
+}

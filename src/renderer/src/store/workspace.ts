@@ -186,14 +186,12 @@ export function createWorkspaceState() {
     const name = cleaned.includes(".") ? cleaned : `${cleaned}.md`;
     if (hasFileCollision(folder, name)) return null;
 
-    const stem = name.replace(/\.[^.]+$/, "") || name;
     const id = `doc-${Date.now()}-${docSeq++}`;
 
     const newDoc: NoteDocument = {
       id,
       name,
       folder,
-      title: stem,
       savedContent: "",
       content: "",
     };
@@ -372,13 +370,6 @@ export function createWorkspaceState() {
     });
   };
 
-  const updateTitle = (docId: string, title: string) => {
-    setDocuments((draft) => {
-      const target = draft.find((d) => d.id === docId);
-      if (target) target.title = title;
-    });
-  };
-
   const saveDocument = (docId: string) => {
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
@@ -422,7 +413,6 @@ export function createWorkspaceState() {
     canMoveItem,
     moveItem,
     updateContent,
-    updateTitle,
     saveDocument,
     toggleFolder,
     collapseAllFolders,

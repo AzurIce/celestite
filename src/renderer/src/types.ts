@@ -4,8 +4,6 @@ export interface NoteDocument {
   name: string;
   /** Parent folder path relative to workspace root, e.g. "notes" or "" */
   folder: string;
-  /** Display title (used by document-oriented editors such as Markdown) */
-  title: string;
   /** Saved content snapshot */
   savedContent: string;
   /** Live working content */

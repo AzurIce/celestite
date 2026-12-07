@@ -1,58 +1,47 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
+import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
+import {
+  createCodeEditorExtensions,
+  resolveLanguageExtension,
+  type TextMetrics,
+} from "./cm/extensions";
+import { codeEditorTheme } from "./cm/theme";
 
 interface PlainTextEditorProps {
   ctx: EditorContext;
 }
 
-function computeCursorPosition(text: string, offset: number) {
-  const before = text.slice(0, offset);
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines[lines.length - 1].length + 1,
-  };
-}
+const baseCodeExtensions = [...createCodeEditorExtensions(), codeEditorTheme];
 
 export function PlainTextEditor(props: PlainTextEditorProps) {
-  const [cursor, setCursor] = createSignal({ line: 1, column: 1 });
-
-  const lineNumbers = createMemo(() => {
-    const doc = props.ctx.doc();
-    if (!doc) return [1];
-    const count = Math.max(1, doc.content.split("\n").length);
-    return Array.from({ length: count }, (_, idx) => idx + 1);
+  onSettled(() => {
+    return () => {
+      props.ctx.setStatusItems([]);
+    };
   });
 
-  const syncCursor = (el: HTMLTextAreaElement) => {
-    setCursor(computeCursorPosition(el.value, el.selectionStart ?? 0));
-  };
+  const extensions = createMemo(() => {
+    const doc = props.ctx.doc();
+    const lang = doc ? resolveLanguageExtension(doc.name) : [];
+    return [...baseCodeExtensions, ...lang];
+  });
 
-  createEffect(
-    () => {
-      const doc = props.ctx.doc();
-      const pos = cursor();
-      if (!doc) return null;
-      const lines =
-        doc.content.length === 0 ? 0 : doc.content.split("\n").length;
-      return { line: pos.line, column: pos.column, lines };
-    },
-    (stats) => {
-      if (!stats) {
-        props.ctx.setStatusItems([]);
-        return;
-      }
-      props.ctx.setStatusItems([
-        { id: "cursor", label: `Ln ${stats.line}, Col ${stats.column}` },
-        { id: "lines", label: `${stats.lines} lines` },
-        { id: "encoding", label: "UTF-8" },
-      ]);
-      return () => {
-        props.ctx.setStatusItems([]);
-      };
-    },
-  );
+  const handleMetrics = (m: TextMetrics) => {
+    const sel =
+      m.selectionCount > 1
+        ? ` (${m.selectionCount} selections)`
+        : m.selectionChars > 0
+          ? ` (${m.selectionChars} selected)`
+          : "";
+    props.ctx.setStatusItems([
+      { id: "cursor", label: `Ln ${m.line}, Col ${m.column}${sel}` },
+      { id: "lines", label: `${m.totalLines} lines` },
+      { id: "indent", label: "Spaces: 2" },
+      { id: "encoding", label: "UTF-8" },
+    ]);
+  };
 
   return (
     <Show when={props.ctx.doc()}>
@@ -60,8 +49,8 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
         const pathSegments = () => getDocPath(doc()).split("/");
 
         return (
-          <div class="plaintext-surface">
-            <div class="plaintext-meta">
+          <div class="editor-shell editor-shell-code">
+            <div class="editor-breadcrumb-bar">
               <div class="editor-breadcrumb">
                 <For each={pathSegments()}>
                   {(segment, index) => (
@@ -76,39 +65,16 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
               </div>
             </div>
 
-            <div class="plaintext-body">
-              <div class="plaintext-gutter" aria-hidden="true">
-                <For each={lineNumbers()}>
-                  {(num) => (
-                    <span
-                      class={{
-                        "plaintext-line-num": true,
-                        "is-current": cursor().line === num,
-                      }}
-                    >
-                      {num}
-                    </span>
-                  )}
-                </For>
-              </div>
-
-              <textarea
-                class="plaintext-textarea"
-                placeholder="Empty file"
-                spellcheck={false}
-                value={doc().content}
-                onInput={(e) => {
-                  props.ctx.workspace.updateContent(
-                    doc().id,
-                    e.currentTarget.value,
-                  );
-                  syncCursor(e.currentTarget);
-                }}
-                onClick={(e) => syncCursor(e.currentTarget)}
-                onKeyUp={(e) => syncCursor(e.currentTarget)}
-                onSelect={(e) => syncCursor(e.currentTarget)}
-              />
-            </div>
+            <CodeMirrorSurface
+              docId={doc().id}
+              content={doc().content}
+              extensions={extensions()}
+              class="cm-surface"
+              onChange={(event) => {
+                props.ctx.workspace.updateContent(event.docId, event.content);
+              }}
+              onMetrics={handleMetrics}
+            />
           </div>
         );
       }}

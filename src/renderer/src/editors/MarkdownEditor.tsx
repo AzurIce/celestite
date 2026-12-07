@@ -1,54 +1,38 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { EditorView } from "@codemirror/view";
+import { For, onSettled, Show } from "solid-js";
 import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
+import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
+import type { TextMetrics } from "./cm/extensions";
+import { createMarkdownLivePreviewExtension } from "./cm/markdownPreview";
+import { markdownEditorTheme } from "./cm/theme";
 
 interface MarkdownEditorProps {
   ctx: EditorContext;
 }
 
-function computeCursorPosition(text: string, offset: number) {
-  const before = text.slice(0, offset);
-  const lines = before.split("\n");
-  return {
-    line: lines.length,
-    column: lines[lines.length - 1].length + 1,
-  };
-}
+const markdownExtensions = [
+  markdown({ base: markdownLanguage }),
+  createMarkdownLivePreviewExtension(),
+  EditorView.lineWrapping,
+  markdownEditorTheme,
+];
 
 export function MarkdownEditor(props: MarkdownEditorProps) {
-  const [cursor, setCursor] = createSignal({ line: 1, column: 1 });
+  onSettled(() => {
+    return () => {
+      props.ctx.setStatusItems([]);
+    };
+  });
 
-  const syncCursor = (el: HTMLTextAreaElement) => {
-    setCursor(computeCursorPosition(el.value, el.selectionStart ?? 0));
+  const handleMetrics = (m: TextMetrics) => {
+    const sel = m.selectionChars > 0 ? ` (${m.selectionChars} selected)` : "";
+    props.ctx.setStatusItems([
+      { id: "cursor", label: `Ln ${m.line}, Col ${m.column}${sel}` },
+      { id: "counts", label: `${m.totalChars} chars · ${m.totalLines} lines` },
+    ]);
   };
-
-  createEffect(
-    () => {
-      const doc = props.ctx.doc();
-      const pos = cursor();
-      if (!doc) return null;
-      const text = doc.content;
-      const chars = text.length;
-      const lines = text.length === 0 ? 0 : text.split("\n").length;
-      return { line: pos.line, column: pos.column, chars, lines };
-    },
-    (stats) => {
-      if (!stats) {
-        props.ctx.setStatusItems([]);
-        return;
-      }
-      props.ctx.setStatusItems([
-        { id: "cursor", label: `Ln ${stats.line}, Col ${stats.column}` },
-        {
-          id: "counts",
-          label: `${stats.chars} chars · ${stats.lines} lines`,
-        },
-      ]);
-      return () => {
-        props.ctx.setStatusItems([]);
-      };
-    },
-  );
 
   return (
     <Show when={props.ctx.doc()}>
@@ -56,8 +40,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         const pathSegments = () => getDocPath(doc()).split("/");
 
         return (
-          <div class="editor-surface">
-            <div class="editor-meta">
+          <div class="editor-shell editor-shell-markdown">
+            <div class="editor-breadcrumb-bar editor-breadcrumb-centered">
               <div class="editor-breadcrumb">
                 <For each={pathSegments()}>
                   {(segment, index) => (
@@ -72,31 +56,15 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               </div>
             </div>
 
-            <input
-              type="text"
-              class="editor-title-input"
-              placeholder="Untitled"
-              value={doc().title}
-              onInput={(e) =>
-                props.ctx.workspace.updateTitle(doc().id, e.currentTarget.value)
-              }
-            />
-
-            <textarea
-              class="editor-textarea"
-              placeholder="Start writing..."
-              spellcheck={false}
-              value={doc().content}
-              onInput={(e) => {
-                props.ctx.workspace.updateContent(
-                  doc().id,
-                  e.currentTarget.value,
-                );
-                syncCursor(e.currentTarget);
+            <CodeMirrorSurface
+              docId={doc().id}
+              content={doc().content}
+              extensions={markdownExtensions}
+              class="cm-surface"
+              onChange={(event) => {
+                props.ctx.workspace.updateContent(event.docId, event.content);
               }}
-              onClick={(e) => syncCursor(e.currentTarget)}
-              onKeyUp={(e) => syncCursor(e.currentTarget)}
-              onSelect={(e) => syncCursor(e.currentTarget)}
+              onMetrics={handleMetrics}
             />
           </div>
         );
