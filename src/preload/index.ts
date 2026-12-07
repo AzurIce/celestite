@@ -21,6 +21,7 @@ const api: CelestiteApi = {
   },
   listDir: (relFolder) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, relFolder),
+  statFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_STAT_FILE, relPath),
   readFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, relPath),
   writeFile: (relPath, content) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_WRITE_FILE, relPath, content),

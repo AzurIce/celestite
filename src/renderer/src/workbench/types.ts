@@ -66,6 +66,8 @@ export interface EditorProviderDefinition {
   id: string;
   label: string;
   role: EditorRole;
+  /** Whether the tab host should load UTF-8 file text into memory (default: true). */
+  loadsText?: boolean;
   /** File extensions without leading dot (e.g. ["md", "markdown"]). */
   extensions?: readonly string[];
   /** Optional custom predicate when extension matching is not sufficient. */

@@ -1,10 +1,34 @@
 import { join } from "node:path";
-import { app, BrowserWindow, ipcMain, nativeTheme, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  nativeTheme,
+  protocol,
+  shell,
+} from "electron";
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
-import { registerWorkspaceIpc, WorkspaceService } from "./workspace";
+import {
+  registerMediaProtocol,
+  registerWorkspaceIpc,
+  WorkspaceService,
+} from "./workspace";
 
 const isDev = !app.isPackaged;
 const workspaceService = new WorkspaceService();
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "celestite-file",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
 
 function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PING, (_event, message: string): string => {
@@ -62,6 +86,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 void app.whenReady().then(() => {
+  registerMediaProtocol(workspaceService);
   registerIpcHandlers();
   createMainWindow();
 

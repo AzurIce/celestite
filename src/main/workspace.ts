@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
+import { createReadStream, watch, type FSWatcher } from "node:fs";
 import {
   access,
   mkdir,
@@ -13,11 +13,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
 import {
   IPC_CHANNELS,
+  type FileStatInfo,
   type GitFileStatus,
   type GitStatusSnapshot,
   type RecentWorkspace,
@@ -515,6 +517,19 @@ export class WorkspaceService {
     return computeGitStatus(this.rootRealPath);
   }
 
+  async statFile(relPath: string): Promise<FileStatInfo> {
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    const info = await stat(abs);
+    return {
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+    };
+  }
+
+  async resolveWorkspaceFile(relPath: string): Promise<string> {
+    return resolveInsideRoot(this.requireRoot(), relPath);
+  }
+
   async readFileContent(relPath: string): Promise<string> {
     const abs = await resolveInsideRoot(this.requireRoot(), relPath);
     return readFile(abs, "utf8");
@@ -602,6 +617,9 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, (_event, relFolder: string) =>
     service.listDir(relFolder),
   );
+  ipcMain.handle(IPC_CHANNELS.FS_STAT_FILE, (_event, relPath: string) =>
+    service.statFile(relPath),
+  );
   ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, (_event, relPath: string) =>
     service.readFileContent(relPath),
   );
@@ -624,4 +642,125 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   ipcMain.handle(IPC_CHANNELS.FS_DELETE_ENTRY, (_event, relPath: string) =>
     service.deleteEntry(relPath),
   );
+}
+
+const MEDIA_MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".ogv": "video/ogg",
+  ".ogg": "video/ogg",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+};
+
+function getMimeType(absPath: string): string {
+  return (
+    MEDIA_MIME_TYPES[extname(absPath).toLowerCase()] ??
+    "application/octet-stream"
+  );
+}
+
+/**
+ * Registers the sandboxed `celestite-file://workspace/<relPath>` protocol
+ * with full HTTP Range streaming support for images and videos.
+ */
+export function registerMediaProtocol(service: WorkspaceService): void {
+  protocol.handle("celestite-file", async (request) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname !== "workspace") {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      const rawPath = url.pathname.replace(/^\/+/, "");
+      const relPath = rawPath
+        .split("/")
+        .map((seg) => decodeURIComponent(seg))
+        .join("/");
+
+      const absPath = await service.resolveWorkspaceFile(relPath);
+      const info = await stat(absPath);
+      if (!info.isFile()) {
+        return new Response("Not found", { status: 404 });
+      }
+
+      const totalSize = info.size;
+      const contentType = getMimeType(absPath);
+      const rangeHeader = request.headers.get("range");
+
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+        if (!match) {
+          return new Response("Range Not Satisfiable", {
+            status: 416,
+            headers: { "Content-Range": `bytes */${totalSize}` },
+          });
+        }
+
+        const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+        const end = match[2]
+          ? Math.min(Number.parseInt(match[2], 10), totalSize - 1)
+          : totalSize - 1;
+
+        if (
+          Number.isNaN(start) ||
+          Number.isNaN(end) ||
+          start < 0 ||
+          start > end ||
+          start >= totalSize
+        ) {
+          return new Response("Range Not Satisfiable", {
+            status: 416,
+            headers: { "Content-Range": `bytes */${totalSize}` },
+          });
+        }
+
+        const chunkLength = end - start + 1;
+        const nodeStream = createReadStream(absPath, { start, end });
+        const webStream = Readable.toWeb(
+          nodeStream,
+        ) as ReadableStream<Uint8Array>;
+
+        return new Response(webStream, {
+          status: 206,
+          headers: {
+            "Content-Type": contentType,
+            "Content-Length": String(chunkLength),
+            "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+            "Accept-Ranges": "bytes",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      const nodeStream = createReadStream(absPath);
+      const webStream = Readable.toWeb(
+        nodeStream,
+      ) as ReadableStream<Uint8Array>;
+
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          "Content-Type": contentType,
+          "Content-Length": String(totalSize),
+          "Accept-Ranges": "bytes",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch {
+      return new Response("Not found", { status: 404 });
+    }
+  });
 }

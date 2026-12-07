@@ -10,8 +10,15 @@ interface StatusBarProps {
 export function StatusBar(props: StatusBarProps) {
   const activeDirty = createMemo<boolean | null>(() => {
     const doc = props.tabs.activeDoc();
-    if (!doc) return null;
+    const provider = props.tabs.activeProvider();
+    if (!doc || !provider) return null;
+    if (provider.loadsText === false) return null;
     return isDocDirty(doc);
+  });
+
+  const isReadOnlyTab = createMemo(() => {
+    const provider = props.tabs.activeProvider();
+    return Boolean(provider && provider.loadsText === false);
   });
 
   const canSwitchEditor = createMemo(
@@ -30,7 +37,11 @@ export function StatusBar(props: StatusBarProps) {
       <div class="statusbar-group">
         <Show
           when={activeDirty() !== null}
-          fallback={<span class="status-item">Ready</span>}
+          fallback={
+            <span class="status-item">
+              {isReadOnlyTab() ? "Preview" : "Ready"}
+            </span>
+          }
         >
           <button
             type="button"

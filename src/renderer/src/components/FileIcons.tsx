@@ -123,6 +123,24 @@ export function FileImageIcon(props: FileIconProps) {
   );
 }
 
+export function FileVideoIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.5" />
+      <path d="m6.75 5.75 4 2.25-4 2.25v-4.5Z" />
+    </svg>
+  );
+}
+
 type IconRenderer = () => JSX.Element;
 
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
@@ -155,6 +173,16 @@ const EXTENSION_ICONS: Record<string, IconRenderer> = {
   webp: () => <FileImageIcon />,
   gif: () => <FileImageIcon />,
   svg: () => <FileImageIcon />,
+  bmp: () => <FileImageIcon />,
+  ico: () => <FileImageIcon />,
+  avif: () => <FileImageIcon />,
+  mp4: () => <FileVideoIcon />,
+  m4v: () => <FileVideoIcon />,
+  webm: () => <FileVideoIcon />,
+  ogv: () => <FileVideoIcon />,
+  mov: () => <FileVideoIcon />,
+  mkv: () => <FileVideoIcon />,
+  avi: () => <FileVideoIcon />,
 };
 
 export function renderFileTypeIcon(fileName: string): JSX.Element {

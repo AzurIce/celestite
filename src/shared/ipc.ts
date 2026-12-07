@@ -8,6 +8,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_GIT_STATUS: "workspace:git-status",
   WORKSPACE_CHANGED: "workspace:changed",
   FS_LIST_DIR: "fs:list-dir",
+  FS_STAT_FILE: "fs:stat-file",
   FS_READ_FILE: "fs:read-file",
   FS_WRITE_FILE: "fs:write-file",
   FS_CREATE_FILE: "fs:create-file",
@@ -66,6 +67,11 @@ export interface WorkspaceInitResult {
   recent: RecentWorkspace[];
 }
 
+export interface FileStatInfo {
+  size: number;
+  mtimeMs: number;
+}
+
 export interface CelestiteApi {
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
@@ -76,6 +82,7 @@ export interface CelestiteApi {
   getGitStatus: () => Promise<GitStatusSnapshot>;
   onWorkspaceChanged: (listener: () => void) => () => void;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
+  statFile: (relPath: string) => Promise<FileStatInfo>;
   readFile: (relPath: string) => Promise<string>;
   writeFile: (relPath: string, content: string) => Promise<void>;
   createFile: (relPath: string) => Promise<void>;

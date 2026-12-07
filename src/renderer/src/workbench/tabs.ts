@@ -52,10 +52,17 @@ export function createTabManager(
   const getAvailableEditors = (doc: NoteDocument) =>
     resolver.getAvailableEditors(doc);
 
+  const ensureLoadedForProvider = (docId: string, editorId: string) => {
+    const provider = resolver.getProvider(editorId);
+    if (provider?.loadsText !== false) {
+      void workspace.ensureDocumentLoaded(docId);
+    }
+  };
+
   const activateTab = (tabId: string) => {
     const tab = tabs().find((t) => t.id === tabId);
     if (tab) {
-      void workspace.ensureDocumentLoaded(tab.target.docId);
+      ensureLoadedForProvider(tab.target.docId, tab.editorId);
     }
     if (activeTabId() === tabId) return;
     setActiveTabId(tabId);
@@ -65,7 +72,6 @@ export function createTabManager(
     const doc = workspace.getDocument(docId);
     if (!doc) return;
 
-    void workspace.ensureDocumentLoaded(docId);
     const currentTabs = tabs();
 
     if (!preferredEditorId) {
@@ -76,6 +82,7 @@ export function createTabManager(
       }
       const provider = resolver.resolveDefault(doc);
       if (!provider) return;
+      ensureLoadedForProvider(docId, provider.id);
       const nextTab: TabInstance = {
         id: `tab-${tabSeq++}`,
         editorId: provider.id,
@@ -103,6 +110,7 @@ export function createTabManager(
       return;
     }
 
+    ensureLoadedForProvider(docId, preferredEditorId);
     const nextTab: TabInstance = {
       id: `tab-${tabSeq++}`,
       editorId: preferredEditorId,
@@ -114,6 +122,10 @@ export function createTabManager(
 
   const switchTabEditor = (tabId: string, editorId: string) => {
     if (!resolver.getProvider(editorId)) return;
+    const targetTab = tabs().find((t) => t.id === tabId);
+    if (targetTab) {
+      ensureLoadedForProvider(targetTab.target.docId, editorId);
+    }
     setTabs((prev) =>
       prev.map((t) => (t.id === tabId ? { ...t, editorId } : t)),
     );
@@ -145,7 +157,7 @@ export function createTabManager(
         const nextIndex = Math.min(index, nextTabs.length - 1);
         const nextTab = nextTabs[nextIndex];
         setActiveTabId(nextTab.id);
-        void workspace.ensureDocumentLoaded(nextTab.target.docId);
+        ensureLoadedForProvider(nextTab.target.docId, nextTab.editorId);
       }
     }
   };

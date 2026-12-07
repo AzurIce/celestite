@@ -1,6 +1,40 @@
+import { getFileExtension } from "../store/workspace";
 import type { EditorProviderDefinition } from "../workbench/types";
+import { ImageViewer } from "./ImageViewer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { PlainTextEditor } from "./PlainTextEditor";
+import { VideoViewer } from "./VideoViewer";
+
+const IMAGE_EXTENSIONS = [
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "svg",
+  "bmp",
+  "ico",
+  "avif",
+] as const;
+
+const VIDEO_EXTENSIONS = ["mp4", "m4v", "webm", "ogv", "mov", "mkv"] as const;
+
+/**
+ * Binary media extensions excluded from the plain-text fallback.
+ * Note: `.svg` is intentionally NOT listed here so SVG files support
+ * switching between Image preview and Plain text XML source!
+ */
+const BINARY_MEDIA_EXTENSIONS = new Set<string>([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "ico",
+  "avif",
+  ...VIDEO_EXTENSIONS,
+]);
 
 /**
  * Central registry of tab content editors.
@@ -16,9 +50,26 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     render: (ctx) => <MarkdownEditor ctx={ctx} />,
   },
   {
+    id: "image",
+    label: "Image",
+    role: "default",
+    loadsText: false,
+    extensions: IMAGE_EXTENSIONS,
+    render: (ctx) => <ImageViewer ctx={ctx} />,
+  },
+  {
+    id: "video",
+    label: "Video",
+    role: "default",
+    loadsText: false,
+    extensions: VIDEO_EXTENSIONS,
+    render: (ctx) => <VideoViewer ctx={ctx} />,
+  },
+  {
     id: "plain-text",
     label: "Plain text",
     role: "fallback",
+    canOpen: (doc) => !BINARY_MEDIA_EXTENSIONS.has(getFileExtension(doc.name)),
     render: (ctx) => <PlainTextEditor ctx={ctx} />,
   },
 ];
