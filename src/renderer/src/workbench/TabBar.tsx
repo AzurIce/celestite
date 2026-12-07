@@ -1,24 +1,22 @@
 import { For, Show } from "solid-js";
-import { isDocDirty, type WorkspaceState } from "../store/workspace";
-import { CloseIcon } from "./Icons";
+import { CloseIcon } from "../components/Icons";
+import type { WorkspaceState } from "../store/workspace";
+import type { TabManager } from "./tabs";
 
 interface TabBarProps {
+  tabs: TabManager;
   workspace: WorkspaceState;
 }
 
 export function TabBar(props: TabBarProps) {
   return (
-    <header class="tabbar" role="tablist" aria-label="Open documents">
+    <header class="tabbar" role="tablist" aria-label="Open tabs">
       <div class="tabs-scroll">
-        <For each={props.workspace.openTabs()}>
-          {(tabId) => {
-            const doc = () =>
-              props.workspace.documents.find((d) => d.id === tabId);
-            const isActive = () => props.workspace.activeTabId() === tabId;
-            const dirty = () => {
-              const d = doc();
-              return d ? isDocDirty(d) : false;
-            };
+        <For each={props.tabs.tabs()}>
+          {(tab) => {
+            const doc = () => props.workspace.getDocument(tab.target.docId);
+            const isActive = () => props.tabs.activeTabId() === tab.id;
+            const dirty = () => props.tabs.isTabDirty(tab);
 
             return (
               <Show when={doc()}>
@@ -28,11 +26,11 @@ export function TabBar(props: TabBarProps) {
                     tabindex={isActive() ? 0 : -1}
                     aria-selected={isActive() ? "true" : "false"}
                     class={{ "tab-item": true, "is-active": isActive() }}
-                    onClick={() => props.workspace.openDocument(tabId)}
+                    onClick={() => props.tabs.activateTab(tab.id)}
                     onMouseDown={(e) => {
                       if (e.button === 1) {
                         e.preventDefault();
-                        props.workspace.closeTab(tabId);
+                        props.tabs.closeTab(tab.id);
                       }
                     }}
                   >
@@ -48,7 +46,7 @@ export function TabBar(props: TabBarProps) {
                         aria-label={`Close ${d().name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          props.workspace.closeTab(tabId);
+                          props.tabs.closeTab(tab.id);
                         }}
                       >
                         <CloseIcon />

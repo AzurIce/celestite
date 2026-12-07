@@ -1,16 +1,22 @@
 import { createEffect, onSettled, Show } from "solid-js";
-import { EditorPane } from "./components/EditorPane";
-import { StatusBar } from "./components/StatusBar";
-import { TabBar } from "./components/TabBar";
+import { EDITOR_PROVIDERS } from "./editors";
 import { createWorkspaceState } from "./store/workspace";
 import { WORKBENCH_VIEWS } from "./views";
 import { DockDropZone } from "./workbench/DockDropZone";
 import { DockPanel } from "./workbench/DockPanel";
 import { DockRail } from "./workbench/DockRail";
+import { EditorHost } from "./workbench/EditorHost";
 import { createWorkbenchLayout } from "./workbench/layout";
+import { StatusBar } from "./workbench/StatusBar";
+import { TabBar } from "./workbench/TabBar";
+import { createTabManager } from "./workbench/tabs";
 
 export default function App() {
   const workspace = createWorkspaceState();
+  const tabs = createTabManager(EDITOR_PROVIDERS, workspace, [
+    "readme",
+    "architecture",
+  ]);
   const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
 
   const applyResolvedTheme = (mode: "system" | "light" | "dark") => {
@@ -45,12 +51,12 @@ export default function App() {
         layout.togglePrimaryDock();
       } else if (key === "s") {
         e.preventDefault();
-        workspace.saveDocument();
+        tabs.saveActiveTab();
       } else if (key === "w") {
-        const active = workspace.activeTabId();
+        const active = tabs.activeTabId();
         if (active) {
           e.preventDefault();
-          workspace.closeTab(active);
+          tabs.closeTab(active);
         }
       }
     };
@@ -73,18 +79,20 @@ export default function App() {
           side="left"
           layout={layout}
           workspace={workspace}
+          tabs={tabs}
           showWorkspaceHeader={hasLeftViews()}
         />
 
         <div class="workspace-main">
-          <TabBar workspace={workspace} />
-          <EditorPane workspace={workspace} />
+          <TabBar tabs={tabs} workspace={workspace} />
+          <EditorHost tabs={tabs} workspace={workspace} />
         </div>
 
         <DockPanel
           side="right"
           layout={layout}
           workspace={workspace}
+          tabs={tabs}
           showWorkspaceHeader={!hasLeftViews()}
         />
 
@@ -96,7 +104,7 @@ export default function App() {
         <DockDropZone side="right" layout={layout} />
       </div>
 
-      <StatusBar workspace={workspace} />
+      <StatusBar tabs={tabs} workspace={workspace} />
     </div>
   );
 }

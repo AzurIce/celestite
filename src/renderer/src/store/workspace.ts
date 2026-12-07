@@ -5,7 +5,6 @@ import {
   WORKSPACE_NAME,
 } from "../data/seedWorkspace";
 import type {
-  CursorPosition,
   DragPayload,
   NoteDocument,
   ThemeMode,
@@ -15,6 +14,12 @@ import type {
 
 export function getDocPath(doc: NoteDocument): string {
   return doc.folder ? `${doc.folder}/${doc.name}` : doc.name;
+}
+
+export function getFileExtension(fileName: string): string {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0 || dot === fileName.length - 1) return "";
+  return fileName.slice(dot + 1).toLowerCase();
 }
 
 export function getParentFolder(path: string): string {
@@ -125,59 +130,22 @@ export function createWorkspaceState() {
   const [documents, setDocuments] = createStore<NoteDocument[]>(
     SEED_DOCUMENTS.map((d) => ({ ...d })),
   );
-  const [openTabs, setOpenTabs] = createSignal<string[]>([
-    "readme",
-    "architecture",
-  ]);
-  const [activeTabId, setActiveTabId] = createSignal<string | null>("readme");
   const [expandedFolders, setExpandedFolders] = createSignal<
     Record<string, boolean>
   >({
     notes: true,
     journal: true,
   });
-
   const [themeMode, setThemeMode] = createSignal<ThemeMode>("system");
-  const [cursor, setCursor] = createSignal<CursorPosition>({
-    line: 1,
-    column: 1,
-  });
 
   let docSeq = 1;
-
-  const activeDoc = createMemo<NoteDocument | undefined>(() => {
-    const id = activeTabId();
-    if (!id) return undefined;
-    return documents.find((d) => d.id === id);
-  });
 
   const fileTree = createMemo<TreeNode[]>(() =>
     buildTree(folders(), documents),
   );
 
-  const openDocument = (docId: string) => {
-    setOpenTabs((tabs) => (tabs.includes(docId) ? tabs : [...tabs, docId]));
-    setActiveTabId(docId);
-    setCursor({ line: 1, column: 1 });
-  };
-
-  const closeTab = (docId: string) => {
-    const tabs = openTabs();
-    const index = tabs.indexOf(docId);
-    if (index === -1) return;
-
-    const nextTabs = tabs.filter((id) => id !== docId);
-    setOpenTabs(nextTabs);
-
-    if (activeTabId() === docId) {
-      if (nextTabs.length === 0) {
-        setActiveTabId(null);
-      } else {
-        const nextIndex = Math.min(index, nextTabs.length - 1);
-        setActiveTabId(nextTabs[nextIndex]);
-      }
-    }
-  };
+  const getDocument = (docId: string): NoteDocument | undefined =>
+    documents.find((d) => d.id === docId);
 
   const hasFileCollision = (
     folder: string,
@@ -210,19 +178,16 @@ export function createWorkspaceState() {
     });
   };
 
-  const createFile = (folder: string, rawName: string): boolean => {
+  /** Creates a new file and returns its docId, or null if invalid/colliding. */
+  const createFile = (folder: string, rawName: string): string | null => {
     const cleaned = normalizeName(rawName);
-    if (!isValidSegment(cleaned)) return false;
+    if (!isValidSegment(cleaned)) return null;
 
     const name = cleaned.includes(".") ? cleaned : `${cleaned}.md`;
-    if (hasFileCollision(folder, name)) return false;
+    if (hasFileCollision(folder, name)) return null;
 
     const stem = name.replace(/\.[^.]+$/, "") || name;
     const id = `doc-${Date.now()}-${docSeq++}`;
-    const format: NoteDocument["format"] =
-      name.endsWith(".md") || name.endsWith(".markdown")
-        ? "Markdown"
-        : "Plain text";
 
     const newDoc: NoteDocument = {
       id,
@@ -231,7 +196,6 @@ export function createWorkspaceState() {
       title: stem,
       savedContent: "",
       content: "",
-      format,
     };
 
     if (folder && !folders().includes(folder)) {
@@ -241,8 +205,7 @@ export function createWorkspaceState() {
       draft.push(newDoc);
     });
     expandAncestors(folder);
-    openDocument(id);
-    return true;
+    return id;
   };
 
   const createFolder = (parentFolder: string, rawName: string): boolean => {
@@ -266,17 +229,9 @@ export function createWorkspaceState() {
     if (cleaned === target.name) return true;
     if (hasFileCollision(target.folder, cleaned, docId)) return false;
 
-    const format: NoteDocument["format"] =
-      cleaned.endsWith(".md") || cleaned.endsWith(".markdown")
-        ? "Markdown"
-        : "Plain text";
-
     setDocuments((draft) => {
       const doc = draft.find((d) => d.id === docId);
-      if (doc) {
-        doc.name = cleaned;
-        doc.format = format;
-      }
+      if (doc) doc.name = cleaned;
     });
     return true;
   };
@@ -293,8 +248,9 @@ export function createWorkspaceState() {
     const prefix = `${oldPath}/`;
     const rewrite = (path: string): string => {
       if (path === oldPath) return newPath;
-      if (path.startsWith(prefix))
+      if (path.startsWith(prefix)) {
         return `${newPath}/${path.slice(prefix.length)}`;
+      }
       return path;
     };
 
@@ -316,23 +272,21 @@ export function createWorkspaceState() {
     return true;
   };
 
-  const deleteFile = (docId: string) => {
-    closeTab(docId);
+  /** Deletes a file and returns the removed docId. */
+  const deleteFile = (docId: string): string[] => {
     setDocuments((draft) => draft.filter((d) => d.id !== docId));
+    return [docId];
   };
 
-  const deleteFolder = (folderPath: string) => {
+  /** Deletes a folder and nested files, returning all removed docIds. */
+  const deleteFolder = (folderPath: string): string[] => {
     const prefix = `${folderPath}/`;
     const isInside = (path: string) =>
       path === folderPath || path.startsWith(prefix);
 
-    const affectedDocIds = documents
+    const removedIds = documents
       .filter((d) => isInside(d.folder))
       .map((d) => d.id);
-
-    for (const id of affectedDocIds) {
-      closeTab(id);
-    }
 
     setDocuments((draft) => draft.filter((d) => !isInside(d.folder)));
     setFolders((prev) => prev.filter((f) => !isInside(f)));
@@ -343,6 +297,7 @@ export function createWorkspaceState() {
       }
       return next;
     });
+    return removedIds;
   };
 
   const canMoveItem = (drag: DragPayload, targetFolder: string): boolean => {
@@ -385,8 +340,9 @@ export function createWorkspaceState() {
 
     const rewrite = (path: string): string => {
       if (path === oldPath) return newPath;
-      if (path.startsWith(prefix))
+      if (path.startsWith(prefix)) {
         return `${newPath}/${path.slice(prefix.length)}`;
+      }
       return path;
     };
 
@@ -423,11 +379,9 @@ export function createWorkspaceState() {
     });
   };
 
-  const saveDocument = (docId?: string) => {
-    const id = docId ?? activeTabId();
-    if (!id) return;
+  const saveDocument = (docId: string) => {
     setDocuments((draft) => {
-      const target = draft.find((d) => d.id === id);
+      const target = draft.find((d) => d.id === docId);
       if (target) target.savedContent = target.content;
     });
   };
@@ -455,16 +409,10 @@ export function createWorkspaceState() {
     workspaceName: WORKSPACE_NAME,
     folders,
     documents,
-    openTabs,
-    activeTabId,
-    activeDoc,
     fileTree,
     expandedFolders,
     themeMode,
-    cursor,
-    setCursor,
-    openDocument,
-    closeTab,
+    getDocument,
     createFile,
     createFolder,
     renameFile,

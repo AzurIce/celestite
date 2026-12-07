@@ -755,6 +755,72 @@ input:focus-visible,
   color: var(--text-muted);
 }
 
+/* Fallback Plain Text Editor */
+.plaintext-surface {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 24px 48px;
+}
+
+.plaintext-meta {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-left: 44px;
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.plaintext-body {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.plaintext-gutter {
+  width: 32px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 22px;
+  color: var(--text-muted);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.plaintext-line-num.is-current {
+  color: var(--text-primary);
+}
+
+.plaintext-textarea {
+  flex: 1;
+  min-height: 460px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--text-primary);
+  caret-color: var(--indicator);
+  tab-size: 2;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.plaintext-textarea::placeholder {
+  color: var(--text-muted);
+}
+
 /* Empty state */
 .editor-empty {
   height: 100%;

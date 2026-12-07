@@ -15,9 +15,11 @@ import type {
   InlineRenameState,
 } from "../types";
 import { DockViewHeader } from "../workbench/DockViewHeader";
+import type { TabManager } from "../workbench/tabs";
 
 interface FileExplorerViewProps {
   workspace: WorkspaceState;
+  tabs: TabManager;
 }
 
 export function FileExplorerView(props: FileExplorerViewProps) {
@@ -44,10 +46,14 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   const commitCreate = (name: string): boolean => {
     const state = inlineCreate();
     if (!state) return false;
-    const ok =
-      state.kind === "file"
-        ? props.workspace.createFile(state.parentFolder, name)
-        : props.workspace.createFolder(state.parentFolder, name);
+    if (state.kind === "file") {
+      const createdId = props.workspace.createFile(state.parentFolder, name);
+      if (!createdId) return false;
+      setInlineCreate(null);
+      props.tabs.openFile(createdId);
+      return true;
+    }
+    const ok = props.workspace.createFolder(state.parentFolder, name);
     if (ok) {
       setInlineCreate(null);
     }
@@ -60,10 +66,15 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const commitRename = (target: InlineRenameState, name: string): boolean => {
-    const ok =
-      target.kind === "file"
-        ? props.workspace.renameFile(target.docId, name)
-        : props.workspace.renameFolder(target.path, name);
+    if (target.kind === "file") {
+      const ok = props.workspace.renameFile(target.docId, name);
+      if (ok) {
+        setInlineRename(null);
+        props.tabs.handleFileRenamed(target.docId);
+      }
+      return ok;
+    }
+    const ok = props.workspace.renameFolder(target.path, name);
     if (ok) {
       setInlineRename(null);
     }
@@ -109,12 +120,24 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     const { target } = menu;
 
     if (target.kind === "file") {
+      const doc = props.workspace.getDocument(target.docId);
+      const matchingProviders = doc ? props.tabs.getMatchingProviders(doc) : [];
+      const alternateItems: ContextMenuItem[] =
+        matchingProviders.length > 1
+          ? matchingProviders.slice(1).map((provider) => ({
+              id: `open-with-${provider.id}`,
+              label: `Open as ${provider.label}`,
+              onSelect: () => props.tabs.openFile(target.docId, provider.id),
+            }))
+          : [];
+
       return [
         {
           id: "open",
           label: "Open",
-          onSelect: () => props.workspace.openDocument(target.docId),
+          onSelect: () => props.tabs.openFile(target.docId),
         },
+        ...alternateItems,
         {
           id: "new-file",
           label: "New file",
@@ -136,7 +159,10 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         {
           id: "delete",
           label: "Delete",
-          onSelect: () => props.workspace.deleteFile(target.docId),
+          onSelect: () => {
+            const removed = props.workspace.deleteFile(target.docId);
+            props.tabs.closeTabsForDocs(removed);
+          },
         },
       ];
     }
@@ -170,7 +196,8 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             ) {
               setSelectedFolder("");
             }
-            props.workspace.deleteFolder(target.path);
+            const removed = props.workspace.deleteFolder(target.path);
+            props.tabs.closeTabsForDocs(removed);
           },
         },
       ];
@@ -254,7 +281,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         <FileTree
           nodes={props.workspace.fileTree()}
           documents={props.workspace.documents}
-          activeDocId={props.workspace.activeTabId()}
+          activeDocId={props.tabs.activeDocId()}
           selectedFolder={selectedFolder()}
           expandedFolders={props.workspace.expandedFolders()}
           inlineCreate={inlineCreate()}
@@ -265,7 +292,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           onSelectFolder={(path) => setSelectedFolder(path)}
           onSelectFile={(docId, folder) => {
             setSelectedFolder(folder);
-            props.workspace.openDocument(docId);
+            props.tabs.openFile(docId);
           }}
           onCommitCreate={commitCreate}
           onCancelCreate={() => setInlineCreate(null)}

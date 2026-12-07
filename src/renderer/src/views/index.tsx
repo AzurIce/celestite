@@ -12,6 +12,8 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
     title: "Files",
     defaultSide: "left",
     icon: () => <FilesRailIcon size={16} />,
-    render: (ctx) => <FileExplorerView workspace={ctx.workspace} />,
+    render: (ctx) => (
+      <FileExplorerView workspace={ctx.workspace} tabs={ctx.tabs} />
+    ),
   },
 ];

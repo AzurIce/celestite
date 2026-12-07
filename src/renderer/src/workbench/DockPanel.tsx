@@ -1,12 +1,14 @@
 import { createSignal, Show } from "solid-js";
 import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
+import type { TabManager } from "./tabs";
 import type { DockSide } from "./types";
 
 interface DockPanelProps {
   side: DockSide;
   layout: WorkbenchLayout;
   workspace: WorkspaceState;
+  tabs: TabManager;
   showWorkspaceHeader?: boolean;
 }
 
@@ -99,6 +101,7 @@ export function DockPanel(props: DockPanelProps) {
             <div class="dock-panel-body">
               {view().render({
                 workspace: props.workspace,
+                tabs: props.tabs,
                 side: props.side,
               })}
             </div>

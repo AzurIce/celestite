@@ -4,14 +4,12 @@ export interface NoteDocument {
   name: string;
   /** Parent folder path relative to workspace root, e.g. "notes" or "" */
   folder: string;
-  /** Display title at top of editor */
+  /** Display title (used by document-oriented editors such as Markdown) */
   title: string;
   /** Saved content snapshot */
   savedContent: string;
   /** Live working content */
   content: string;
-  /** Document format label for status bar */
-  format: "Markdown" | "Plain text";
 }
 
 export interface TreeFolder {
@@ -32,11 +30,6 @@ export interface TreeFile {
 export type TreeNode = TreeFolder | TreeFile;
 
 export type ThemeMode = "system" | "light" | "dark";
-
-export interface CursorPosition {
-  line: number;
-  column: number;
-}
 
 export type DragPayload =
   { kind: "file"; docId: string } | { kind: "folder"; path: string };
