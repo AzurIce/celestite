@@ -1,56 +1,108 @@
-import { createSignal } from "solid-js";
-import type { AppVersions } from "@shared/ipc";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { EditorPane } from "./components/EditorPane";
+import { Ribbon } from "./components/Ribbon";
+import { Sidebar } from "./components/Sidebar";
+import { StatusBar } from "./components/StatusBar";
+import { TabBar } from "./components/TabBar";
+import { createWorkspaceState } from "./store/workspace";
 
 export default function App() {
-  const [versions, setVersions] = createSignal<AppVersions | null>(null);
-  const [pong, setPong] = createSignal<string>("");
-  const [count, setCount] = createSignal(0);
+  const workspace = createWorkspaceState();
+  const [resizing, setResizing] = createSignal(false);
 
-  void window.celestite.getVersions().then(setVersions);
+  const applyResolvedTheme = (mode: "system" | "light" | "dark") => {
+    const prefersDark = window.matchMedia(
+      "(prefers-color-scheme: dark)",
+    ).matches;
+    const resolved =
+      mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+    document.documentElement.dataset.theme = resolved;
+  };
 
-  const handlePing = async () => {
-    const next = count() + 1;
-    setCount(next);
-    const reply = await window.celestite.ping(`hello #${next}`);
-    setPong(reply);
+  createEffect(
+    () => workspace.themeMode(),
+    (mode) => {
+      applyResolvedTheme(mode);
+      if (mode !== "system") return;
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      const onChange = () => applyResolvedTheme("system");
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    },
+  );
+
+  onSettled(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "b") {
+        e.preventDefault();
+        workspace.toggleSidebar();
+      } else if (key === "s") {
+        e.preventDefault();
+        workspace.saveDocument();
+      } else if (key === "w") {
+        const active = workspace.activeTabId();
+        if (active) {
+          e.preventDefault();
+          workspace.closeTab(active);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  const startResize = (e: MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = workspace.sidebarWidth();
+    setResizing(true);
+
+    const onMove = (moveEvent: MouseEvent) => {
+      const next = Math.max(
+        200,
+        Math.min(360, startWidth + (moveEvent.clientX - startX)),
+      );
+      workspace.setSidebarWidth(next);
+    };
+
+    const onUp = () => {
+      setResizing(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   };
 
   return (
-    <main class="shell">
-      <header class="header">
-        <h1>Celestite</h1>
-        <p class="subtitle">Electron + SolidJS + NixOS skeleton</p>
-      </header>
+    <div class="workspace">
+      <div class="workspace-body">
+        <Ribbon workspace={workspace} />
 
-      <section class="panel">
-        <div class="row">
-          <button type="button" onClick={() => void handlePing()}>
-            Test IPC Ping
-          </button>
-          <span class="reply">
-            {pong() || "Click to verify main <-> renderer IPC"}
-          </span>
+        <Show when={workspace.sidebarOpen()}>
+          <Sidebar workspace={workspace} />
+          <div
+            class={{ "sidebar-resizer": true, "is-dragging": resizing() }}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            onMouseDown={startResize}
+          />
+        </Show>
+
+        <div class="workspace-main">
+          <TabBar workspace={workspace} />
+          <EditorPane workspace={workspace} />
         </div>
+      </div>
 
-        <dl class="versions">
-          <div>
-            <dt>Electron</dt>
-            <dd>{versions()?.electron ?? "..."}</dd>
-          </div>
-          <div>
-            <dt>Chromium</dt>
-            <dd>{versions()?.chrome ?? "..."}</dd>
-          </div>
-          <div>
-            <dt>Node.js</dt>
-            <dd>{versions()?.node ?? "..."}</dd>
-          </div>
-          <div>
-            <dt>Platform</dt>
-            <dd>{versions()?.platform ?? "..."}</dd>
-          </div>
-        </dl>
-      </section>
-    </main>
+      <StatusBar workspace={workspace} />
+    </div>
   );
 }

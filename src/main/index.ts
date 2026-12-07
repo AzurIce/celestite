@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain, nativeTheme, shell } from "electron";
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
 
 const isDev = !app.isPackaged;
@@ -21,10 +21,12 @@ function registerIpcHandlers(): void {
 
 function createMainWindow(): BrowserWindow {
   const mainWindow = new BrowserWindow({
-    width: 1120,
-    height: 760,
-    minWidth: 720,
-    minHeight: 480,
+    width: 1200,
+    height: 780,
+    minWidth: 760,
+    minHeight: 500,
+    title: "Celestite",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#161617" : "#ffffff",
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

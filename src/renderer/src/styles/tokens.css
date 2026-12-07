@@ -1,0 +1,85 @@
+:root {
+  color-scheme: light;
+
+  /* Paper & graphite neutral ramp — deliberately achromatic */
+  --bg-canvas: #ffffff;
+  --bg-chrome: #f7f7f6;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(24, 24, 27, 0.045);
+  --bg-active: rgba(24, 24, 27, 0.075);
+  --bg-tab-inactive: transparent;
+  --bg-tab-active: #ffffff;
+  --bg-keycap: rgba(24, 24, 27, 0.05);
+  --bg-backdrop: rgba(24, 24, 27, 0.24);
+
+  /* Quiet hairline borders */
+  --border: rgba(24, 24, 27, 0.085);
+  --border-subtle: rgba(24, 24, 27, 0.055);
+  --border-strong: rgba(24, 24, 27, 0.16);
+
+  /* Three text roles only */
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #8a8a93;
+
+  /* Quiet ink indicator (no bright hue in chrome) */
+  --indicator: #18181b;
+  --indicator-soft: rgba(24, 24, 27, 0.36);
+
+  /* Shadows — neutral and minimal, only for floating modal */
+  --shadow-modal:
+    0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
+
+  /* Typography */
+  --font-ui:
+    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Noto Sans CJK SC", sans-serif;
+  --font-editor:
+    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Noto Sans CJK SC", sans-serif;
+  --font-mono:
+    "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Layout metrics (4px grid) */
+  --tabbar-height: 36px;
+  --statusbar-height: 24px;
+  --sidebar-min: 200px;
+  --sidebar-max: 360px;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #161617;
+  --bg-chrome: #121213;
+  --bg-elevated: #1c1c1e;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-tab-inactive: transparent;
+  --bg-tab-active: #161617;
+  --bg-keycap: rgba(255, 255, 255, 0.07);
+  --bg-backdrop: rgba(0, 0, 0, 0.48);
+
+  --border: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  --text-primary: #ececee;
+  --text-secondary: #a0a0a8;
+  --text-muted: #686870;
+
+  --indicator: #ececee;
+  --indicator-soft: rgba(236, 236, 238, 0.36);
+
+  --shadow-modal:
+    0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
