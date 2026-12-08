@@ -6,6 +6,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_INIT: "workspace:init",
   WORKSPACE_PICK_FOLDER: "workspace:pick-folder",
   WORKSPACE_OPEN: "workspace:open",
+  WORKSPACE_CLOSE: "workspace:close",
   WORKSPACE_REMOVE_RECENT: "workspace:remove-recent",
   WORKSPACE_GIT_STATUS: "workspace:git-status",
   WORKSPACE_SAVE_SETTINGS: "workspace:save-settings",
@@ -23,6 +24,7 @@ export const IPC_CHANNELS = {
 
 export type ThemePreference = "system" | "light" | "dark";
 export type AutoSaveMode = "off" | "afterDelay" | "onBlur";
+export type ScopeViewMode = "pills" | "tree";
 
 export type ShortcutActionId =
   | "save"
@@ -45,6 +47,14 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   switchEditorView: "Mod+E",
 };
 
+export interface VaultScope {
+  id: string;
+  /** Display name shown in the scope bar and breadcrumb */
+  name: string;
+  /** Vault-relative POSIX subdirectory path (non-empty for custom scopes) */
+  path: string;
+}
+
 export interface WorkspaceSettings {
   theme: ThemePreference;
   editorFontSize: number;
@@ -56,6 +66,8 @@ export interface WorkspaceSettings {
   showHiddenFiles: boolean;
   showGitStatus: boolean;
   shortcuts: ShortcutMap;
+  /** Custom subdirectory scopes within this vault (root scope is implicit and undeletable) */
+  scopes: VaultScope[];
 }
 
 export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
@@ -69,6 +81,7 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   showHiddenFiles: true,
   showGitStatus: true,
   shortcuts: { ...DEFAULT_SHORTCUTS },
+  scopes: [],
 };
 
 export interface AppVersions {
@@ -129,6 +142,12 @@ export interface WorkspaceSessionState {
   expandedFolders: string[];
   tabs: PersistedTabState[];
   activeTabPath: string | null;
+  /** Active scope relative folder path within this vault ("" = vault root) */
+  activeScopePath?: string;
+  /** Preferred scope UI presentation for this vault ("pills" or "tree") */
+  scopeViewMode?: ScopeViewMode;
+  /** Whether the Scopes tree section is collapsed for this vault */
+  scopeTreeCollapsed?: boolean;
   layout?: PersistedDockLayout;
 }
 
@@ -136,6 +155,9 @@ export const EMPTY_WORKSPACE_SESSION_STATE: WorkspaceSessionState = {
   expandedFolders: [],
   tabs: [],
   activeTabPath: null,
+  activeScopePath: "",
+  scopeViewMode: "pills",
+  scopeTreeCollapsed: false,
 };
 
 export interface WorkspaceSnapshot {
@@ -168,6 +190,7 @@ export interface CelestiteApi {
   getInitialWorkspace: () => Promise<WorkspaceInitResult>;
   pickWorkspaceFolder: () => Promise<WorkspaceSnapshot | null>;
   openWorkspace: (dirPath: string) => Promise<WorkspaceSnapshot | null>;
+  closeWorkspace: () => Promise<void>;
   removeRecentWorkspace: (dirPath: string) => Promise<RecentWorkspace[]>;
   getGitStatus: () => Promise<GitStatusSnapshot>;
   saveWorkspaceSettings: (settings: WorkspaceSettings) => Promise<void>;

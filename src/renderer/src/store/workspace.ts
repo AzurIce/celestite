@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createStore } from "solid-js";
+import { createMemo, createSignal, createStore, flush } from "solid-js";
 import {
   DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -6,12 +6,104 @@ import {
   type GitFileStatus,
   type GitStatusSnapshot,
   type RecentWorkspace,
+  type ScopeViewMode,
+  type VaultScope,
   type WorkspaceEntry,
   type WorkspaceSessionState,
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
+
+export interface ResolvedScope extends VaultScope {
+  isRoot: boolean;
+}
+
+export interface ScopeTreeNode {
+  scope: ResolvedScope;
+  /** Parent scope ID ("root" for top-level custom scopes under All, null for All itself) */
+  parentId: string | null;
+  /** Path relative to the parent scope node (e.g. "scopes/ai" under All, "ai" under scopes) */
+  relativePath: string;
+  children: ScopeTreeNode[];
+}
+
+function buildScopeTree(scopes: readonly ResolvedScope[]): ScopeTreeNode[] {
+  const rootScope = scopes.find((s) => s.isRoot);
+  const custom = scopes.filter((s) => !s.isRoot);
+  const nodeMap = new Map<string, ScopeTreeNode>();
+
+  for (const scope of custom) {
+    nodeMap.set(scope.id, {
+      scope,
+      parentId: rootScope ? rootScope.id : null,
+      relativePath: scope.path,
+      children: [],
+    });
+  }
+
+  const rootChildren: ScopeTreeNode[] = [];
+
+  for (const scope of custom) {
+    let bestParent: ResolvedScope | null = null;
+    for (const candidate of custom) {
+      if (candidate.id === scope.id) continue;
+      if (
+        scope.path.startsWith(`${candidate.path}/`) &&
+        (!bestParent || candidate.path.length > bestParent.path.length)
+      ) {
+        bestParent = candidate;
+      }
+    }
+
+    const node = nodeMap.get(scope.id)!;
+    if (bestParent) {
+      node.parentId = bestParent.id;
+      node.relativePath = scope.path.slice(bestParent.path.length + 1);
+      nodeMap.get(bestParent.id)?.children.push(node);
+    } else {
+      rootChildren.push(node);
+    }
+  }
+
+  if (rootScope) {
+    return [
+      {
+        scope: rootScope,
+        parentId: null,
+        relativePath: "",
+        children: rootChildren,
+      },
+    ];
+  }
+
+  return rootChildren;
+}
+
+export function normalizeScopePath(raw: string): string {
+  const trimmed = raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  if (!trimmed) return "";
+  const parts = trimmed.split("/");
+  if (parts.some((seg) => !seg || seg === "." || seg === "..")) return "";
+  return parts.join("/");
+}
+
+function findFolderNode(
+  nodes: readonly TreeNode[],
+  targetPath: string,
+): TreeFolder | null {
+  for (const node of nodes) {
+    if (node.kind !== "folder") continue;
+    if (node.path === targetPath) return node;
+    if (targetPath.startsWith(`${node.path}/`)) {
+      return findFolderNode(node.children, targetPath);
+    }
+  }
+  return null;
+}
 
 const EMPTY_GIT: GitStatusSnapshot = {
   isRepo: false,
@@ -163,6 +255,7 @@ export function createWorkspaceState() {
   const [settings, setSettings] = createSignal<WorkspaceSettings>({
     ...DEFAULT_WORKSPACE_SETTINGS,
     shortcuts: { ...DEFAULT_SHORTCUTS },
+    scopes: [],
   });
   const [initialized, setInitialized] = createSignal(false);
 
@@ -171,6 +264,11 @@ export function createWorkspaceState() {
   const [expandedFolders, setExpandedFolders] = createSignal<
     Record<string, boolean>
   >({});
+  const [activeScopePath, setActiveScopePath] = createSignal<string>("");
+  const [scopeViewMode, setScopeViewMode] =
+    createSignal<ScopeViewMode>("pills");
+  const [scopeTreeCollapsed, setScopeTreeCollapsed] =
+    createSignal<boolean>(false);
 
   let docSeq = 1;
   const loadedFolders = new Set<string>();
@@ -180,6 +278,7 @@ export function createWorkspaceState() {
   const workspaceChangeListeners = new Set<
     (payload: { rootPath: string; sessionState: WorkspaceSessionState }) => void
   >();
+  const workspaceCloseListeners = new Set<() => void>();
   const removedDocsListeners = new Set<(docIds: string[]) => void>();
   const editedDocListeners = new Set<(docId: string) => void>();
 
@@ -210,6 +309,11 @@ export function createWorkspaceState() {
     return () => workspaceChangeListeners.delete(listener);
   };
 
+  const onWorkspaceClosed = (listener: () => void) => {
+    workspaceCloseListeners.add(listener);
+    return () => workspaceCloseListeners.delete(listener);
+  };
+
   const onDocsRemoved = (listener: (docIds: string[]) => void) => {
     removedDocsListeners.add(listener);
     return () => removedDocsListeners.delete(listener);
@@ -223,6 +327,32 @@ export function createWorkspaceState() {
   const fileTree = createMemo<TreeNode[]>(() =>
     buildTree(folders(), documents, settings().showHiddenFiles),
   );
+
+  const scopes = createMemo<ResolvedScope[]>(() => [
+    { id: "root", name: "All", path: "", isRoot: true },
+    ...(settings().scopes ?? []).map((s) => ({ ...s, isRoot: false })),
+  ]);
+
+  const scopeTree = createMemo<ScopeTreeNode[]>(() => buildScopeTree(scopes()));
+
+  const activeScope = createMemo<ResolvedScope>(() => {
+    const currentPath = activeScopePath();
+    if (!currentPath) return scopes()[0];
+    return scopes().find((s) => s.path === currentPath) ?? scopes()[0];
+  });
+
+  const scopedFileTree = createMemo<TreeNode[]>(() => {
+    const scopePath = activeScopePath();
+    if (!scopePath) return fileTree();
+    const folderNode = findFolderNode(fileTree(), scopePath);
+    return folderNode ? folderNode.children : [];
+  });
+
+  const findScopeByPath = (folderPath: string): VaultScope | undefined => {
+    const normalized = normalizeScopePath(folderPath);
+    if (!normalized) return undefined;
+    return (settings().scopes ?? []).find((s) => s.path === normalized);
+  };
 
   const getDocument = (docId: string): NoteDocument | undefined =>
     documents.find((d) => d.id === docId);
@@ -428,6 +558,7 @@ export function createWorkspaceState() {
         ...DEFAULT_SHORTCUTS,
         ...snapshot.settings?.shortcuts,
       },
+      scopes: snapshot.settings?.scopes ?? [],
     });
     setFolders(rootFolders);
     setDocuments(() => rootDocs);
@@ -438,6 +569,21 @@ export function createWorkspaceState() {
       expandedFolders: [],
       tabs: [],
     };
+    const savedScope = normalizeScopePath(sessionState.activeScopePath ?? "");
+    const validScope =
+      savedScope &&
+      (snapshot.settings?.scopes ?? []).some((s) => s.path === savedScope)
+        ? savedScope
+        : "";
+    setActiveScopePath(validScope);
+    setScopeViewMode(sessionState.scopeViewMode === "tree" ? "tree" : "pills");
+    setScopeTreeCollapsed(Boolean(sessionState.scopeTreeCollapsed));
+
+    // SolidJS 2 defers signal updates until flush; flush before notifying
+    // listeners so workspace.rootPath(), folders(), and activeScopePath()
+    // immediately reflect the newly opened vault.
+    flush();
+
     for (const listener of workspaceChangeListeners) {
       listener({ rootPath: snapshot.rootPath, sessionState });
     }
@@ -453,6 +599,7 @@ export function createWorkspaceState() {
       shortcuts: patch.shortcuts
         ? { ...current.shortcuts, ...patch.shortcuts }
         : current.shortcuts,
+      scopes: patch.scopes ?? current.scopes ?? [],
     };
     setSettings(next);
     if (next.autoSave === "off") {
@@ -502,16 +649,157 @@ export function createWorkspaceState() {
     setRecentWorkspaces(updated);
   };
 
+  const closeWorkspace = async (): Promise<void> => {
+    clearAllAutoSaveTimers();
+    inflightDirLoads.clear();
+    inflightFileLoads.clear();
+    loadedFolders.clear();
+    await window.celestite.closeWorkspace();
+    setRootPath(null);
+    setWorkspaceName("");
+    setWorkspaceDisplayPath("");
+    setGitStatus(EMPTY_GIT);
+    setFolders([]);
+    setDocuments(() => []);
+    setExpandedFolders({});
+    setActiveScopePath("");
+    setScopeViewMode("pills");
+    setScopeTreeCollapsed(false);
+    for (const listener of workspaceCloseListeners) {
+      listener();
+    }
+  };
+
+  const preloadFolderChain = async (folderPath: string): Promise<void> => {
+    const normalized = normalizeScopePath(folderPath);
+    if (!normalized || !rootPath()) return;
+    const expectedRoot = rootPath();
+    const parts = normalized.split("/");
+    let acc = "";
+    for (const part of parts) {
+      if (rootPath() !== expectedRoot) return;
+      acc = acc ? `${acc}/${part}` : part;
+      await loadFolder(acc);
+    }
+  };
+
+  const setActiveScope = (scopePath: string) => {
+    const normalized = normalizeScopePath(scopePath);
+    setActiveScopePath(normalized);
+    if (normalized) {
+      void preloadFolderChain(normalized);
+    }
+  };
+
+  const addScope = async (
+    rawFolderPath: string,
+    customName?: string,
+    activate = true,
+  ): Promise<string | null> => {
+    if (!rootPath()) return null;
+    const normalized = normalizeScopePath(rawFolderPath);
+    if (!normalized) return null;
+
+    const currentScopes = settings().scopes ?? [];
+    const existing = currentScopes.find((s) => s.path === normalized);
+    if (existing) {
+      if (activate) setActiveScope(existing.path);
+      return existing.id;
+    }
+
+    const id = `scope:${normalized}:${Date.now().toString(36)}`;
+    const name = customName?.trim() || getBaseName(normalized) || normalized;
+    const nextScopes: VaultScope[] = [
+      ...currentScopes,
+      { id, name, path: normalized },
+    ];
+    await updateSettings({ scopes: nextScopes });
+    if (activate) {
+      setActiveScope(normalized);
+    }
+    return id;
+  };
+
+  const renameScope = async (
+    scopeId: string,
+    rawName: string,
+  ): Promise<boolean> => {
+    if (!rootPath() || scopeId === "root") return false;
+    const cleaned = rawName.trim();
+    if (!cleaned) return false;
+    const currentScopes = settings().scopes ?? [];
+    if (!currentScopes.some((s) => s.id === scopeId)) return false;
+    const nextScopes = currentScopes.map((s) =>
+      s.id === scopeId ? { ...s, name: cleaned } : s,
+    );
+    await updateSettings({ scopes: nextScopes });
+    return true;
+  };
+
+  const removeScope = async (scopeId: string): Promise<boolean> => {
+    if (!rootPath() || scopeId === "root") return false;
+    const currentScopes = settings().scopes ?? [];
+    const target = currentScopes.find((s) => s.id === scopeId);
+    if (!target) return false;
+    const nextScopes = currentScopes.filter((s) => s.id !== scopeId);
+    if (activeScopePath() === target.path) {
+      setActiveScopePath("");
+    }
+    await updateSettings({ scopes: nextScopes });
+    return true;
+  };
+
+  const reorderScope = async (
+    draggedId: string,
+    targetId: string,
+    position: "before" | "after",
+  ): Promise<boolean> => {
+    if (!rootPath() || draggedId === "root" || targetId === "root") {
+      return false;
+    }
+    if (draggedId === targetId) return false;
+
+    const currentScopes = [...(settings().scopes ?? [])];
+    const fromIdx = currentScopes.findIndex((s) => s.id === draggedId);
+    const targetIdx = currentScopes.findIndex((s) => s.id === targetId);
+    if (fromIdx === -1 || targetIdx === -1) return false;
+
+    const [moved] = currentScopes.splice(fromIdx, 1);
+    const adjustedTargetIdx = currentScopes.findIndex((s) => s.id === targetId);
+    if (adjustedTargetIdx === -1) return false;
+
+    const insertIdx =
+      position === "before" ? adjustedTargetIdx : adjustedTargetIdx + 1;
+    currentScopes.splice(insertIdx, 0, moved);
+    await updateSettings({ scopes: currentScopes });
+    return true;
+  };
+
+  const toggleScopeViewMode = () => {
+    setScopeViewMode((prev) => (prev === "pills" ? "tree" : "pills"));
+  };
+
+  const toggleScopeTreeCollapsed = () => {
+    setScopeTreeCollapsed((prev) => !prev);
+  };
+
   const refreshFromDisk = async (): Promise<void> => {
     if (!rootPath()) return;
-    const dirsToRefresh = [
-      "",
-      ...Object.entries(expandedFolders())
-        .filter(([, isOpen]) => isOpen)
-        .map(([dir]) => dir),
-    ];
+    const dirSet = new Set<string>([""]);
+    for (const [dir, isOpen] of Object.entries(expandedFolders())) {
+      if (isOpen) dirSet.add(dir);
+    }
+    const scopePath = activeScopePath();
+    if (scopePath) {
+      const parts = scopePath.split("/");
+      let acc = "";
+      for (const part of parts) {
+        acc = acc ? `${acc}/${part}` : part;
+        dirSet.add(acc);
+      }
+    }
     await Promise.all([
-      ...dirsToRefresh.map((dir) => loadFolder(dir, true)),
+      ...Array.from(dirSet).map((dir) => loadFolder(dir, true)),
       refreshGitStatus(),
     ]);
   };
@@ -708,6 +996,31 @@ export function createWorkspaceState() {
     const nextLoaded = Array.from(loadedFolders).map(rewrite);
     loadedFolders.clear();
     for (const item of nextLoaded) loadedFolders.add(item);
+
+    const currentScope = activeScopePath();
+    if (currentScope === oldPath || currentScope.startsWith(prefix)) {
+      setActiveScopePath(rewrite(currentScope));
+    }
+
+    const currentScopes = settings().scopes ?? [];
+    let scopesChanged = false;
+    const oldBase = getBaseName(oldPath);
+    const newBase = getBaseName(newPath);
+    const nextScopes = currentScopes.map((scope) => {
+      if (scope.path === oldPath || scope.path.startsWith(prefix)) {
+        scopesChanged = true;
+        const nextPath = rewrite(scope.path);
+        const nextName =
+          scope.path === oldPath && scope.name === oldBase
+            ? newBase
+            : scope.name;
+        return { ...scope, path: nextPath, name: nextName };
+      }
+      return scope;
+    });
+    if (scopesChanged) {
+      void updateSettings({ scopes: nextScopes });
+    }
   };
 
   const renameFolder = async (
@@ -778,6 +1091,19 @@ export function createWorkspaceState() {
     for (const lf of Array.from(loadedFolders)) {
       if (isSameOrDescendant(lf, folderPath)) loadedFolders.delete(lf);
     }
+
+    const currentScope = activeScopePath();
+    if (currentScope && isSameOrDescendant(currentScope, folderPath)) {
+      setActiveScopePath("");
+    }
+    const currentScopes = settings().scopes ?? [];
+    const remainingScopes = currentScopes.filter(
+      (s) => !isSameOrDescendant(s.path, folderPath),
+    );
+    if (remainingScopes.length !== currentScopes.length) {
+      void updateSettings({ scopes: remainingScopes });
+    }
+
     void refreshGitStatus();
     return removedIds;
   };
@@ -1002,8 +1328,21 @@ export function createWorkspaceState() {
     }
   };
 
-  const collapseAllFolders = () => {
-    setExpandedFolders({});
+  const collapseAllFolders = (scopeRoot = "") => {
+    if (!scopeRoot) {
+      setExpandedFolders({});
+      return;
+    }
+    const prefix = `${scopeRoot}/`;
+    setExpandedFolders((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [key, val] of Object.entries(prev)) {
+        if (!key.startsWith(prefix)) {
+          next[key] = val;
+        }
+      }
+      return next;
+    });
   };
 
   const getExpandedFolderPaths = (): string[] =>
@@ -1019,9 +1358,11 @@ export function createWorkspaceState() {
   const restoreExpandedAndPreload = async (
     expanded: readonly string[],
     extraFoldersToLoad: readonly string[],
+    expectedRootOverride?: string,
   ): Promise<boolean> => {
-    const expectedRoot = rootPath();
-    if (!expectedRoot) return false;
+    flush();
+    const expectedRoot = expectedRootOverride ?? rootPath();
+    if (!expectedRoot || rootPath() !== expectedRoot) return false;
 
     const byDepth = new Map<number, Set<string>>();
     const addWithAncestors = (folderPath: string) => {
@@ -1044,6 +1385,7 @@ export function createWorkspaceState() {
 
     const depths = Array.from(byDepth.keys()).sort((a, b) => a - b);
     for (const depth of depths) {
+      flush();
       if (rootPath() !== expectedRoot) return false;
       const existing = new Set(folders());
       const targets = Array.from(byDepth.get(depth) ?? []).filter((dir) =>
@@ -1053,6 +1395,7 @@ export function createWorkspaceState() {
       await Promise.all(targets.map((dir) => loadFolder(dir)));
     }
 
+    flush();
     if (rootPath() !== expectedRoot) return false;
 
     const existingFolders = new Set(folders());
@@ -1086,17 +1429,36 @@ export function createWorkspaceState() {
     folders,
     documents,
     fileTree,
+    scopedFileTree,
+    scopes,
+    scopeTree,
+    activeScope,
+    activeScopePath,
+    scopeViewMode,
+    setScopeViewMode,
+    toggleScopeViewMode,
+    scopeTreeCollapsed,
+    setScopeTreeCollapsed,
+    toggleScopeTreeCollapsed,
+    setActiveScope,
+    addScope,
+    renameScope,
+    removeScope,
+    reorderScope,
+    findScopeByPath,
     expandedFolders,
     themeMode,
     initialize,
     pickWorkspaceFolder,
     openWorkspace,
+    closeWorkspace,
     removeRecentWorkspace,
     refreshFromDisk,
     refreshGitStatus,
     loadFolder,
     ensureDocumentLoaded,
     onWorkspaceSwitched,
+    onWorkspaceClosed,
     onDocsRemoved,
     onDocEdited,
     getDocument,

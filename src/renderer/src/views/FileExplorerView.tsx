@@ -6,6 +6,7 @@ import {
   FilePlusIcon,
   FolderPlusIcon,
 } from "../components/Icons";
+import { ScopeBar } from "../components/ScopeBar";
 import {
   getDocPath,
   getParentFolder,
@@ -53,7 +54,9 @@ function nodeToDragPayload(node: TreeNode): DragPayload {
 }
 
 export function FileExplorerView(props: FileExplorerViewProps) {
-  const [selectedFolder, setSelectedFolder] = createSignal("");
+  const [selectedFolder, setSelectedFolder] = createSignal(
+    props.workspace.activeScopePath(),
+  );
   const [selectedPaths, setSelectedPaths] = createSignal<Set<string>>(
     new Set(),
   );
@@ -71,10 +74,11 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   let scrollEl: HTMLDivElement | undefined;
 
   const hasWorkspace = () => props.workspace.rootPath() !== null;
+  const baseFolder = () => props.workspace.activeScopePath();
 
   const visibleNodes = createMemo(() =>
     flattenVisibleTree(
-      props.workspace.fileTree(),
+      props.workspace.scopedFileTree(),
       props.workspace.expandedFolders(),
     ),
   );
@@ -174,12 +178,13 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     }
   };
 
-  // Reset transient explorer state when switching workspaces
+  // Reset transient explorer state when switching vaults or scopes
   createEffect(
-    () => props.workspace.rootPath(),
-    () => {
+    () =>
+      [props.workspace.rootPath(), props.workspace.activeScopePath()] as const,
+    ([, scopePath]) => {
       clearSelection();
-      setSelectedFolder("");
+      setSelectedFolder(scopePath);
       setInlineCreate(null);
       setInlineRename(null);
       setContextMenu(null);
@@ -213,12 +218,18 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const handleCollapseAll = () => {
-    props.workspace.collapseAllFolders();
+    const base = baseFolder();
+    props.workspace.collapseAllFolders(base);
+    const isNestedInBase = (p: string) => {
+      const rel =
+        base && p.startsWith(`${base}/`) ? p.slice(base.length + 1) : p;
+      return rel.includes("/");
+    };
     setSelectedPaths((prev) => {
       let changed = false;
       const next = new Set<string>();
       for (const p of prev) {
-        if (p.includes("/")) {
+        if (isNestedInBase(p)) {
           changed = true;
         } else {
           next.add(p);
@@ -226,7 +237,8 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       }
       return changed ? next : prev;
     });
-    if (anchorPath()?.includes("/")) {
+    const anchor = anchorPath();
+    if (anchor && isNestedInBase(anchor)) {
       setAnchorPath(null);
     }
   };
@@ -264,7 +276,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         (fp) => currentFolder === fp || currentFolder.startsWith(`${fp}/`),
       )
     ) {
-      setSelectedFolder("");
+      setSelectedFolder(baseFolder());
     }
     const removed = await props.workspace.deleteItems(
       nodes.map(nodeToDragPayload),
@@ -629,6 +641,38 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     }
 
     if (target.kind === "folder") {
+      const existingScope = props.workspace.findScopeByPath(target.path);
+      const scopeItems: ContextMenuItem[] = existingScope
+        ? [
+            ...(props.workspace.activeScopePath() !== target.path
+              ? [
+                  {
+                    id: "focus-scope",
+                    label: "Focus scope",
+                    separatorBefore: true,
+                    onSelect: () => props.workspace.setActiveScope(target.path),
+                  },
+                ]
+              : []),
+            {
+              id: "unpin-scope",
+              label: "Remove scope",
+              separatorBefore:
+                props.workspace.activeScopePath() === target.path,
+              onSelect: () =>
+                void props.workspace.removeScope(existingScope.id),
+            },
+          ]
+        : [
+            {
+              id: "pin-scope",
+              label: "Pin as scope",
+              separatorBefore: true,
+              onSelect: () =>
+                void props.workspace.addScope(target.path, undefined, true),
+            },
+          ];
+
       return [
         {
           id: "new-file",
@@ -640,6 +684,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           label: "New folder",
           onSelect: () => startCreate("folder", target.path),
         },
+        ...scopeItems,
         {
           id: "rename",
           label: "Rename",
@@ -656,7 +701,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
               selectedFolder() === target.path ||
               selectedFolder().startsWith(`${target.path}/`)
             ) {
-              setSelectedFolder("");
+              setSelectedFolder(baseFolder());
             }
             void props.workspace.deleteFolder(target.path).then((removed) => {
               props.tabs.closeTabsForDocs(removed);
@@ -667,16 +712,17 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       ];
     }
 
+    const base = baseFolder();
     return [
       {
         id: "new-file",
         label: "New file",
-        onSelect: () => startCreate("file", ""),
+        onSelect: () => startCreate("file", base),
       },
       {
         id: "new-folder",
         label: "New folder",
-        onSelect: () => startCreate("folder", ""),
+        onSelect: () => startCreate("folder", base),
       },
       {
         id: "collapse-all",
@@ -684,6 +730,16 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         separatorBefore: true,
         onSelect: () => handleCollapseAll(),
       },
+      ...(base
+        ? [
+            {
+              id: "return-vault-root",
+              label: "Return to vault root",
+              separatorBefore: true,
+              onSelect: () => props.workspace.setActiveScope(""),
+            },
+          ]
+        : []),
     ];
   });
 
@@ -730,38 +786,40 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         when={hasWorkspace()}
         fallback={
           <div class="view-empty">
-            <p class="view-empty-text">No folder open</p>
+            <p class="view-empty-text">No vault open</p>
             <button
               type="button"
               class="subtle-btn"
               onClick={() => void props.workspace.pickWorkspaceFolder()}
             >
-              Open folder
+              Add vault
             </button>
           </div>
         }
       >
+        <ScopeBar workspace={props.workspace} />
+
         <div
           ref={(el) => {
             scrollEl = el;
           }}
           class={{
             "view-scroll": true,
-            "is-drop-root": dropTarget() === "",
+            "is-drop-root": dropTarget() === baseFolder(),
           }}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               clearSelection();
-              setSelectedFolder("");
+              setSelectedFolder(baseFolder());
             }
           }}
           onContextMenu={(e) => {
             e.preventDefault();
             clearSelection();
-            setSelectedFolder("");
+            setSelectedFolder(baseFolder());
             openContextMenu(e, { kind: "root" });
           }}
-          onDragOver={(e) => handleDragOverFolder(e, "")}
+          onDragOver={(e) => handleDragOverFolder(e, baseFolder())}
           onDragLeave={(e) => {
             const container = e.currentTarget as HTMLElement;
             const related = e.relatedTarget as Node | null;
@@ -782,10 +840,10 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             }
             setDropTarget(null);
           }}
-          onDrop={(e) => handleDropOnFolder(e, "")}
+          onDrop={(e) => handleDropOnFolder(e, baseFolder())}
         >
           <FileTree
-            nodes={props.workspace.fileTree()}
+            nodes={props.workspace.scopedFileTree()}
             documents={props.workspace.documents}
             activeDocId={props.tabs.activeDocId()}
             selectedFolder={selectedFolder()}
@@ -795,6 +853,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             inlineRename={inlineRename()}
             draggedPaths={draggedPaths()}
             dropTarget={dropTarget()}
+            parentPath={baseFolder()}
             getGitStatus={(path) => props.workspace.getGitStatus(path)}
             onClickNode={handleClickNode}
             onPinFile={(docId, folder) => {
@@ -818,6 +877,27 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             onDropOnFolder={handleDropOnFolder}
             onDragEndItem={handleDragEnd}
           />
+          <Show
+            when={
+              baseFolder() !== "" &&
+              props.workspace.scopedFileTree().length === 0 &&
+              inlineCreate() === null
+            }
+          >
+            <div class="scope-empty-hint">
+              <span>Empty scope</span>
+              <button
+                type="button"
+                class="scope-empty-link"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.workspace.setActiveScope("");
+                }}
+              >
+                Back to vault root
+              </button>
+            </div>
+          </Show>
         </div>
       </Show>
 

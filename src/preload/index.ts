@@ -17,6 +17,7 @@ const api: CelestiteApi = {
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_FOLDER),
   openWorkspace: (dirPath) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN, dirPath),
+  closeWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CLOSE),
   removeRecentWorkspace: (dirPath) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_RECENT, dirPath),
   getGitStatus: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_GIT_STATUS),

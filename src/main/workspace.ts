@@ -30,9 +30,11 @@ import {
   type PersistedDockSlot,
   type PersistedTabState,
   type RecentWorkspace,
+  type ScopeViewMode,
   type ShortcutActionId,
   type ShortcutMap,
   type ThemePreference,
+  type VaultScope,
   type WorkspaceEntry,
   type WorkspaceInitResult,
   type WorkspaceSessionState,
@@ -42,7 +44,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const MAX_RECENT = 10;
+const MAX_RECENT = 30;
 const MAX_PERSISTED_SESSIONS = 50;
 const TEMP_PREFIX = ".celestite-tmp-";
 const WORKSPACE_CONFIG_DIR = ".celestite";
@@ -62,11 +64,56 @@ function sanitizeShortcuts(raw: unknown): ShortcutMap {
   return result;
 }
 
+function normalizeScopePath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  if (!trimmed || trimmed.includes("\0")) return null;
+  const parts = trimmed.split("/");
+  if (parts.some((seg) => !seg || seg === "." || seg === "..")) return null;
+  return parts.join("/");
+}
+
+function sanitizeScopes(raw: unknown): VaultScope[] {
+  if (!Array.isArray(raw)) return [];
+  const result: VaultScope[] = [];
+  const seenPaths = new Set<string>();
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const path = normalizeScopePath(rec.path);
+    if (!path || seenPaths.has(path)) continue;
+    seenPaths.add(path);
+
+    const rawId = typeof rec.id === "string" ? rec.id.trim() : "";
+    const baseId = rawId && rawId !== "root" ? rawId : `scope:${path}`;
+    let id = baseId;
+    let suffix = 2;
+    while (seenIds.has(id)) {
+      id = `${baseId}-${suffix++}`;
+    }
+    seenIds.add(id);
+
+    const fallbackName = path.split("/").pop() || path;
+    const name =
+      typeof rec.name === "string" && rec.name.trim()
+        ? rec.name.trim()
+        : fallbackName;
+
+    result.push({ id, name, path });
+  }
+  return result;
+}
+
 function sanitizeSettings(raw: unknown): WorkspaceSettings {
   if (!raw || typeof raw !== "object") {
     return {
       ...DEFAULT_WORKSPACE_SETTINGS,
       shortcuts: { ...DEFAULT_SHORTCUTS },
+      scopes: [],
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -123,6 +170,7 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
         ? obj.showGitStatus
         : DEFAULT_WORKSPACE_SETTINGS.showGitStatus,
     shortcuts: sanitizeShortcuts(obj.shortcuts),
+    scopes: sanitizeScopes(obj.scopes),
   };
 }
 
@@ -141,6 +189,7 @@ async function loadWorkspaceSettings(
     return {
       ...DEFAULT_WORKSPACE_SETTINGS,
       shortcuts: { ...DEFAULT_SHORTCUTS },
+      scopes: [],
     };
   }
 }
@@ -267,11 +316,31 @@ function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
       ? obj.activeTabPath
       : null;
 
+  const activeScopePath = normalizeScopePath(obj.activeScopePath) ?? "";
+  const scopeViewMode: ScopeViewMode =
+    obj.scopeViewMode === "tree" ? "tree" : "pills";
+  const scopeTreeCollapsed = Boolean(obj.scopeTreeCollapsed);
+
   const layout = sanitizeDockLayout(obj.layout);
 
   return layout
-    ? { expandedFolders, tabs, activeTabPath, layout }
-    : { expandedFolders, tabs, activeTabPath };
+    ? {
+        expandedFolders,
+        tabs,
+        activeTabPath,
+        activeScopePath,
+        scopeViewMode,
+        scopeTreeCollapsed,
+        layout,
+      }
+    : {
+        expandedFolders,
+        tabs,
+        activeTabPath,
+        activeScopePath,
+        scopeViewMode,
+        scopeTreeCollapsed,
+      };
 }
 
 async function loadAllWorkspaceSessions(): Promise<PersistedWorkspaceSessions> {
@@ -690,10 +759,11 @@ export class WorkspaceService {
       displayPath: formatDisplayPath(real),
       lastOpenedAt: Date.now(),
     };
-    const nextRecent = [
-      entry,
-      ...state.recent.filter((item) => item.path !== real),
-    ].slice(0, MAX_RECENT);
+    const existingIdx = state.recent.findIndex((item) => item.path === real);
+    const nextRecent =
+      existingIdx >= 0
+        ? state.recent.map((item, idx) => (idx === existingIdx ? entry : item))
+        : [...state.recent, entry].slice(-MAX_RECENT);
 
     await savePersistedState({
       lastOpened: real,
@@ -743,7 +813,7 @@ export class WorkspaceService {
     const win = BrowserWindow.getFocusedWindow() ?? undefined;
     const options: Electron.OpenDialogOptions = {
       properties: ["openDirectory", "createDirectory"],
-      title: "Open folder",
+      title: "Add vault",
     };
     const result = win
       ? await dialog.showOpenDialog(win, options)
@@ -753,6 +823,16 @@ export class WorkspaceService {
       return null;
     }
     return this.openWorkspace(result.filePaths[0]);
+  }
+
+  async closeWorkspace(): Promise<void> {
+    this.stopWatcher();
+    this.rootRealPath = null;
+    const state = await loadPersistedState();
+    await savePersistedState({
+      lastOpened: null,
+      recent: state.recent,
+    });
   }
 
   async removeRecentWorkspace(dirPath: string): Promise<RecentWorkspace[]> {
@@ -794,6 +874,10 @@ export class WorkspaceService {
         await saveAllWorkspaceSessions(all);
       });
     return this.sessionWriteQueue;
+  }
+
+  flushSessionSaves(): Promise<void> {
+    return this.sessionWriteQueue.catch(() => undefined);
   }
 
   private deleteWorkspaceSession(rootPath: string): Promise<void> {
@@ -924,6 +1008,7 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN, (_event, dirPath: string) =>
     service.openWorkspace(dirPath),
   );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CLOSE, () => service.closeWorkspace());
   ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_REMOVE_RECENT,
     (_event, dirPath: string) => service.removeRecentWorkspace(dirPath),

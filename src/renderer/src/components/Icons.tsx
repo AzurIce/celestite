@@ -249,3 +249,76 @@ export function ResetIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function PlusIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 14}
+      height={props.size ?? 14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+    >
+      <path d="M8 3.5v9M3.5 8h9" />
+    </svg>
+  );
+}
+
+export function ScopeIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 13}
+      height={props.size ?? 13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="8" cy="8" r="4.75" />
+      <path d="M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2" />
+    </svg>
+  );
+}
+
+export function ScopeTreeIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 13}
+      height={props.size ?? 13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3 3.5h10" />
+      <path d="M5 3.5v8h2.5" />
+      <path d="M5 7.5h2.5" />
+      <path d="M9.5 7.5H13" />
+      <path d="M9.5 11.5H13" />
+    </svg>
+  );
+}
+
+export function ScopePillsIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 13}
+      height={props.size ?? 13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2" y="5.25" width="5" height="5.5" rx="1.5" />
+      <rect x="9" y="5.25" width="5" height="5.5" rx="1.5" />
+    </svg>
+  );
+}

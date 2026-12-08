@@ -84,7 +84,8 @@ function createMainWindow(): BrowserWindow {
   });
 
   ipcMain.removeHandler(IPC_CHANNELS.APP_CONFIRM_CLOSE);
-  ipcMain.handle(IPC_CHANNELS.APP_CONFIRM_CLOSE, () => {
+  ipcMain.handle(IPC_CHANNELS.APP_CONFIRM_CLOSE, async () => {
+    await workspaceService.flushSessionSaves();
     allowClose = true;
     mainWindow.close();
   });

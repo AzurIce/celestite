@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, flush, onSettled, Show } from "solid-js";
 import type { WorkspaceSessionState } from "@shared/ipc";
 import { EDITOR_PROVIDERS } from "./editors";
 import {
@@ -19,6 +19,7 @@ import { StatusBar } from "./workbench/StatusBar";
 import { TabBar } from "./workbench/TabBar";
 import { createTabManager } from "./workbench/tabs";
 import { UnsavedDialog } from "./workbench/UnsavedDialog";
+import { VaultRail } from "./workbench/VaultRail";
 
 interface PendingUnsavedGuard {
   docIds: string[];
@@ -50,6 +51,9 @@ export default function App() {
       expandedFolders: workspace.getExpandedFolderPaths(),
       tabs: serializedTabs,
       activeTabPath,
+      activeScopePath: workspace.activeScopePath(),
+      scopeViewMode: workspace.scopeViewMode(),
+      scopeTreeCollapsed: workspace.scopeTreeCollapsed(),
       layout: layout.serializeLayout(),
     };
   };
@@ -58,33 +62,39 @@ export default function App() {
     rootPath: string,
     state: WorkspaceSessionState,
     fireAndForget = false,
-  ) => {
+  ): Promise<void> => {
     if (fireAndForget) {
       window.celestite.saveWorkspaceStateSync?.(rootPath, state);
-      return;
+      return Promise.resolve();
     }
-    void window.celestite
-      .saveWorkspaceState?.(rootPath, state)
-      ?.catch((err) => {
+    return (
+      window.celestite.saveWorkspaceState?.(rootPath, state)?.catch((err) => {
         console.error("Failed to save workspace session state:", err);
-      });
+      }) ?? Promise.resolve()
+    );
   };
 
-  const flushPendingSessionSave = (fireAndForget = false) => {
+  const flushPendingSessionSave = (fireAndForget = false): Promise<void> => {
     if (sessionSaveTimer) {
       clearTimeout(sessionSaveTimer);
       sessionSaveTimer = null;
     }
+    flush();
+    const currentRoot = workspace.rootPath();
+    if (sessionReady() && currentRoot) {
+      pendingSessionSave = null;
+      return persistSessionNow(
+        currentRoot,
+        buildCurrentSessionState(),
+        fireAndForget,
+      );
+    }
     if (pendingSessionSave) {
       const { rootPath, state } = pendingSessionSave;
       pendingSessionSave = null;
-      persistSessionNow(rootPath, state, fireAndForget);
-      return;
+      return persistSessionNow(rootPath, state, fireAndForget);
     }
-    const currentRoot = workspace.rootPath();
-    if (sessionReady() && currentRoot) {
-      persistSessionNow(currentRoot, buildCurrentSessionState(), fireAndForget);
-    }
+    return Promise.resolve();
   };
 
   // Debounced reactive persistence for expanded folders, open tabs, and dock layout
@@ -196,17 +206,48 @@ export default function App() {
 
   const requestOpenFolder = () => {
     const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-    guardDirtyDocs(dirtyIds, () => {
-      flushPendingSessionSave(false);
-      void workspace.pickWorkspaceFolder();
+    guardDirtyDocs(dirtyIds, async () => {
+      await flushPendingSessionSave(false);
+      const wasReady = sessionReady();
+      setSessionReady(false);
+      const opened = await workspace.pickWorkspaceFolder();
+      if (!opened && wasReady) {
+        setSessionReady(true);
+      }
     });
   };
 
   const requestSwitchWorkspace = (dirPath: string) => {
     const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-    guardDirtyDocs(dirtyIds, () => {
-      flushPendingSessionSave(false);
-      void workspace.openWorkspace(dirPath);
+    guardDirtyDocs(dirtyIds, async () => {
+      await flushPendingSessionSave(false);
+      const wasReady = sessionReady();
+      setSessionReady(false);
+      const opened = await workspace.openWorkspace(dirPath);
+      if (!opened && wasReady) {
+        setSessionReady(true);
+      }
+    });
+  };
+
+  const requestRemoveVault = (dirPath: string) => {
+    const isCurrent = dirPath === workspace.rootPath();
+    if (!isCurrent) {
+      void workspace.removeRecentWorkspace(dirPath);
+      return;
+    }
+    const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+    guardDirtyDocs(dirtyIds, async () => {
+      await flushPendingSessionSave(false);
+      const remaining = workspace
+        .recentWorkspaces()
+        .filter((v) => v.path !== dirPath);
+      await workspace.removeRecentWorkspace(dirPath);
+      if (remaining.length > 0) {
+        await workspace.openWorkspace(remaining[0].path);
+      } else {
+        await workspace.closeWorkspace();
+      }
     });
   };
 
@@ -232,31 +273,45 @@ export default function App() {
   };
 
   onSettled(() => {
-    const unsubSwitch = workspace.onWorkspaceSwitched(({ sessionState }) => {
+    const unsubSwitch = workspace.onWorkspaceSwitched(
+      ({ rootPath: switchedRoot, sessionState }) => {
+        setSessionReady(false);
+        if (sessionSaveTimer) {
+          clearTimeout(sessionSaveTimer);
+          sessionSaveTimer = null;
+        }
+        pendingSessionSave = null;
+
+        sessionRestoreEpoch += 1;
+        const myEpoch = sessionRestoreEpoch;
+
+        tabs.closeAllTabs();
+        layout.restoreLayout(sessionState.layout);
+
+        const tabFolders = sessionState.tabs
+          .map((t) => getParentFolder(t.path))
+          .filter(Boolean);
+        const activeScope = workspace.activeScopePath();
+        const extraFolders = activeScope
+          ? [...tabFolders, activeScope]
+          : tabFolders;
+
+        void workspace
+          .restoreExpandedAndPreload(
+            sessionState.expandedFolders,
+            extraFolders,
+            switchedRoot,
+          )
+          .then((ok) => {
+            if (!ok || myEpoch !== sessionRestoreEpoch) return;
+            tabs.restoreTabs(sessionState.tabs, sessionState.activeTabPath);
+            setSessionReady(true);
+          });
+      },
+    );
+    const unsubClosed = workspace.onWorkspaceClosed(() => {
       setSessionReady(false);
-      if (sessionSaveTimer) {
-        clearTimeout(sessionSaveTimer);
-        sessionSaveTimer = null;
-      }
-      pendingSessionSave = null;
-
-      sessionRestoreEpoch += 1;
-      const myEpoch = sessionRestoreEpoch;
-
       tabs.closeAllTabs();
-      layout.restoreLayout(sessionState.layout);
-
-      const tabFolders = sessionState.tabs
-        .map((t) => getParentFolder(t.path))
-        .filter(Boolean);
-
-      void workspace
-        .restoreExpandedAndPreload(sessionState.expandedFolders, tabFolders)
-        .then((ok) => {
-          if (!ok || myEpoch !== sessionRestoreEpoch) return;
-          tabs.restoreTabs(sessionState.tabs, sessionState.activeTabPath);
-          setSessionReady(true);
-        });
     });
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
       tabs.closeTabsForDocs(ids);
@@ -269,9 +324,9 @@ export default function App() {
     });
     const unsubCloseRequest = window.celestite.onCloseRequested?.(() => {
       const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-      guardDirtyDocs(dirtyIds, () => {
-        flushPendingSessionSave(true);
-        return window.celestite.confirmCloseWindow();
+      guardDirtyDocs(dirtyIds, async () => {
+        await flushPendingSessionSave(false);
+        await window.celestite.confirmCloseWindow();
       });
     });
 
@@ -354,6 +409,7 @@ export default function App() {
     return () => {
       flushPendingSessionSave(true);
       unsubSwitch();
+      unsubClosed();
       unsubRemoved();
       unsubEdited();
       unsubWatch();
@@ -370,9 +426,14 @@ export default function App() {
   return (
     <div class="workspace">
       <div class="workspace-body">
-        <Show when={hasLeftViews()}>
-          <DockRail side="left" layout={layout} />
-        </Show>
+        <VaultRail
+          workspace={workspace}
+          layout={layout}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onRequestAddVault={requestOpenFolder}
+          onRequestSwitchVault={requestSwitchWorkspace}
+          onRequestRemoveVault={requestRemoveVault}
+        />
 
         <DockPanel
           side="left"
@@ -380,9 +441,8 @@ export default function App() {
           workspace={workspace}
           tabs={tabs}
           showWorkspaceHeader={hasLeftViews()}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onRequestOpenFolder={requestOpenFolder}
-          onRequestSwitchWorkspace={requestSwitchWorkspace}
+          onRequestAddVault={requestOpenFolder}
+          onRequestSwitchVault={requestSwitchWorkspace}
         />
 
         <div class="workspace-main">
@@ -400,9 +460,8 @@ export default function App() {
           workspace={workspace}
           tabs={tabs}
           showWorkspaceHeader={!hasLeftViews()}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onRequestOpenFolder={requestOpenFolder}
-          onRequestSwitchWorkspace={requestSwitchWorkspace}
+          onRequestAddVault={requestOpenFolder}
+          onRequestSwitchVault={requestSwitchWorkspace}
         />
 
         <Show when={hasRightViews()}>

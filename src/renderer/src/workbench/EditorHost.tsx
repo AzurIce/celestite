@@ -50,16 +50,16 @@ export function EditorHost(props: EditorHostProps) {
               when={props.workspace.rootPath() !== null}
               fallback={
                 <>
-                  <p class="editor-empty-title">No folder open</p>
+                  <p class="editor-empty-title">No vault open</p>
                   <p class="editor-empty-hint">
-                    Open a local folder to browse and edit files
+                    Add a local folder as a vault to browse and edit notes
                   </p>
                   <button
                     type="button"
                     class="subtle-btn editor-empty-action"
                     onClick={() => void props.workspace.pickWorkspaceFolder()}
                   >
-                    Open folder
+                    Add vault
                   </button>
                 </>
               }

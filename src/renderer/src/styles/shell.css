@@ -178,6 +178,108 @@ input:focus-visible,
   right: -8px;
 }
 
+/* ── Far-left Vault Rail (Scheme A) ─────────────────────────────────── */
+
+.vault-rail-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.vault-rail-list::-webkit-scrollbar {
+  width: 0;
+}
+
+.vault-rail-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border: 1px solid transparent;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.vault-rail-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  border-color: var(--border);
+}
+
+.vault-rail-btn.is-active {
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  border-color: var(--border-strong);
+}
+
+.vault-rail-btn.is-active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--indicator);
+}
+
+.vault-rail-monogram {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.vault-rail-add {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.vault-rail-add:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.vault-rail-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.vault-rail-settings {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+}
+
 /* ── Generic Dock Panel (Left & Right Sidebar Drawer) ───────────────── */
 
 .dock-panel {
@@ -222,37 +324,127 @@ input:focus-visible,
   flex-direction: column;
 }
 
-/* ── Workspace Switcher (Top-left clickable folder menu) ────────────── */
+.dock-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
 
-.workspace-switcher {
+.dock-view-tab {
+  width: 26px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: grab;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+.dock-view-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.dock-view-tab.is-active {
+  color: var(--text-primary);
+  background: var(--bg-active);
+}
+
+.dock-view-tab.is-dragging {
+  opacity: 0.45;
+}
+
+/* ── Vault / Scope Breadcrumb (Dock panel top header) ───────────────── */
+
+.vault-breadcrumb {
   position: relative;
   min-width: 0;
-  max-width: 100%;
+  width: 100%;
   -webkit-app-region: no-drag;
 }
 
-.workspace-trigger {
+.vault-breadcrumb-trail {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
+.vault-crumb-btn {
   height: 26px;
+  min-width: 0;
   max-width: 100%;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 0 6px;
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   letter-spacing: -0.01em;
-  transition: background-color var(--dur-fast) var(--ease);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 
-.workspace-trigger:hover {
+.vault-crumb-btn:hover {
   background: var(--bg-hover);
 }
 
-.workspace-trigger.is-open {
+.vault-crumb-btn.is-open {
   background: var(--bg-active);
 }
+
+.vault-crumb-btn.is-parent {
+  color: var(--text-muted);
+  font-weight: 400;
+  flex-shrink: 1;
+}
+
+.vault-crumb-btn.is-parent:hover {
+  color: var(--text-primary);
+}
+
+.vault-crumb-btn.is-parent .workspace-mark {
+  opacity: 0.42;
+}
+
+.vault-crumb-btn.is-scope {
+  flex-shrink: 0;
+  max-width: 65%;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.vault-crumb-btn.is-empty {
+  color: var(--text-secondary);
+}
+
+.vault-crumb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-crumb-sep {
+  color: var(--text-muted);
+  font-size: 12px;
+  opacity: 0.55;
+  flex-shrink: 0;
+  padding: 0 1px;
+}
+
+/* ── Shared Vault / Scope Menu & Markers ────────────────────────────── */
 
 .workspace-mark {
   width: 6px;
@@ -261,12 +453,6 @@ input:focus-visible,
   background: var(--text-primary);
   opacity: 0.72;
   flex-shrink: 0;
-}
-
-.workspace-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .workspace-chevron {
@@ -532,6 +718,467 @@ input:focus-visible,
   overflow-y: auto;
   padding: 2px 8px 24px;
   transition: background-color var(--dur-fast) var(--ease);
+}
+
+/* ── FileTree Scope Bar & Scope Tree ────────────────────────────────── */
+
+.scope-bar {
+  position: relative;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.scope-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 6px;
+}
+
+.scope-bar-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.scope-bar-list::-webkit-scrollbar {
+  display: none;
+}
+
+.scope-pill {
+  position: relative;
+  height: 22px;
+  max-width: 112px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+.scope-pill:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.scope-pill.is-active {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  font-weight: 500;
+}
+
+.scope-pill.is-dragging {
+  opacity: 0.42;
+}
+
+.scope-pill.is-drop-before::before,
+.scope-pill.is-drop-after::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--indicator);
+  pointer-events: none;
+}
+
+.scope-pill.is-drop-before::before {
+  left: -2px;
+}
+
+.scope-pill.is-drop-after::after {
+  right: -2px;
+}
+
+.scope-pill.is-editing {
+  padding: 0;
+  max-width: 120px;
+}
+
+.scope-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-rename-input {
+  width: 88px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.scope-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.scope-action-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.scope-action-btn:hover,
+.scope-action-btn.is-open {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+/* Tree mode inside ScopeBar */
+.scope-tree-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.scope-tree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+}
+
+.scope-tree-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.scope-tree-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.scope-tree-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.scope-tree-title {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.scope-tree-collapsed-badge {
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-active);
+  padding: 0 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-tree-body {
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 0 8px 6px;
+}
+
+.scope-tree-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.scope-tree-node {
+  display: flex;
+  flex-direction: column;
+}
+
+.scope-tree-row {
+  position: relative;
+  height: 24px;
+  padding-right: 8px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+.scope-tree-row:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.scope-tree-row.is-active {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  font-weight: 500;
+}
+
+.scope-tree-row.is-dragging {
+  opacity: 0.42;
+}
+
+.scope-tree-row.is-drop-before::before,
+.scope-tree-row.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--indicator);
+  pointer-events: none;
+}
+
+.scope-tree-row.is-drop-before::before {
+  top: -1px;
+}
+
+.scope-tree-row.is-drop-after::after {
+  bottom: -1px;
+}
+
+.scope-tree-chevron-slot {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.scope-tree-chevron-btn {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.scope-tree-chevron-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-active);
+}
+
+.scope-tree-dot {
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1.25px solid var(--text-muted);
+  opacity: 0.7;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+.scope-tree-dot.is-root {
+  border-radius: 1.5px;
+}
+
+.scope-tree-dot.is-active {
+  background: var(--indicator);
+  border-color: var(--indicator);
+  opacity: 1;
+}
+
+.scope-tree-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-tree-path-prefix {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.scope-tree-path-leaf {
+  color: inherit;
+}
+
+.scope-tree-path-hint {
+  margin-left: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+.scope-tree-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.scope-tree-children {
+  position: relative;
+}
+
+.scope-tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 4px;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.scope-picker {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 8px;
+  right: 8px;
+  z-index: 180;
+  padding: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scope-picker-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.scope-picker-input:focus {
+  border-color: var(--border-strong);
+}
+
+.scope-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.scope-picker-item {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: left;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.scope-picker-item:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.scope-picker-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.scope-picker-empty {
+  padding: 8px 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.scope-empty-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.scope-empty-link {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.scope-empty-link:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .view-scroll.is-drop-root {
