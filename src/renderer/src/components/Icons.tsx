@@ -185,15 +185,15 @@ export function SettingsIcon(props: IconProps) {
     <svg
       width={props.size ?? 14}
       height={props.size ?? 14}
-      viewBox="0 0 16 16"
+      viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      stroke-width="1.35"
+      stroke-width="2"
       stroke-linecap="round"
       stroke-linejoin="round"
     >
-      <circle cx="8" cy="8" r="2.25" />
-      <path d="M8 2v1.35M8 12.65V14M2 8h1.35M12.65 8H14M3.76 3.76l.95.95M11.29 11.29l.95.95M12.24 3.76l-.95.95M4.71 11.29l-.95.95" />
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
     </svg>
   );
 }
@@ -228,6 +228,24 @@ export function FolderIcon(props: IconProps) {
       stroke-linejoin="round"
     >
       <path d="M2.25 4.25a1 1 0 0 1 1-1h2.9l1.35 1.5h5.25a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9.5a1 1 0 0 1-1-1v-7.5Z" />
+    </svg>
+  );
+}
+
+export function ResetIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 13}
+      height={props.size ?? 13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.25 6.5A5 5 0 1 1 4.5 11.5" />
+      <path d="M3 3.5v3h3" />
     </svg>
   );
 }

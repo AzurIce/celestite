@@ -7,6 +7,7 @@
   --bg-elevated: #ffffff;
   --bg-hover: rgba(24, 24, 27, 0.045);
   --bg-active: rgba(24, 24, 27, 0.075);
+  --bg-selected: rgba(24, 24, 27, 0.11);
   --bg-tab-inactive: transparent;
   --bg-tab-active: #ffffff;
   --bg-keycap: rgba(24, 24, 27, 0.05);
@@ -69,6 +70,7 @@
   --bg-elevated: #1c1c1e;
   --bg-hover: rgba(255, 255, 255, 0.05);
   --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-selected: rgba(255, 255, 255, 0.14);
   --bg-tab-inactive: transparent;
   --bg-tab-active: #161617;
   --bg-keycap: rgba(255, 255, 255, 0.07);

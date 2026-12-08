@@ -3,6 +3,7 @@ import {
   app,
   BrowserWindow,
   ipcMain,
+  Menu,
   nativeTheme,
   protocol,
   shell,
@@ -93,6 +94,21 @@ function createMainWindow(): BrowserWindow {
     return { action: "deny" };
   });
 
+  if (isDev) {
+    mainWindow.webContents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      const isDevToolsToggle =
+        input.key === "F12" ||
+        ((input.control || input.meta) &&
+          input.shift &&
+          input.key.toLowerCase() === "i");
+      if (isDevToolsToggle) {
+        event.preventDefault();
+        mainWindow.webContents.toggleDevTools();
+      }
+    });
+  }
+
   if (isDev && process.env["ELECTRON_RENDERER_URL"]) {
     void mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
   } else {
@@ -104,7 +120,22 @@ function createMainWindow(): BrowserWindow {
   return mainWindow;
 }
 
+function configureApplicationMenu(): void {
+  if (process.platform === "darwin") {
+    const template: Electron.MenuItemConstructorOptions[] = [
+      { role: "appMenu" },
+      { role: "editMenu" },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  } else {
+    // Avoid default Electron menu accelerators (e.g. Ctrl+W, Ctrl+R) hijacking
+    // customizable renderer shortcuts on Linux/Windows.
+    Menu.setApplicationMenu(null);
+  }
+}
+
 void app.whenReady().then(() => {
+  configureApplicationMenu();
   registerMediaProtocol(workspaceService);
   registerIpcHandlers();
   createMainWindow();

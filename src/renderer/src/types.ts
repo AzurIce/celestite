@@ -45,7 +45,8 @@ export type InlineRenameState =
 export type ContextMenuTarget =
   | { kind: "root" }
   | { kind: "folder"; path: string }
-  | { kind: "file"; docId: string; folder: string };
+  | { kind: "file"; docId: string; folder: string }
+  | { kind: "selection"; items: TreeNode[] };
 
 export interface ContextMenuState {
   x: number;

@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { SettingsIcon } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
+import { withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
 import type { DockSide } from "./types";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -103,7 +104,10 @@ export function DockPanel(props: DockPanelProps) {
                 <button
                   type="button"
                   class="icon-btn dock-header-action"
-                  title="Settings (Ctrl/Cmd+,)"
+                  title={withShortcutHint(
+                    "Settings",
+                    props.workspace.settings().shortcuts.openSettings,
+                  )}
                   aria-label="Settings"
                   onClick={() => props.onOpenSettings()}
                 >

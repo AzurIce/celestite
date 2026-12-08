@@ -22,6 +22,11 @@ const api: CelestiteApi = {
   getGitStatus: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_GIT_STATUS),
   saveWorkspaceSettings: (settings) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SAVE_SETTINGS, settings),
+  saveWorkspaceState: (rootPath, state) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SAVE_STATE, rootPath, state),
+  saveWorkspaceStateSync: (rootPath, state) => {
+    ipcRenderer.send(IPC_CHANNELS.WORKSPACE_SAVE_STATE, rootPath, state);
+  },
   onWorkspaceChanged: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IPC_CHANNELS.WORKSPACE_CHANGED, handler);

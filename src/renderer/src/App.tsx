@@ -1,6 +1,11 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import type { WorkspaceSessionState } from "@shared/ipc";
 import { EDITOR_PROVIDERS } from "./editors";
-import { createWorkspaceState, getDocPath } from "./store/workspace";
+import {
+  createWorkspaceState,
+  getDocPath,
+  getParentFolder,
+} from "./store/workspace";
 import { WORKBENCH_VIEWS } from "./views";
 import { DockDropZone } from "./workbench/DockDropZone";
 import { DockPanel } from "./workbench/DockPanel";
@@ -9,6 +14,7 @@ import { EditorHost } from "./workbench/EditorHost";
 import { createWorkbenchLayout } from "./workbench/layout";
 import { createEditorResolver } from "./workbench/resolver";
 import { SettingsModal } from "./workbench/SettingsModal";
+import { matchShortcutAction } from "./workbench/shortcuts";
 import { StatusBar } from "./workbench/StatusBar";
 import { TabBar } from "./workbench/TabBar";
 import { createTabManager } from "./workbench/tabs";
@@ -29,6 +35,83 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [unsavedGuard, setUnsavedGuard] =
     createSignal<PendingUnsavedGuard | null>(null);
+  const [sessionReady, setSessionReady] = createSignal(false);
+
+  let sessionRestoreEpoch = 0;
+  let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingSessionSave: {
+    rootPath: string;
+    state: WorkspaceSessionState;
+  } | null = null;
+
+  const buildCurrentSessionState = (): WorkspaceSessionState => {
+    const { tabs: serializedTabs, activeTabPath } = tabs.serializeTabs();
+    return {
+      expandedFolders: workspace.getExpandedFolderPaths(),
+      tabs: serializedTabs,
+      activeTabPath,
+      layout: layout.serializeLayout(),
+    };
+  };
+
+  const persistSessionNow = (
+    rootPath: string,
+    state: WorkspaceSessionState,
+    fireAndForget = false,
+  ) => {
+    if (fireAndForget) {
+      window.celestite.saveWorkspaceStateSync?.(rootPath, state);
+      return;
+    }
+    void window.celestite
+      .saveWorkspaceState?.(rootPath, state)
+      ?.catch((err) => {
+        console.error("Failed to save workspace session state:", err);
+      });
+  };
+
+  const flushPendingSessionSave = (fireAndForget = false) => {
+    if (sessionSaveTimer) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+    }
+    if (pendingSessionSave) {
+      const { rootPath, state } = pendingSessionSave;
+      pendingSessionSave = null;
+      persistSessionNow(rootPath, state, fireAndForget);
+      return;
+    }
+    const currentRoot = workspace.rootPath();
+    if (sessionReady() && currentRoot) {
+      persistSessionNow(currentRoot, buildCurrentSessionState(), fireAndForget);
+    }
+  };
+
+  // Debounced reactive persistence for expanded folders, open tabs, and dock layout
+  createEffect(
+    () => {
+      if (!sessionReady()) return null;
+      const rootPath = workspace.rootPath();
+      if (!rootPath) return null;
+      return {
+        rootPath,
+        state: buildCurrentSessionState(),
+      };
+    },
+    (snapshot) => {
+      if (!snapshot) return;
+      pendingSessionSave = snapshot;
+      if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = setTimeout(() => {
+        sessionSaveTimer = null;
+        if (!pendingSessionSave) return;
+        const { rootPath, state } = pendingSessionSave;
+        pendingSessionSave = null;
+        persistSessionNow(rootPath, state, false);
+      }, 250);
+    },
+    { defer: true },
+  );
 
   const applyResolvedTheme = (mode: "system" | "light" | "dark") => {
     const prefersDark = window.matchMedia(
@@ -113,12 +196,18 @@ export default function App() {
 
   const requestOpenFolder = () => {
     const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-    guardDirtyDocs(dirtyIds, () => void workspace.pickWorkspaceFolder());
+    guardDirtyDocs(dirtyIds, () => {
+      flushPendingSessionSave(false);
+      void workspace.pickWorkspaceFolder();
+    });
   };
 
   const requestSwitchWorkspace = (dirPath: string) => {
     const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-    guardDirtyDocs(dirtyIds, () => void workspace.openWorkspace(dirPath));
+    guardDirtyDocs(dirtyIds, () => {
+      flushPendingSessionSave(false);
+      void workspace.openWorkspace(dirPath);
+    });
   };
 
   const handleUnsavedSave = async () => {
@@ -143,8 +232,31 @@ export default function App() {
   };
 
   onSettled(() => {
-    const unsubSwitch = workspace.onWorkspaceSwitched(() => {
+    const unsubSwitch = workspace.onWorkspaceSwitched(({ sessionState }) => {
+      setSessionReady(false);
+      if (sessionSaveTimer) {
+        clearTimeout(sessionSaveTimer);
+        sessionSaveTimer = null;
+      }
+      pendingSessionSave = null;
+
+      sessionRestoreEpoch += 1;
+      const myEpoch = sessionRestoreEpoch;
+
       tabs.closeAllTabs();
+      layout.restoreLayout(sessionState.layout);
+
+      const tabFolders = sessionState.tabs
+        .map((t) => getParentFolder(t.path))
+        .filter(Boolean);
+
+      void workspace
+        .restoreExpandedAndPreload(sessionState.expandedFolders, tabFolders)
+        .then((ok) => {
+          if (!ok || myEpoch !== sessionRestoreEpoch) return;
+          tabs.restoreTabs(sessionState.tabs, sessionState.activeTabPath);
+          setSessionReady(true);
+        });
     });
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
       tabs.closeTabsForDocs(ids);
@@ -155,9 +267,12 @@ export default function App() {
     const unsubWatch = window.celestite.onWorkspaceChanged(() => {
       void workspace.refreshFromDisk();
     });
-    const unsubCloseRequest = window.celestite.onCloseRequested(() => {
+    const unsubCloseRequest = window.celestite.onCloseRequested?.(() => {
       const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-      guardDirtyDocs(dirtyIds, () => window.celestite.confirmCloseWindow());
+      guardDirtyDocs(dirtyIds, () => {
+        flushPendingSessionSave(true);
+        return window.celestite.confirmCloseWindow();
+      });
     });
 
     void workspace.initialize();
@@ -168,45 +283,84 @@ export default function App() {
       }
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
+    const handleBeforeUnload = () => {
+      flushPendingSessionSave(true);
+    };
 
-      const key = e.key.toLowerCase();
-      if (key === ",") {
-        e.preventDefault();
-        setSettingsOpen((v) => !v);
-      } else if (key === "b") {
-        e.preventDefault();
-        layout.togglePrimaryDock();
-      } else if (key === "e") {
-        e.preventDefault();
-        tabs.cycleActiveTabEditor();
-      } else if (key === "o") {
-        e.preventDefault();
-        requestOpenFolder();
-      } else if (key === "s") {
-        e.preventDefault();
-        tabs.saveActiveTab();
-      } else if (key === "w") {
-        const active = tabs.activeTabId();
-        if (active) {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.activeElement?.hasAttribute("data-shortcut-recorder")) {
+        return;
+      }
+      if (unsavedGuard()) return;
+
+      const action = matchShortcutAction(e, workspace.settings().shortcuts);
+      if (!action) return;
+
+      if (settingsOpen()) {
+        if (action === "openSettings") {
           e.preventDefault();
-          requestCloseTabs([active], () => tabs.closeTab(active));
+          e.stopPropagation();
+          setSettingsOpen(false);
         }
+        return;
+      }
+
+      switch (action) {
+        case "save":
+          e.preventDefault();
+          e.stopPropagation();
+          tabs.saveActiveTab();
+          break;
+        case "saveAll":
+          e.preventDefault();
+          e.stopPropagation();
+          void workspace.saveAllDirtyDocuments();
+          break;
+        case "closeTab": {
+          const active = tabs.activeTabId();
+          if (active) {
+            e.preventDefault();
+            e.stopPropagation();
+            requestCloseTabs([active], () => tabs.closeTab(active));
+          }
+          break;
+        }
+        case "openFolder":
+          e.preventDefault();
+          e.stopPropagation();
+          requestOpenFolder();
+          break;
+        case "openSettings":
+          e.preventDefault();
+          e.stopPropagation();
+          setSettingsOpen(true);
+          break;
+        case "toggleSidebar":
+          e.preventDefault();
+          e.stopPropagation();
+          layout.togglePrimaryDock();
+          break;
+        case "switchEditorView":
+          e.preventDefault();
+          e.stopPropagation();
+          tabs.cycleActiveTabEditor();
+          break;
       }
     };
 
     window.addEventListener("blur", handleWindowBlur);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
+      flushPendingSessionSave(true);
       unsubSwitch();
       unsubRemoved();
       unsubEdited();
       unsubWatch();
-      unsubCloseRequest();
+      unsubCloseRequest?.();
       window.removeEventListener("blur", handleWindowBlur);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   });
 

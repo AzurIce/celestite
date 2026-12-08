@@ -18,16 +18,24 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
 import {
+  DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
+  EMPTY_WORKSPACE_SESSION_STATE,
   IPC_CHANNELS,
   type AutoSaveMode,
   type FileStatInfo,
   type GitFileStatus,
   type GitStatusSnapshot,
+  type PersistedDockLayout,
+  type PersistedDockSlot,
+  type PersistedTabState,
   type RecentWorkspace,
+  type ShortcutActionId,
+  type ShortcutMap,
   type ThemePreference,
   type WorkspaceEntry,
   type WorkspaceInitResult,
+  type WorkspaceSessionState,
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
@@ -35,13 +43,31 @@ import {
 const execFileAsync = promisify(execFile);
 
 const MAX_RECENT = 10;
+const MAX_PERSISTED_SESSIONS = 50;
 const TEMP_PREFIX = ".celestite-tmp-";
 const WORKSPACE_CONFIG_DIR = ".celestite";
 const WORKSPACE_SETTINGS_FILE = "settings.json";
 
+function sanitizeShortcuts(raw: unknown): ShortcutMap {
+  const result: ShortcutMap = { ...DEFAULT_SHORTCUTS };
+  if (!raw || typeof raw !== "object") {
+    return result;
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutActionId[]) {
+    if (typeof obj[key] === "string") {
+      result[key] = obj[key].trim();
+    }
+  }
+  return result;
+}
+
 function sanitizeSettings(raw: unknown): WorkspaceSettings {
   if (!raw || typeof raw !== "object") {
-    return { ...DEFAULT_WORKSPACE_SETTINGS };
+    return {
+      ...DEFAULT_WORKSPACE_SETTINGS,
+      shortcuts: { ...DEFAULT_SHORTCUTS },
+    };
   }
   const obj = raw as Record<string, unknown>;
   const theme: ThemePreference =
@@ -96,6 +122,7 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
       typeof obj.showGitStatus === "boolean"
         ? obj.showGitStatus
         : DEFAULT_WORKSPACE_SETTINGS.showGitStatus,
+    shortcuts: sanitizeShortcuts(obj.shortcuts),
   };
 }
 
@@ -111,7 +138,10 @@ async function loadWorkspaceSettings(
     const raw = await readFile(settingsPath, "utf8");
     return sanitizeSettings(JSON.parse(raw));
   } catch {
-    return { ...DEFAULT_WORKSPACE_SETTINGS };
+    return {
+      ...DEFAULT_WORKSPACE_SETTINGS,
+      shortcuts: { ...DEFAULT_SHORTCUTS },
+    };
   }
 }
 
@@ -134,6 +164,15 @@ interface PersistedWorkspaceState {
   recent: RecentWorkspace[];
 }
 
+interface StoredWorkspaceSessionEntry {
+  updatedAt: number;
+  state: WorkspaceSessionState;
+}
+
+interface PersistedWorkspaceSessions {
+  workspaces: Record<string, StoredWorkspaceSessionEntry>;
+}
+
 function formatDisplayPath(absPath: string): string {
   const home = homedir();
   if (absPath === home) return "~";
@@ -148,6 +187,139 @@ function formatDisplayPath(absPath: string): string {
 
 function getStateFilePath(): string {
   return join(app.getPath("userData"), "recent-workspaces.json");
+}
+
+function getSessionStateFilePath(): string {
+  return join(app.getPath("userData"), "workspace-state.json");
+}
+
+function sanitizeDockSlot(raw: unknown): PersistedDockSlot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.viewIds)) return null;
+  const viewIds = obj.viewIds.filter(
+    (id): id is string => typeof id === "string" && id.length > 0,
+  );
+  const activeViewId =
+    typeof obj.activeViewId === "string" ? obj.activeViewId : null;
+  const open = typeof obj.open === "boolean" ? obj.open : viewIds.length > 0;
+  const width =
+    typeof obj.width === "number" && Number.isFinite(obj.width)
+      ? Math.round(obj.width)
+      : 244;
+  return { viewIds, activeViewId, open, width };
+}
+
+function sanitizeDockLayout(raw: unknown): PersistedDockLayout | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const left = sanitizeDockSlot(obj.left);
+  const right = sanitizeDockSlot(obj.right);
+  if (!left || !right) return undefined;
+  return { left, right };
+}
+
+function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
+  if (!raw || typeof raw !== "object") {
+    return {
+      ...EMPTY_WORKSPACE_SESSION_STATE,
+      expandedFolders: [],
+      tabs: [],
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+
+  const expandedFolders: string[] = [];
+  const seenFolders = new Set<string>();
+  if (Array.isArray(obj.expandedFolders)) {
+    for (const item of obj.expandedFolders) {
+      if (typeof item === "string" && item.trim() && !seenFolders.has(item)) {
+        seenFolders.add(item);
+        expandedFolders.push(item);
+      }
+    }
+  }
+
+  const tabs: PersistedTabState[] = [];
+  const seenTabPaths = new Set<string>();
+  if (Array.isArray(obj.tabs)) {
+    for (const item of obj.tabs) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (
+        typeof rec.path !== "string" ||
+        !rec.path.trim() ||
+        seenTabPaths.has(rec.path)
+      ) {
+        continue;
+      }
+      seenTabPaths.add(rec.path);
+      tabs.push({
+        path: rec.path,
+        editorId: typeof rec.editorId === "string" ? rec.editorId : "",
+        preview: Boolean(rec.preview),
+      });
+    }
+  }
+
+  const activeTabPath =
+    typeof obj.activeTabPath === "string" && obj.activeTabPath.trim()
+      ? obj.activeTabPath
+      : null;
+
+  const layout = sanitizeDockLayout(obj.layout);
+
+  return layout
+    ? { expandedFolders, tabs, activeTabPath, layout }
+    : { expandedFolders, tabs, activeTabPath };
+}
+
+async function loadAllWorkspaceSessions(): Promise<PersistedWorkspaceSessions> {
+  try {
+    const raw = await readFile(getSessionStateFilePath(), "utf8");
+    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceSessions>;
+    if (!parsed.workspaces || typeof parsed.workspaces !== "object") {
+      return { workspaces: {} };
+    }
+    const workspaces: Record<string, StoredWorkspaceSessionEntry> = {};
+    for (const [key, entry] of Object.entries(parsed.workspaces)) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Partial<StoredWorkspaceSessionEntry>;
+      workspaces[key] = {
+        updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : 0,
+        state: sanitizeSessionState(rec.state),
+      };
+    }
+    return { workspaces };
+  } catch {
+    return { workspaces: {} };
+  }
+}
+
+async function saveAllWorkspaceSessions(
+  sessions: PersistedWorkspaceSessions,
+): Promise<void> {
+  const filePath = getSessionStateFilePath();
+  const dir = dirname(filePath);
+  const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
+  await mkdir(dir, { recursive: true });
+  try {
+    await writeFile(tmp, `${JSON.stringify(sessions, null, 2)}\n`, "utf8");
+    await rename(tmp, filePath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function loadWorkspaceSessionState(
+  rootRealPath: string,
+): Promise<WorkspaceSessionState> {
+  const all = await loadAllWorkspaceSessions();
+  const entry = all.workspaces[rootRealPath];
+  return entry
+    ? sanitizeSessionState(entry.state)
+    : { ...EMPTY_WORKSPACE_SESSION_STATE, expandedFolders: [], tabs: [] };
 }
 
 async function isDirectory(dirPath: string): Promise<boolean> {
@@ -456,6 +628,7 @@ export class WorkspaceService {
   private watcher: FSWatcher | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private suppressWatchUntil = 0;
+  private sessionWriteQueue: Promise<void> = Promise.resolve();
 
   private markSelfMutation(): void {
     this.suppressWatchUntil = Date.now() + 300;
@@ -527,10 +700,11 @@ export class WorkspaceService {
       recent: nextRecent,
     });
 
-    const [entries, git, settings] = await Promise.all([
+    const [entries, git, settings, sessionState] = await Promise.all([
       listDirectoryEntries(real, ""),
       computeGitStatus(real),
       loadWorkspaceSettings(real),
+      this.sessionWriteQueue.then(() => loadWorkspaceSessionState(real)),
     ]);
 
     return {
@@ -540,6 +714,7 @@ export class WorkspaceService {
       entries,
       git,
       settings,
+      sessionState,
       recent: nextRecent,
     };
   }
@@ -589,7 +764,48 @@ export class WorkspaceService {
       lastOpened: nextLastOpened,
       recent: nextRecent,
     });
+    if (dirPath !== this.rootRealPath) {
+      await this.deleteWorkspaceSession(dirPath);
+    }
     return nextRecent;
+  }
+
+  saveWorkspaceState(
+    rootPath: string,
+    state: WorkspaceSessionState,
+  ): Promise<void> {
+    if (!rootPath) return Promise.resolve();
+    const clean = sanitizeSessionState(state);
+    this.sessionWriteQueue = this.sessionWriteQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const all = await loadAllWorkspaceSessions();
+        all.workspaces[rootPath] = {
+          updatedAt: Date.now(),
+          state: clean,
+        };
+        const entries = Object.entries(all.workspaces);
+        if (entries.length > MAX_PERSISTED_SESSIONS) {
+          entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+          all.workspaces = Object.fromEntries(
+            entries.slice(0, MAX_PERSISTED_SESSIONS),
+          );
+        }
+        await saveAllWorkspaceSessions(all);
+      });
+    return this.sessionWriteQueue;
+  }
+
+  private deleteWorkspaceSession(rootPath: string): Promise<void> {
+    this.sessionWriteQueue = this.sessionWriteQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const all = await loadAllWorkspaceSessions();
+        if (!(rootPath in all.workspaces)) return;
+        delete all.workspaces[rootPath];
+        await saveAllWorkspaceSessions(all);
+      });
+    return this.sessionWriteQueue;
   }
 
   async listDir(relFolder: string): Promise<WorkspaceEntry[]> {
@@ -718,6 +934,17 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_SAVE_SETTINGS,
     (_event, settings: WorkspaceSettings) => service.saveSettings(settings),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SAVE_STATE,
+    (_event, rootPath: string, state: WorkspaceSessionState) =>
+      service.saveWorkspaceState(rootPath, state),
+  );
+  ipcMain.on(
+    IPC_CHANNELS.WORKSPACE_SAVE_STATE,
+    (_event, rootPath: string, state: WorkspaceSessionState) => {
+      void service.saveWorkspaceState(rootPath, state);
+    },
   );
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, (_event, relFolder: string) =>
     service.listDir(relFolder),

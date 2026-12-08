@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { FileTree } from "../components/FileTree";
 import {
@@ -6,15 +6,22 @@ import {
   FilePlusIcon,
   FolderPlusIcon,
 } from "../components/Icons";
-import type { WorkspaceState } from "../store/workspace";
+import {
+  getDocPath,
+  getParentFolder,
+  type WorkspaceState,
+} from "../store/workspace";
 import type {
   ContextMenuState,
   ContextMenuTarget,
   DragPayload,
   InlineCreateState,
   InlineRenameState,
+  TreeFile,
+  TreeNode,
 } from "../types";
 import { DockViewHeader } from "../workbench/DockViewHeader";
+import { IS_MAC } from "../workbench/shortcuts";
 import type { TabManager } from "../workbench/tabs";
 
 interface FileExplorerViewProps {
@@ -22,8 +29,35 @@ interface FileExplorerViewProps {
   tabs: TabManager;
 }
 
+function flattenVisibleTree(
+  nodes: readonly TreeNode[],
+  expandedFolders: Readonly<Record<string, boolean>>,
+): TreeNode[] {
+  const result: TreeNode[] = [];
+  const visit = (list: readonly TreeNode[]) => {
+    for (const node of list) {
+      result.push(node);
+      if (node.kind === "folder" && expandedFolders[node.path]) {
+        visit(node.children);
+      }
+    }
+  };
+  visit(nodes);
+  return result;
+}
+
+function nodeToDragPayload(node: TreeNode): DragPayload {
+  return node.kind === "folder"
+    ? { kind: "folder", path: node.path }
+    : { kind: "file", docId: node.docId };
+}
+
 export function FileExplorerView(props: FileExplorerViewProps) {
   const [selectedFolder, setSelectedFolder] = createSignal("");
+  const [selectedPaths, setSelectedPaths] = createSignal<Set<string>>(
+    new Set(),
+  );
+  const [anchorPath, setAnchorPath] = createSignal<string | null>(null);
   const [inlineCreate, setInlineCreate] =
     createSignal<InlineCreateState | null>(null);
   const [inlineRename, setInlineRename] =
@@ -31,10 +65,338 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   const [contextMenu, setContextMenu] = createSignal<ContextMenuState | null>(
     null,
   );
-  const [dragItem, setDragItem] = createSignal<DragPayload | null>(null);
+  const [dragItems, setDragItems] = createSignal<DragPayload[]>([]);
   const [dropTarget, setDropTarget] = createSignal<string | null>(null);
 
+  let scrollEl: HTMLDivElement | undefined;
+
   const hasWorkspace = () => props.workspace.rootPath() !== null;
+
+  const visibleNodes = createMemo(() =>
+    flattenVisibleTree(
+      props.workspace.fileTree(),
+      props.workspace.expandedFolders(),
+    ),
+  );
+
+  const selectedNodes = createMemo<TreeNode[]>(() => {
+    const selected = selectedPaths();
+    if (selected.size === 0) return [];
+    return visibleNodes().filter((node) => selected.has(node.path));
+  });
+
+  const effectiveSelectedPaths = createMemo<Set<string>>(() => {
+    const nodes = selectedNodes();
+    return new Set(nodes.map((n) => n.path));
+  });
+
+  const draggedPaths = createMemo<Set<string>>(() => {
+    const items = dragItems();
+    const paths = new Set<string>();
+    for (const item of items) {
+      if (item.kind === "folder") {
+        paths.add(item.path);
+      } else {
+        const doc = props.workspace.getDocument(item.docId);
+        if (doc) paths.add(getDocPath(doc));
+      }
+    }
+    return paths;
+  });
+
+  const activeDocPath = (): string | null => {
+    const docId = props.tabs.activeDocId();
+    if (!docId) return null;
+    const doc = props.workspace.getDocument(docId);
+    return doc ? getDocPath(doc) : null;
+  };
+
+  const clearSelection = () => {
+    setSelectedPaths(new Set<string>());
+    setAnchorPath(null);
+  };
+
+  const selectSingleNode = (node: TreeNode) => {
+    setSelectedPaths(new Set([node.path]));
+    setAnchorPath(node.path);
+    setSelectedFolder(node.kind === "folder" ? node.path : node.folder);
+  };
+
+  const selectRangeTo = (targetPath: string, additive: boolean) => {
+    const nodes = visibleNodes();
+    const targetIdx = nodes.findIndex((n) => n.path === targetPath);
+    if (targetIdx === -1) return;
+
+    const currentAnchor = anchorPath() ?? activeDocPath() ?? targetPath;
+    let anchorIdx = nodes.findIndex((n) => n.path === currentAnchor);
+    if (anchorIdx === -1) {
+      anchorIdx = targetIdx;
+      setAnchorPath(targetPath);
+    } else if (anchorPath() === null) {
+      setAnchorPath(nodes[anchorIdx].path);
+    }
+
+    const start = Math.min(anchorIdx, targetIdx);
+    const end = Math.max(anchorIdx, targetIdx);
+    const next = additive
+      ? new Set(effectiveSelectedPaths())
+      : new Set<string>();
+    for (let i = start; i <= end; i++) {
+      next.add(nodes[i].path);
+    }
+    setSelectedPaths(next);
+    const targetNode = nodes[targetIdx];
+    setSelectedFolder(
+      targetNode.kind === "folder" ? targetNode.path : targetNode.folder,
+    );
+  };
+
+  const toggleNodeSelection = (node: TreeNode) => {
+    const next = new Set(effectiveSelectedPaths());
+    if (next.has(node.path)) {
+      next.delete(node.path);
+    } else {
+      next.add(node.path);
+    }
+    setSelectedPaths(next);
+    setAnchorPath(node.path);
+    setSelectedFolder(node.kind === "folder" ? node.path : node.folder);
+  };
+
+  const focusTreePath = (path: string) => {
+    if (!scrollEl) return;
+    const rows = scrollEl.querySelectorAll<HTMLElement>("[data-tree-path]");
+    for (const row of rows) {
+      if (row.dataset.treePath === path) {
+        row.focus();
+        break;
+      }
+    }
+  };
+
+  // Reset transient explorer state when switching workspaces
+  createEffect(
+    () => props.workspace.rootPath(),
+    () => {
+      clearSelection();
+      setSelectedFolder("");
+      setInlineCreate(null);
+      setInlineRename(null);
+      setContextMenu(null);
+      setDragItems([]);
+      setDropTarget(null);
+    },
+    { defer: true },
+  );
+
+  const handleToggleFolder = (folderPath: string) => {
+    const wasExpanded = Boolean(props.workspace.expandedFolders()[folderPath]);
+    props.workspace.toggleFolder(folderPath);
+    if (wasExpanded) {
+      const prefix = `${folderPath}/`;
+      setSelectedPaths((prev) => {
+        let changed = false;
+        const next = new Set<string>();
+        for (const p of prev) {
+          if (p.startsWith(prefix)) {
+            changed = true;
+          } else {
+            next.add(p);
+          }
+        }
+        return changed ? next : prev;
+      });
+      if (anchorPath()?.startsWith(prefix)) {
+        setAnchorPath(folderPath);
+      }
+    }
+  };
+
+  const handleCollapseAll = () => {
+    props.workspace.collapseAllFolders();
+    setSelectedPaths((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const p of prev) {
+        if (p.includes("/")) {
+          changed = true;
+        } else {
+          next.add(p);
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (anchorPath()?.includes("/")) {
+      setAnchorPath(null);
+    }
+  };
+
+  const handleClickNode = (node: TreeNode, e: MouseEvent) => {
+    const toggleMod = e.ctrlKey || e.metaKey;
+    const shiftMod = e.shiftKey;
+
+    if (shiftMod) {
+      selectRangeTo(node.path, toggleMod);
+      return;
+    }
+
+    if (toggleMod) {
+      toggleNodeSelection(node);
+      return;
+    }
+
+    selectSingleNode(node);
+    if (node.kind === "folder") {
+      handleToggleFolder(node.path);
+    } else {
+      props.tabs.openFile(node.docId, { preview: true });
+    }
+  };
+
+  const deleteNodes = async (nodes: readonly TreeNode[]) => {
+    if (nodes.length === 0) return;
+    const deletedFolderPaths = nodes
+      .filter((n) => n.kind === "folder")
+      .map((n) => n.path);
+    const currentFolder = selectedFolder();
+    if (
+      deletedFolderPaths.some(
+        (fp) => currentFolder === fp || currentFolder.startsWith(`${fp}/`),
+      )
+    ) {
+      setSelectedFolder("");
+    }
+    const removed = await props.workspace.deleteItems(
+      nodes.map(nodeToDragPayload),
+    );
+    props.tabs.closeTabsForDocs(removed);
+    clearSelection();
+  };
+
+  const handleKeyDownNode = (node: TreeNode, e: KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+
+    if (mod && key === "a") {
+      e.preventDefault();
+      e.stopPropagation();
+      const all = visibleNodes();
+      setSelectedPaths(new Set(all.map((n) => n.path)));
+      if (all.length > 0 && !anchorPath()) {
+        setAnchorPath(all[0].path);
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
+      if (effectiveSelectedPaths().size > 0) {
+        e.preventDefault();
+        clearSelection();
+      }
+      return;
+    }
+
+    if (e.key === "F2") {
+      e.preventDefault();
+      selectSingleNode(node);
+      if (node.kind === "folder") {
+        startRename({ kind: "folder", path: node.path });
+      } else {
+        startRename({ kind: "file", docId: node.docId });
+      }
+      return;
+    }
+
+    if (e.key === "Delete" || (IS_MAC && e.metaKey && e.key === "Backspace")) {
+      e.preventDefault();
+      const current = selectedNodes();
+      const targets =
+        effectiveSelectedPaths().has(node.path) && current.length > 0
+          ? current
+          : [node];
+      void deleteNodes(targets);
+      return;
+    }
+
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const nodes = visibleNodes();
+      const idx = nodes.findIndex((n) => n.path === node.path);
+      if (idx === -1) return;
+      const nextIdx =
+        e.key === "ArrowDown"
+          ? Math.min(nodes.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
+      const nextNode = nodes[nextIdx];
+      if (!nextNode) return;
+
+      if (e.shiftKey) {
+        if (anchorPath() === null) setAnchorPath(node.path);
+        selectRangeTo(nextNode.path, false);
+      } else {
+        selectSingleNode(nextNode);
+      }
+      focusTreePath(nextNode.path);
+      return;
+    }
+
+    if (e.key === "ArrowRight") {
+      if (node.kind === "folder") {
+        e.preventDefault();
+        if (!props.workspace.expandedFolders()[node.path]) {
+          handleToggleFolder(node.path);
+        } else if (node.children.length > 0) {
+          const firstChild = node.children[0];
+          selectSingleNode(firstChild);
+          focusTreePath(firstChild.path);
+        }
+      }
+      return;
+    }
+
+    if (e.key === "ArrowLeft") {
+      if (
+        node.kind === "folder" &&
+        props.workspace.expandedFolders()[node.path]
+      ) {
+        e.preventDefault();
+        handleToggleFolder(node.path);
+        return;
+      }
+      const parent = getParentFolder(node.path);
+      if (parent) {
+        e.preventDefault();
+        const parentNode = visibleNodes().find((n) => n.path === parent);
+        if (parentNode) {
+          selectSingleNode(parentNode);
+          focusTreePath(parentNode.path);
+        }
+      }
+      return;
+    }
+
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const current = selectedNodes();
+      if (
+        e.key === "Enter" &&
+        effectiveSelectedPaths().has(node.path) &&
+        current.length > 1
+      ) {
+        const files = current.filter((n): n is TreeFile => n.kind === "file");
+        for (const f of files) {
+          props.tabs.openFile(f.docId, { preview: false });
+        }
+        return;
+      }
+      selectSingleNode(node);
+      if (node.kind === "folder") {
+        handleToggleFolder(node.path);
+      } else {
+        props.tabs.openFile(node.docId, { preview: e.key === " " });
+      }
+    }
+  };
 
   const startCreate = (kind: "file" | "folder", parentFolder?: string) => {
     if (!hasWorkspace()) return;
@@ -56,12 +418,25 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       );
       if (!createdId) return false;
       setInlineCreate(null);
+      const doc = props.workspace.getDocument(createdId);
+      if (doc) {
+        const createdPath = getDocPath(doc);
+        setSelectedPaths(new Set([createdPath]));
+        setAnchorPath(createdPath);
+        setSelectedFolder(doc.folder);
+      }
       props.tabs.openFile(createdId, { preview: false });
       return true;
     }
     const ok = await props.workspace.createFolder(state.parentFolder, name);
     if (ok) {
       setInlineCreate(null);
+      const createdPath = state.parentFolder
+        ? `${state.parentFolder}/${name.trim()}`
+        : name.trim();
+      setSelectedPaths(new Set([createdPath]));
+      setAnchorPath(createdPath);
+      setSelectedFolder(createdPath);
     }
     return ok;
   };
@@ -80,12 +455,23 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       if (ok) {
         setInlineRename(null);
         props.tabs.handleFileRenamed(target.docId);
+        const doc = props.workspace.getDocument(target.docId);
+        if (doc) {
+          const newPath = getDocPath(doc);
+          setSelectedPaths(new Set([newPath]));
+          setAnchorPath(newPath);
+        }
       }
       return ok;
     }
+    const parent = getParentFolder(target.path);
+    const newPath = parent ? `${parent}/${name.trim()}` : name.trim();
     const ok = await props.workspace.renameFolder(target.path, name);
     if (ok) {
       setInlineRename(null);
+      setSelectedPaths(new Set([newPath]));
+      setAnchorPath(newPath);
+      setSelectedFolder(newPath);
     }
     return ok;
   };
@@ -95,12 +481,39 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     setContextMenu({ x: e.clientX, y: e.clientY, target });
   };
 
+  const handleContextMenuNode = (node: TreeNode, e: MouseEvent) => {
+    const current = selectedNodes();
+    if (effectiveSelectedPaths().has(node.path) && current.length > 1) {
+      openContextMenu(e, { kind: "selection", items: current });
+      return;
+    }
+    selectSingleNode(node);
+    if (node.kind === "folder") {
+      openContextMenu(e, { kind: "folder", path: node.path });
+    } else {
+      openContextMenu(e, {
+        kind: "file",
+        docId: node.docId,
+        folder: node.folder,
+      });
+    }
+  };
+
+  const handleDragStartNode = (node: TreeNode) => {
+    const current = selectedNodes();
+    if (effectiveSelectedPaths().has(node.path) && current.length > 1) {
+      setDragItems(current.map(nodeToDragPayload));
+    } else {
+      setDragItems([nodeToDragPayload(node)]);
+    }
+  };
+
   const handleDragOverFolder = (e: DragEvent, folderPath: string) => {
-    const drag = dragItem();
-    if (!drag) return;
+    const items = dragItems();
+    if (items.length === 0) return;
     e.preventDefault();
     e.stopPropagation();
-    if (props.workspace.canMoveItem(drag, folderPath)) {
+    if (props.workspace.canMoveItems(items, folderPath)) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
       setDropTarget(folderPath);
     } else {
@@ -110,17 +523,19 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const handleDropOnFolder = (e: DragEvent, folderPath: string) => {
-    const drag = dragItem();
-    if (!drag) return;
+    const items = dragItems();
+    if (items.length === 0) return;
     e.preventDefault();
     e.stopPropagation();
-    void props.workspace.moveItem(drag, folderPath);
-    setDragItem(null);
+    void props.workspace.moveItems(items, folderPath).then((moved) => {
+      if (moved) clearSelection();
+    });
+    setDragItems([]);
     setDropTarget(null);
   };
 
   const handleDragEnd = () => {
-    setDragItem(null);
+    setDragItems([]);
     setDropTarget(null);
   };
 
@@ -128,6 +543,35 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     const menu = contextMenu();
     if (!menu) return [];
     const { target } = menu;
+
+    if (target.kind === "selection") {
+      const fileNodes = target.items.filter(
+        (item): item is TreeFile => item.kind === "file",
+      );
+      const items: ContextMenuItem[] = [];
+      if (fileNodes.length > 0) {
+        items.push({
+          id: "open-selected",
+          label:
+            fileNodes.length === 1
+              ? "Open file"
+              : `Open ${fileNodes.length} files`,
+          onSelect: () => {
+            for (const f of fileNodes) {
+              props.tabs.openFile(f.docId, { preview: false });
+            }
+          },
+        });
+      }
+      items.push({
+        id: "delete-selected",
+        label: `Delete ${target.items.length} items`,
+        shortcut: IS_MAC ? "⌘⌫" : "Del",
+        separatorBefore: fileNodes.length > 0,
+        onSelect: () => void deleteNodes(target.items),
+      });
+      return items;
+    }
 
     if (target.kind === "file") {
       const doc = props.workspace.getDocument(target.docId);
@@ -173,9 +617,11 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         {
           id: "delete",
           label: "Delete",
+          shortcut: IS_MAC ? "⌘⌫" : "Del",
           onSelect: () => {
             void props.workspace.deleteFile(target.docId).then((removed) => {
               props.tabs.closeTabsForDocs(removed);
+              clearSelection();
             });
           },
         },
@@ -204,6 +650,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         {
           id: "delete",
           label: "Delete",
+          shortcut: IS_MAC ? "⌘⌫" : "Del",
           onSelect: () => {
             if (
               selectedFolder() === target.path ||
@@ -213,6 +660,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             }
             void props.workspace.deleteFolder(target.path).then((removed) => {
               props.tabs.closeTabsForDocs(removed);
+              clearSelection();
             });
           },
         },
@@ -234,14 +682,19 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         id: "collapse-all",
         label: "Collapse all",
         separatorBefore: true,
-        onSelect: () => props.workspace.collapseAllFolders(),
+        onSelect: () => handleCollapseAll(),
       },
     ];
   });
 
+  const selectionBadge = () => {
+    const count = selectedNodes().length;
+    return count > 1 ? `${count} selected` : undefined;
+  };
+
   return (
     <div class="view-container">
-      <DockViewHeader title="Files">
+      <DockViewHeader title="Files" badge={selectionBadge()}>
         <Show when={hasWorkspace()}>
           <button
             type="button"
@@ -266,7 +719,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             class="icon-btn"
             title="Collapse all folders"
             aria-label="Collapse all folders"
-            onClick={() => props.workspace.collapseAllFolders()}
+            onClick={() => handleCollapseAll()}
           >
             <CollapseAllIcon size={14} />
           </button>
@@ -289,24 +742,42 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         }
       >
         <div
+          ref={(el) => {
+            scrollEl = el;
+          }}
           class={{
             "view-scroll": true,
             "is-drop-root": dropTarget() === "",
           }}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
+              clearSelection();
               setSelectedFolder("");
             }
           }}
           onContextMenu={(e) => {
             e.preventDefault();
+            clearSelection();
             setSelectedFolder("");
             openContextMenu(e, { kind: "root" });
           }}
           onDragOver={(e) => handleDragOverFolder(e, "")}
           onDragLeave={(e) => {
+            const container = e.currentTarget as HTMLElement;
             const related = e.relatedTarget as Node | null;
-            if (related && (e.currentTarget as HTMLElement).contains(related)) {
+            if (related && container.contains(related)) {
+              return;
+            }
+            // In Chromium/Wayland Electron, dragleave can fire with
+            // relatedTarget === null when crossing child nodes inside the tree.
+            const rect = container.getBoundingClientRect();
+            const insideBounds =
+              (e.clientX !== 0 || e.clientY !== 0) &&
+              e.clientX > rect.left &&
+              e.clientX < rect.right &&
+              e.clientY > rect.top &&
+              e.clientY < rect.bottom;
+            if (insideBounds) {
               return;
             }
             setDropTarget(null);
@@ -318,29 +789,31 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             documents={props.workspace.documents}
             activeDocId={props.tabs.activeDocId()}
             selectedFolder={selectedFolder()}
+            selectedPaths={effectiveSelectedPaths()}
             expandedFolders={props.workspace.expandedFolders()}
             inlineCreate={inlineCreate()}
             inlineRename={inlineRename()}
-            dragItem={dragItem()}
+            draggedPaths={draggedPaths()}
             dropTarget={dropTarget()}
             getGitStatus={(path) => props.workspace.getGitStatus(path)}
-            onToggleFolder={(path) => props.workspace.toggleFolder(path)}
-            onSelectFolder={(path) => setSelectedFolder(path)}
-            onSelectFile={(docId, folder) => {
-              setSelectedFolder(folder);
-              props.tabs.openFile(docId, { preview: true });
-            }}
+            onClickNode={handleClickNode}
             onPinFile={(docId, folder) => {
+              const doc = props.workspace.getDocument(docId);
+              if (doc) {
+                const p = getDocPath(doc);
+                setSelectedPaths(new Set([p]));
+                setAnchorPath(p);
+              }
               setSelectedFolder(folder);
               props.tabs.openFile(docId, { preview: false });
             }}
+            onKeyDownNode={handleKeyDownNode}
             onCommitCreate={commitCreate}
             onCancelCreate={() => setInlineCreate(null)}
-            onStartRename={startRename}
             onCommitRename={commitRename}
             onCancelRename={() => setInlineRename(null)}
-            onOpenContextMenu={openContextMenu}
-            onDragStartItem={(payload) => setDragItem(payload)}
+            onContextMenuNode={handleContextMenuNode}
+            onDragStartNode={handleDragStartNode}
             onDragOverFolder={handleDragOverFolder}
             onDropOnFolder={handleDropOnFolder}
             onDragEndItem={handleDragEnd}

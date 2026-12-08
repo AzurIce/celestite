@@ -9,6 +9,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_REMOVE_RECENT: "workspace:remove-recent",
   WORKSPACE_GIT_STATUS: "workspace:git-status",
   WORKSPACE_SAVE_SETTINGS: "workspace:save-settings",
+  WORKSPACE_SAVE_STATE: "workspace:save-state",
   WORKSPACE_CHANGED: "workspace:changed",
   FS_LIST_DIR: "fs:list-dir",
   FS_STAT_FILE: "fs:stat-file",
@@ -23,6 +24,27 @@ export const IPC_CHANNELS = {
 export type ThemePreference = "system" | "light" | "dark";
 export type AutoSaveMode = "off" | "afterDelay" | "onBlur";
 
+export type ShortcutActionId =
+  | "save"
+  | "saveAll"
+  | "closeTab"
+  | "openFolder"
+  | "openSettings"
+  | "toggleSidebar"
+  | "switchEditorView";
+
+export type ShortcutMap = Record<ShortcutActionId, string>;
+
+export const DEFAULT_SHORTCUTS: ShortcutMap = {
+  save: "Mod+S",
+  saveAll: "Mod+Shift+S",
+  closeTab: "Mod+W",
+  openFolder: "Mod+O",
+  openSettings: "Mod+,",
+  toggleSidebar: "Mod+B",
+  switchEditorView: "Mod+E",
+};
+
 export interface WorkspaceSettings {
   theme: ThemePreference;
   editorFontSize: number;
@@ -33,6 +55,7 @@ export interface WorkspaceSettings {
   autoSaveDelayMs: number;
   showHiddenFiles: boolean;
   showGitStatus: boolean;
+  shortcuts: ShortcutMap;
 }
 
 export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
@@ -45,6 +68,7 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   autoSaveDelayMs: 1000,
   showHiddenFiles: true,
   showGitStatus: true,
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 export interface AppVersions {
@@ -82,6 +106,38 @@ export interface RecentWorkspace {
   lastOpenedAt: number;
 }
 
+export interface PersistedTabState {
+  /** Workspace-relative POSIX path, e.g. "notes/arch.md" */
+  path: string;
+  editorId: string;
+  preview: boolean;
+}
+
+export interface PersistedDockSlot {
+  viewIds: string[];
+  activeViewId: string | null;
+  open: boolean;
+  width: number;
+}
+
+export interface PersistedDockLayout {
+  left: PersistedDockSlot;
+  right: PersistedDockSlot;
+}
+
+export interface WorkspaceSessionState {
+  expandedFolders: string[];
+  tabs: PersistedTabState[];
+  activeTabPath: string | null;
+  layout?: PersistedDockLayout;
+}
+
+export const EMPTY_WORKSPACE_SESSION_STATE: WorkspaceSessionState = {
+  expandedFolders: [],
+  tabs: [],
+  activeTabPath: null,
+};
+
 export interface WorkspaceSnapshot {
   rootPath: string;
   name: string;
@@ -90,6 +146,7 @@ export interface WorkspaceSnapshot {
   entries: WorkspaceEntry[];
   git: GitStatusSnapshot;
   settings: WorkspaceSettings;
+  sessionState: WorkspaceSessionState;
   recent: RecentWorkspace[];
 }
 
@@ -114,6 +171,14 @@ export interface CelestiteApi {
   removeRecentWorkspace: (dirPath: string) => Promise<RecentWorkspace[]>;
   getGitStatus: () => Promise<GitStatusSnapshot>;
   saveWorkspaceSettings: (settings: WorkspaceSettings) => Promise<void>;
+  saveWorkspaceState: (
+    rootPath: string,
+    state: WorkspaceSessionState,
+  ) => Promise<void>;
+  saveWorkspaceStateSync: (
+    rootPath: string,
+    state: WorkspaceSessionState,
+  ) => void;
   onWorkspaceChanged: (listener: () => void) => () => void;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
   statFile: (relPath: string) => Promise<FileStatInfo>;

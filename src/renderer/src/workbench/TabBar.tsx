@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { CloseIcon } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
+import { formatShortcut, withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
 
 interface TabBarProps {
@@ -45,7 +46,9 @@ export function TabBar(props: TabBarProps) {
       {
         id: "close",
         label: "Close",
-        shortcut: "Ctrl+W",
+        shortcut:
+          formatShortcut(props.workspace.settings().shortcuts.closeTab) ||
+          undefined,
         separatorBefore: target.preview,
         onSelect: () =>
           props.onRequestCloseTabs([target.id], () =>
@@ -141,7 +144,10 @@ export function TabBar(props: TabBarProps) {
                       <button
                         type="button"
                         class="tab-close"
-                        title="Close tab (Ctrl/Cmd+W)"
+                        title={withShortcutHint(
+                          "Close tab",
+                          props.workspace.settings().shortcuts.closeTab,
+                        )}
                         aria-label={`Close ${d().name}`}
                         onClick={(e) => {
                           e.stopPropagation();

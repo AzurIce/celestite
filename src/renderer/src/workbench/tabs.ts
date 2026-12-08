@@ -1,5 +1,10 @@
 import { createMemo, createSignal } from "solid-js";
-import { isDocDirty, type WorkspaceState } from "../store/workspace";
+import type { PersistedTabState } from "@shared/ipc";
+import {
+  getDocPath,
+  isDocDirty,
+  type WorkspaceState,
+} from "../store/workspace";
 import type { NoteDocument } from "../types";
 import type {
   EditorProviderDefinition,
@@ -294,6 +299,82 @@ export function createTabManager(
     return doc ? isDocDirty(doc) : false;
   };
 
+  const serializeTabs = (): {
+    tabs: PersistedTabState[];
+    activeTabPath: string | null;
+  } => {
+    const currentTabs = tabs();
+    const persisted: PersistedTabState[] = [];
+    let activeTabPath: string | null = null;
+    const currentActiveId = activeTabId();
+
+    for (const tab of currentTabs) {
+      const doc = workspace.getDocument(tab.target.docId);
+      if (!doc) continue;
+      const docPath = getDocPath(doc);
+      persisted.push({
+        path: docPath,
+        editorId: tab.editorId,
+        preview: tab.preview,
+      });
+      if (tab.id === currentActiveId) {
+        activeTabPath = docPath;
+      }
+    }
+
+    return { tabs: persisted, activeTabPath };
+  };
+
+  const restoreTabs = (
+    savedTabs: readonly PersistedTabState[],
+    activeTabPath: string | null,
+  ) => {
+    const docByPath = new Map<string, NoteDocument>();
+    for (const doc of workspace.documents) {
+      docByPath.set(getDocPath(doc), doc);
+    }
+
+    const restored: TabInstance[] = [];
+    const seenDocIds = new Set<string>();
+    let nextActive: TabInstance | null = null;
+
+    for (const entry of savedTabs) {
+      const doc = docByPath.get(entry.path);
+      if (!doc || seenDocIds.has(doc.id)) continue;
+
+      const resolvedProvider =
+        entry.editorId && resolver.canOpenWith(entry.editorId, doc)
+          ? resolver.getProvider(entry.editorId)
+          : resolver.resolveDefault(doc);
+      if (!resolvedProvider) continue;
+
+      seenDocIds.add(doc.id);
+      const tab: TabInstance = {
+        id: `tab-${tabSeq++}`,
+        editorId: resolvedProvider.id,
+        target: { kind: "file", docId: doc.id },
+        preview: entry.preview,
+      };
+      restored.push(tab);
+      if (activeTabPath && entry.path === activeTabPath) {
+        nextActive = tab;
+      }
+    }
+
+    if (!nextActive && restored.length > 0) {
+      nextActive = restored[0];
+    }
+
+    setTabs(restored);
+    setStatusItems([]);
+    activeSaveHandler = null;
+    setActiveTabId(nextActive?.id ?? null);
+
+    if (nextActive) {
+      ensureLoadedForProvider(nextActive.target.docId, nextActive.editorId);
+    }
+  };
+
   return {
     tabs,
     activeTabId,
@@ -321,6 +402,8 @@ export function createTabManager(
     registerSaveHandler,
     saveActiveTab,
     isTabDirty,
+    serializeTabs,
+    restoreTabs,
   };
 }
 

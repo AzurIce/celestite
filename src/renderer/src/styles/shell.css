@@ -479,10 +479,27 @@ input:focus-visible,
   flex-shrink: 0;
 }
 
+.dock-view-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .dock-view-title {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
+}
+
+.dock-view-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  background: var(--bg-active);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 
 .dock-view-actions {
@@ -649,6 +666,20 @@ input:focus-visible,
   font-weight: 500;
 }
 
+.tree-row.is-selected {
+  color: var(--text-primary);
+  background: var(--bg-selected);
+  box-shadow: inset 2px 0 0 var(--indicator-soft);
+}
+
+.tree-row.is-selected:hover {
+  background: var(--bg-selected);
+}
+
+.tree-row.is-selected.is-active {
+  font-weight: 500;
+}
+
 .tree-row.is-dragging {
   opacity: 0.45;
 }
@@ -671,7 +702,8 @@ input:focus-visible,
   flex-shrink: 0;
 }
 
-.tree-row.is-active .tree-icon {
+.tree-row.is-active .tree-icon,
+.tree-row.is-selected .tree-icon {
   color: var(--text-secondary);
 }
 
@@ -681,7 +713,8 @@ input:focus-visible,
 }
 
 .tree-row.git-added:hover,
-.tree-row.git-added.is-active {
+.tree-row.git-added.is-active,
+.tree-row.git-added.is-selected {
   color: var(--git-added);
 }
 
@@ -690,7 +723,8 @@ input:focus-visible,
 }
 
 .tree-row.git-modified:hover,
-.tree-row.git-modified.is-active {
+.tree-row.git-modified.is-active,
+.tree-row.git-modified.is-selected {
   color: var(--git-modified);
 }
 
@@ -699,7 +733,8 @@ input:focus-visible,
 }
 
 .tree-row.git-conflict:hover,
-.tree-row.git-conflict.is-active {
+.tree-row.git-conflict.is-active,
+.tree-row.git-conflict.is-selected {
   color: var(--git-conflict);
 }
 
@@ -708,7 +743,8 @@ input:focus-visible,
 }
 
 .tree-row.git-ignored:hover,
-.tree-row.git-ignored.is-active {
+.tree-row.git-ignored.is-active,
+.tree-row.git-ignored.is-selected {
   opacity: 0.68;
 }
 
@@ -1424,6 +1460,125 @@ input:focus-visible,
 
 .toggle-switch.is-on .toggle-thumb {
   transform: translateX(14px);
+}
+
+/* Keyboard shortcuts settings */
+.shortcut-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shortcut-toolbar-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.shortcut-reset-all {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.shortcut-reset-all:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.shortcut-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.shortcut-reset-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.shortcut-btn {
+  min-width: 92px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.shortcut-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.shortcut-btn.is-recording {
+  border-color: var(--text-primary);
+  background: var(--bg-canvas);
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+.shortcut-keycaps {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-keycap);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.shortcut-recording-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.shortcut-unassigned {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.shortcut-conflict {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--git-conflict);
+}
+
+.shortcut-hint {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 /* ── Zed-style Unsaved Changes Dialog ───────────────────────────────── */

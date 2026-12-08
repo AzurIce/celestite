@@ -1,4 +1,5 @@
 import { createSignal, createStore } from "solid-js";
+import type { PersistedDockLayout } from "@shared/ipc";
 import type { DockSide, DockSlotState, WorkbenchViewDefinition } from "./types";
 
 export const VIEW_DRAG_MIME = "application/x-celestite-view";
@@ -148,6 +149,73 @@ export function createWorkbenchLayout(
     setDropSide(null);
   };
 
+  const serializeLayout = (): PersistedDockLayout => ({
+    left: {
+      viewIds: [...docks.left.viewIds],
+      activeViewId: docks.left.activeViewId,
+      open: docks.left.open,
+      width: docks.left.width,
+    },
+    right: {
+      viewIds: [...docks.right.viewIds],
+      activeViewId: docks.right.activeViewId,
+      open: docks.right.open,
+      width: docks.right.width,
+    },
+  });
+
+  const restoreLayout = (saved?: PersistedDockLayout) => {
+    if (!saved) return;
+
+    const assigned = new Set<string>();
+    const nextLeftIds: string[] = [];
+    const nextRightIds: string[] = [];
+
+    for (const id of saved.left.viewIds) {
+      if (viewMap.has(id) && !assigned.has(id)) {
+        assigned.add(id);
+        nextLeftIds.push(id);
+      }
+    }
+    for (const id of saved.right.viewIds) {
+      if (viewMap.has(id) && !assigned.has(id)) {
+        assigned.add(id);
+        nextRightIds.push(id);
+      }
+    }
+    for (const view of views) {
+      if (assigned.has(view.id)) continue;
+      assigned.add(view.id);
+      if (view.defaultSide === "right") {
+        nextRightIds.push(view.id);
+      } else {
+        nextLeftIds.push(view.id);
+      }
+    }
+
+    const clampWidth = (w: number) =>
+      Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, Math.round(w)));
+
+    setDocks((draft) => {
+      draft.left.viewIds = nextLeftIds;
+      draft.left.activeViewId =
+        saved.left.activeViewId && nextLeftIds.includes(saved.left.activeViewId)
+          ? saved.left.activeViewId
+          : (nextLeftIds[0] ?? null);
+      draft.left.open = nextLeftIds.length > 0 && saved.left.open;
+      draft.left.width = clampWidth(saved.left.width);
+
+      draft.right.viewIds = nextRightIds;
+      draft.right.activeViewId =
+        saved.right.activeViewId &&
+        nextRightIds.includes(saved.right.activeViewId)
+          ? saved.right.activeViewId
+          : (nextRightIds[0] ?? null);
+      draft.right.open = nextRightIds.length > 0 && saved.right.open;
+      draft.right.width = clampWidth(saved.right.width);
+    });
+  };
+
   return {
     docks,
     getView,
@@ -162,6 +230,8 @@ export function createWorkbenchLayout(
     setDropSide,
     startDragView,
     endDragView,
+    serializeLayout,
+    restoreLayout,
   };
 }
 

@@ -1,10 +1,13 @@
 import { createMemo, createSignal, createStore } from "solid-js";
 import {
+  DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
+  EMPTY_WORKSPACE_SESSION_STATE,
   type GitFileStatus,
   type GitStatusSnapshot,
   type RecentWorkspace,
   type WorkspaceEntry,
+  type WorkspaceSessionState,
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
@@ -39,6 +42,14 @@ export function getBaseName(path: string): string {
 
 export function isDocDirty(doc: NoteDocument): boolean {
   return doc.loaded && doc.content !== doc.savedContent;
+}
+
+const IS_CASE_INSENSITIVE_FS =
+  typeof navigator !== "undefined" &&
+  /Mac|Win/i.test(navigator.platform || navigator.userAgent);
+
+function sameFsName(a: string, b: string): boolean {
+  return IS_CASE_INSENSITIVE_FS ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 function normalizeName(raw: string): string {
@@ -151,6 +162,7 @@ export function createWorkspaceState() {
   const [gitStatus, setGitStatus] = createSignal<GitStatusSnapshot>(EMPTY_GIT);
   const [settings, setSettings] = createSignal<WorkspaceSettings>({
     ...DEFAULT_WORKSPACE_SETTINGS,
+    shortcuts: { ...DEFAULT_SHORTCUTS },
   });
   const [initialized, setInitialized] = createSignal(false);
 
@@ -165,7 +177,9 @@ export function createWorkspaceState() {
   const inflightDirLoads = new Map<string, Promise<void>>();
   const inflightFileLoads = new Map<string, Promise<void>>();
   const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const workspaceChangeListeners = new Set<() => void>();
+  const workspaceChangeListeners = new Set<
+    (payload: { rootPath: string; sessionState: WorkspaceSessionState }) => void
+  >();
   const removedDocsListeners = new Set<(docIds: string[]) => void>();
   const editedDocListeners = new Set<(docId: string) => void>();
 
@@ -186,7 +200,12 @@ export function createWorkspaceState() {
 
   const themeMode = () => settings().theme;
 
-  const onWorkspaceSwitched = (listener: () => void) => {
+  const onWorkspaceSwitched = (
+    listener: (payload: {
+      rootPath: string;
+      sessionState: WorkspaceSessionState;
+    }) => void,
+  ) => {
     workspaceChangeListeners.add(listener);
     return () => workspaceChangeListeners.delete(listener);
   };
@@ -402,20 +421,39 @@ export function createWorkspaceState() {
     setWorkspaceDisplayPath(snapshot.displayPath);
     setRecentWorkspaces(snapshot.recent);
     setGitStatus(snapshot.git);
-    setSettings({ ...DEFAULT_WORKSPACE_SETTINGS, ...snapshot.settings });
+    setSettings({
+      ...DEFAULT_WORKSPACE_SETTINGS,
+      ...snapshot.settings,
+      shortcuts: {
+        ...DEFAULT_SHORTCUTS,
+        ...snapshot.settings?.shortcuts,
+      },
+    });
     setFolders(rootFolders);
     setDocuments(() => rootDocs);
     setExpandedFolders({});
 
+    const sessionState: WorkspaceSessionState = snapshot.sessionState ?? {
+      ...EMPTY_WORKSPACE_SESSION_STATE,
+      expandedFolders: [],
+      tabs: [],
+    };
     for (const listener of workspaceChangeListeners) {
-      listener();
+      listener({ rootPath: snapshot.rootPath, sessionState });
     }
   };
 
   const updateSettings = async (
     patch: Partial<WorkspaceSettings>,
   ): Promise<void> => {
-    const next: WorkspaceSettings = { ...settings(), ...patch };
+    const current = settings();
+    const next: WorkspaceSettings = {
+      ...current,
+      ...patch,
+      shortcuts: patch.shortcuts
+        ? { ...current.shortcuts, ...patch.shortcuts }
+        : current.shortcuts,
+    };
     setSettings(next);
     if (next.autoSave === "off") {
       clearAllAutoSaveTimers();
@@ -513,18 +551,21 @@ export function createWorkspaceState() {
     folder: string,
     name: string,
     ignoreDocId?: string,
-  ): boolean =>
-    documents.some(
-      (d) =>
-        d.id !== ignoreDocId &&
-        d.folder === folder &&
-        d.name.toLowerCase() === name.toLowerCase(),
+  ): boolean => {
+    const targetPath = folder ? `${folder}/${name}` : name;
+    return (
+      documents.some(
+        (d) =>
+          d.id !== ignoreDocId &&
+          d.folder === folder &&
+          sameFsName(d.name, name),
+      ) || folders().some((f) => sameFsName(f, targetPath))
     );
+  };
 
   const hasFolderCollision = (path: string, ignorePath?: string): boolean =>
-    folders().some(
-      (f) => f !== ignorePath && f.toLowerCase() === path.toLowerCase(),
-    );
+    folders().some((f) => f !== ignorePath && sameFsName(f, path)) ||
+    documents.some((d) => sameFsName(getDocPath(d), path));
 
   const expandAncestors = (folderPath: string) => {
     if (!folderPath) return;
@@ -802,6 +843,100 @@ export function createWorkspaceState() {
     return true;
   };
 
+  const deduplicateDragItems = (
+    items: readonly DragPayload[],
+  ): DragPayload[] => {
+    const selectedFolderPaths = items
+      .filter(
+        (item): item is { kind: "folder"; path: string } =>
+          item.kind === "folder",
+      )
+      .map((item) => item.path);
+
+    const uniqueFolders = Array.from(new Set(selectedFolderPaths)).filter(
+      (folderPath) =>
+        !selectedFolderPaths.some(
+          (other) => other !== folderPath && folderPath.startsWith(`${other}/`),
+        ),
+    );
+
+    const seenDocIds = new Set<string>();
+    const result: DragPayload[] = uniqueFolders.map((path) => ({
+      kind: "folder",
+      path,
+    }));
+
+    for (const item of items) {
+      if (item.kind !== "file") continue;
+      if (seenDocIds.has(item.docId)) continue;
+      const doc = getDocument(item.docId);
+      if (!doc) continue;
+      if (
+        uniqueFolders.some((folderPath) =>
+          isSameOrDescendant(doc.folder, folderPath),
+        )
+      ) {
+        continue;
+      }
+      seenDocIds.add(item.docId);
+      result.push(item);
+    }
+
+    return result;
+  };
+
+  const canMoveItems = (
+    items: readonly DragPayload[],
+    targetFolder: string,
+  ): boolean => {
+    const topLevel = deduplicateDragItems(items);
+    if (topLevel.length === 0) return false;
+
+    for (const item of topLevel) {
+      if (
+        item.kind === "folder" &&
+        isSameOrDescendant(targetFolder, item.path)
+      ) {
+        return false;
+      }
+    }
+
+    return topLevel.some((item) => canMoveItem(item, targetFolder));
+  };
+
+  const moveItems = async (
+    items: readonly DragPayload[],
+    targetFolder: string,
+  ): Promise<boolean> => {
+    if (!rootPath() || !canMoveItems(items, targetFolder)) return false;
+    const topLevel = deduplicateDragItems(items);
+    let movedAny = false;
+    for (const item of topLevel) {
+      if (!canMoveItem(item, targetFolder)) continue;
+      const ok = await moveItem(item, targetFolder);
+      if (ok) movedAny = true;
+    }
+    return movedAny;
+  };
+
+  const deleteItems = async (
+    items: readonly DragPayload[],
+  ): Promise<string[]> => {
+    if (!rootPath()) return [];
+    const topLevel = deduplicateDragItems(items);
+    const removedIds: string[] = [];
+    for (const item of topLevel) {
+      if (item.kind === "folder") {
+        const ids = await deleteFolder(item.path);
+        removedIds.push(...ids);
+      } else {
+        const ids = await deleteFile(item.docId);
+        removedIds.push(...ids);
+      }
+    }
+    return removedIds;
+  };
+
   const updateContent = (docId: string, content: string) => {
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
@@ -871,6 +1006,66 @@ export function createWorkspaceState() {
     setExpandedFolders({});
   };
 
+  const getExpandedFolderPaths = (): string[] =>
+    Object.entries(expandedFolders())
+      .filter(([, isOpen]) => isOpen)
+      .map(([dir]) => dir);
+
+  /**
+   * Lazily loads all ancestor/target folders required to restore expanded
+   * folders and previously opened tabs, walking level-by-level so deleted
+   * folders are skipped cleanly.
+   */
+  const restoreExpandedAndPreload = async (
+    expanded: readonly string[],
+    extraFoldersToLoad: readonly string[],
+  ): Promise<boolean> => {
+    const expectedRoot = rootPath();
+    if (!expectedRoot) return false;
+
+    const byDepth = new Map<number, Set<string>>();
+    const addWithAncestors = (folderPath: string) => {
+      const parts = folderPath.split("/").filter(Boolean);
+      let acc = "";
+      for (let i = 0; i < parts.length; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        const depth = i + 1;
+        let bucket = byDepth.get(depth);
+        if (!bucket) {
+          bucket = new Set<string>();
+          byDepth.set(depth, bucket);
+        }
+        bucket.add(acc);
+      }
+    };
+
+    for (const dir of expanded) addWithAncestors(dir);
+    for (const dir of extraFoldersToLoad) addWithAncestors(dir);
+
+    const depths = Array.from(byDepth.keys()).sort((a, b) => a - b);
+    for (const depth of depths) {
+      if (rootPath() !== expectedRoot) return false;
+      const existing = new Set(folders());
+      const targets = Array.from(byDepth.get(depth) ?? []).filter((dir) =>
+        existing.has(dir),
+      );
+      if (targets.length === 0) continue;
+      await Promise.all(targets.map((dir) => loadFolder(dir)));
+    }
+
+    if (rootPath() !== expectedRoot) return false;
+
+    const existingFolders = new Set(folders());
+    const nextExpanded: Record<string, boolean> = {};
+    for (const dir of expanded) {
+      if (existingFolders.has(dir)) {
+        nextExpanded[dir] = true;
+      }
+    }
+    setExpandedFolders(nextExpanded);
+    return true;
+  };
+
   const cycleTheme = () => {
     const current = settings().theme;
     const next =
@@ -912,14 +1107,19 @@ export function createWorkspaceState() {
     renameFolder,
     deleteFile,
     deleteFolder,
+    deleteItems,
     canMoveItem,
+    canMoveItems,
     moveItem,
+    moveItems,
     updateContent,
     discardDocument,
     saveDocument,
     saveAllDirtyDocuments,
     toggleFolder,
     collapseAllFolders,
+    getExpandedFolderPaths,
+    restoreExpandedAndPreload,
     expandAncestors,
     cycleTheme,
   };

@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { isDocDirty, type WorkspaceState } from "../store/workspace";
+import { withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
 
 interface StatusBarProps {
@@ -46,7 +47,10 @@ export function StatusBar(props: StatusBarProps) {
           <button
             type="button"
             class="status-btn"
-            title="Save file (Ctrl/Cmd+S)"
+            title={withShortcutHint(
+              "Save file",
+              props.workspace.settings().shortcuts.save,
+            )}
             onClick={() => props.tabs.saveActiveTab()}
           >
             <span
@@ -94,7 +98,10 @@ export function StatusBar(props: StatusBarProps) {
               <button
                 type="button"
                 class="status-btn"
-                title="Switch editor view for this file"
+                title={withShortcutHint(
+                  "Switch editor view for this file",
+                  props.workspace.settings().shortcuts.switchEditorView,
+                )}
                 onClick={() => props.tabs.cycleActiveTabEditor()}
               >
                 {provider().label}

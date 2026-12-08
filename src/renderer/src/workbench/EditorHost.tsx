@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
+import { withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
 import type {
   EditorContext,
@@ -123,7 +124,11 @@ export function EditorHost(props: EditorHostProps) {
                               "editor-view-btn": true,
                               "is-active": isActive(),
                             }}
-                            title={`Switch to ${editor.label} (Ctrl/Cmd+E)`}
+                            title={withShortcutHint(
+                              `Switch to ${editor.label}`,
+                              props.workspace.settings().shortcuts
+                                .switchEditorView,
+                            )}
                             onClick={() =>
                               props.tabs.switchTabEditor(
                                 mount.tab.id,
