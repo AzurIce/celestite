@@ -2,6 +2,7 @@ import { getFileExtension } from "../store/workspace";
 import type { EditorProviderDefinition } from "../workbench/types";
 import { ImageViewer } from "./ImageViewer";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { NotistEditor } from "./NotistEditor";
 import { PlainTextEditor } from "./PlainTextEditor";
 import { VideoViewer } from "./VideoViewer";
 
@@ -48,6 +49,13 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     role: "default",
     extensions: ["md", "markdown"],
     render: (ctx) => <MarkdownEditor ctx={ctx} />,
+  },
+  {
+    id: "notist",
+    label: "Notist",
+    role: "option",
+    extensions: ["md", "markdown", "not"],
+    render: (ctx) => <NotistEditor ctx={ctx} />,
   },
   {
     id: "image",

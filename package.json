@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "bun run typecheck && electron-vite build",
+    "build:wasm": "cargo build -p notist-celestite --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir src/renderer/src/notist/wasm target/wasm32-unknown-unknown/release/notist_celestite.wasm",
     "preview": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
