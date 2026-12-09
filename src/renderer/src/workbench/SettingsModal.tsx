@@ -1,12 +1,24 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import {
   DEFAULT_SHORTCUTS,
   type AutoSaveMode,
   type ShortcutActionId,
   type ThemePreference,
 } from "@shared/ipc";
-import { CloseIcon, ResetIcon } from "../components/Icons";
-import type { WorkspaceState } from "../store/workspace";
+import {
+  CheckIcon,
+  CloseIcon,
+  FolderIcon,
+  ResetIcon,
+} from "../components/Icons";
+import { normalizeScopePath, type WorkspaceState } from "../store/workspace";
 import {
   eventToShortcut,
   findShortcutConflicts,
@@ -51,6 +63,82 @@ export function SettingsModal(props: SettingsModalProps) {
   const [recordingAction, setRecordingAction] =
     createSignal<ShortcutActionId | null>(null);
   const [recordingHint, setRecordingHint] = createSignal<string | null>(null);
+  const [componentsDirDraft, setComponentsDirDraft] = createSignal(
+    props.workspace.settings().notistComponentsDir,
+  );
+  const [componentsDirError, setComponentsDirError] = createSignal<
+    string | null
+  >(null);
+  const [componentsMenuOpen, setComponentsMenuOpen] = createSignal(false);
+  const [highlightedFolderIdx, setHighlightedFolderIdx] = createSignal(-1);
+  const [menuPos, setMenuPos] = createSignal<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
+
+  let componentsWrapEl: HTMLDivElement | undefined;
+
+  createEffect(
+    () => props.workspace.settings().notistComponentsDir,
+    (dir) => {
+      setComponentsDirDraft(dir);
+      setComponentsDirError(null);
+    },
+  );
+
+  const openComponentsMenu = () => {
+    if (componentsWrapEl) {
+      const rect = componentsWrapEl.getBoundingClientRect();
+      const maxHeight = 200;
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const top =
+        spaceBelow >= 120 || spaceBelow >= rect.top
+          ? rect.bottom + 4
+          : Math.max(12, rect.top - maxHeight - 4);
+      setMenuPos({ top, left: rect.left, width: rect.width });
+    }
+    setHighlightedFolderIdx(-1);
+    setComponentsMenuOpen(true);
+  };
+
+  const commitComponentsDir = (raw: string) => {
+    setComponentsMenuOpen(false);
+    setHighlightedFolderIdx(-1);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setComponentsDirError(null);
+      setComponentsDirDraft("");
+      if (props.workspace.settings().notistComponentsDir !== "") {
+        void props.workspace.updateSettings({ notistComponentsDir: "" });
+      }
+      return;
+    }
+    const normalized = normalizeScopePath(trimmed);
+    if (!normalized) {
+      setComponentsDirError("Use a relative folder path inside this vault");
+      return;
+    }
+    setComponentsDirError(null);
+    setComponentsDirDraft(normalized);
+    if (normalized !== props.workspace.settings().notistComponentsDir) {
+      void props.workspace.updateSettings({ notistComponentsDir: normalized });
+    }
+  };
+
+  const folderSuggestions = createMemo(() => {
+    const q = componentsDirDraft().trim().toLowerCase();
+    const showDotDirs = q.startsWith(".");
+    return [...props.workspace.folders()]
+      .filter((folder) => {
+        if (!folder) return false;
+        const hasDotSeg = folder.split("/").some((seg) => seg.startsWith("."));
+        if (hasDotSeg && !showDotDirs) return false;
+        if (q && !folder.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => a.localeCompare(b));
+  });
 
   onSettled(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -363,6 +451,164 @@ export function SettingsModal(props: SettingsModalProps) {
                 >
                   <span class="toggle-thumb" />
                 </button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label">Notist web components dir</div>
+                  <div class="setting-desc">
+                    Vault-relative folder for custom Notist Web Component
+                    scripts (falls back to module directory when empty)
+                  </div>
+                  <Show when={componentsDirError()}>
+                    {(msg) => <div class="setting-error">{msg()}</div>}
+                  </Show>
+                </div>
+                <div
+                  ref={(el) => {
+                    componentsWrapEl = el;
+                  }}
+                  class="setting-input-wrap"
+                >
+                  <input
+                    type="text"
+                    class={{
+                      "setting-input": true,
+                      "is-invalid": componentsDirError() !== null,
+                    }}
+                    role="combobox"
+                    aria-expanded={componentsMenuOpen() ? "true" : "false"}
+                    aria-autocomplete="list"
+                    placeholder="e.g. components"
+                    value={componentsDirDraft()}
+                    onFocus={() => openComponentsMenu()}
+                    onClick={() => {
+                      if (!componentsMenuOpen()) openComponentsMenu();
+                    }}
+                    onInput={(e) => {
+                      setComponentsDirDraft(e.currentTarget.value);
+                      if (componentsDirError()) setComponentsDirError(null);
+                      if (!componentsMenuOpen()) openComponentsMenu();
+                      setHighlightedFolderIdx(-1);
+                    }}
+                    onKeyDown={(e) => {
+                      const items = folderSuggestions();
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        if (!componentsMenuOpen()) {
+                          openComponentsMenu();
+                        }
+                        if (items.length > 0) {
+                          setHighlightedFolderIdx((prev) =>
+                            prev + 1 >= items.length ? 0 : prev + 1,
+                          );
+                        }
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        if (componentsMenuOpen() && items.length > 0) {
+                          setHighlightedFolderIdx((prev) =>
+                            prev <= 0 ? items.length - 1 : prev - 1,
+                          );
+                        }
+                        return;
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const idx = highlightedFolderIdx();
+                        if (componentsMenuOpen() && idx >= 0 && items[idx]) {
+                          commitComponentsDir(items[idx]);
+                        } else {
+                          commitComponentsDir(e.currentTarget.value);
+                        }
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (componentsMenuOpen()) {
+                          setComponentsMenuOpen(false);
+                          setHighlightedFolderIdx(-1);
+                        } else {
+                          setComponentsDirDraft(s().notistComponentsDir);
+                          setComponentsDirError(null);
+                          e.currentTarget.blur();
+                        }
+                      }
+                    }}
+                    onBlur={(e) => commitComponentsDir(e.currentTarget.value)}
+                  />
+                  <Show when={componentsDirDraft().trim().length > 0}>
+                    <button
+                      type="button"
+                      class="setting-input-clear"
+                      title="Clear directory"
+                      aria-label="Clear Notist components directory"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitComponentsDir("")}
+                    >
+                      <CloseIcon size={11} />
+                    </button>
+                  </Show>
+                  <Show
+                    when={
+                      componentsMenuOpen() &&
+                      folderSuggestions().length > 0 &&
+                      menuPos()
+                    }
+                  >
+                    {(pos) => (
+                      <div
+                        class="setting-dropdown"
+                        role="listbox"
+                        style={{
+                          top: `${pos().top}px`,
+                          left: `${pos().left}px`,
+                          width: `${pos().width}px`,
+                        }}
+                      >
+                        <For each={folderSuggestions()}>
+                          {(folder, index) => {
+                            const isSelected = () =>
+                              folder === s().notistComponentsDir;
+                            const isHighlighted = () =>
+                              index() === highlightedFolderIdx();
+                            return (
+                              <button
+                                type="button"
+                                role="option"
+                                aria-selected={isSelected() ? "true" : "false"}
+                                class={{
+                                  "setting-dropdown-item": true,
+                                  "is-selected": isSelected(),
+                                  "is-highlighted": isHighlighted(),
+                                }}
+                                title={folder}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  commitComponentsDir(folder);
+                                }}
+                                onMouseEnter={() =>
+                                  setHighlightedFolderIdx(index())
+                                }
+                              >
+                                <FolderIcon size={12} />
+                                <span class="setting-dropdown-path">
+                                  {folder}
+                                </span>
+                                <Show when={isSelected()}>
+                                  <span class="setting-dropdown-check">
+                                    <CheckIcon size={11} />
+                                  </span>
+                                </Show>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    )}
+                  </Show>
+                </div>
               </div>
             </Show>
 

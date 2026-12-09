@@ -1,6 +1,7 @@
 import { createEffect, createSignal, flush, onSettled, Show } from "solid-js";
 import type { WorkspaceSessionState } from "@shared/ipc";
 import { EDITOR_PROVIDERS } from "./editors";
+import { getNotistClient } from "./notist/client";
 import {
   createWorkspaceState,
   getDocPath,
@@ -142,6 +143,7 @@ export default function App() {
         `${Math.max(11, s.editorFontSize - 2)}px`,
       );
       rootStyle.setProperty("--markdown-max-width", `${s.markdownMaxWidth}px`);
+      getNotistClient().setComponentsDir(s.notistComponentsDir);
 
       applyResolvedTheme(s.theme);
       if (s.theme !== "system") return;
@@ -149,6 +151,19 @@ export default function App() {
       const onChange = () => applyResolvedTheme("system");
       mq.addEventListener("change", onChange);
       return () => mq.removeEventListener("change", onChange);
+    },
+  );
+
+  // Sync visible expanded/scoped directories to main-process watchers (Zed-style lazy watching)
+  createEffect(
+    () => {
+      const root = workspace.rootPath();
+      if (!root) return null;
+      return workspace.getWatchedDirPaths();
+    },
+    (dirs) => {
+      if (!dirs) return;
+      void window.celestite.setWatchedDirs?.(dirs);
     },
   );
 
@@ -285,6 +300,7 @@ export default function App() {
         sessionRestoreEpoch += 1;
         const myEpoch = sessionRestoreEpoch;
 
+        getNotistClient().resetWorkspace();
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
 
@@ -311,6 +327,7 @@ export default function App() {
     );
     const unsubClosed = workspace.onWorkspaceClosed(() => {
       setSessionReady(false);
+      getNotistClient().resetWorkspace();
       tabs.closeAllTabs();
     });
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
@@ -322,6 +339,9 @@ export default function App() {
     const unsubWatch = window.celestite.onWorkspaceChanged(() => {
       void workspace.refreshFromDisk();
     });
+    const unsubGitWatch = window.celestite.onGitChanged?.(() => {
+      void workspace.refreshGitStatus();
+    });
     const unsubCloseRequest = window.celestite.onCloseRequested?.(() => {
       const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
       guardDirtyDocs(dirtyIds, async () => {
@@ -331,6 +351,15 @@ export default function App() {
     });
 
     void workspace.initialize();
+
+    let lastFocusRefreshAt = 0;
+    const handleWindowFocus = () => {
+      if (!workspace.rootPath()) return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 1000) return;
+      lastFocusRefreshAt = now;
+      void workspace.refreshFromDisk();
+    };
 
     const handleWindowBlur = () => {
       if (workspace.settings().autoSave === "onBlur") {
@@ -403,6 +432,7 @@ export default function App() {
       }
     };
 
+    window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("keydown", handleKeyDown, true);
@@ -413,7 +443,9 @@ export default function App() {
       unsubRemoved();
       unsubEdited();
       unsubWatch();
+      unsubGitWatch?.();
       unsubCloseRequest?.();
+      window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("keydown", handleKeyDown, true);

@@ -11,7 +11,9 @@ export const IPC_CHANNELS = {
   WORKSPACE_GIT_STATUS: "workspace:git-status",
   WORKSPACE_SAVE_SETTINGS: "workspace:save-settings",
   WORKSPACE_SAVE_STATE: "workspace:save-state",
+  WORKSPACE_WATCH_DIRS: "workspace:watch-dirs",
   WORKSPACE_CHANGED: "workspace:changed",
+  WORKSPACE_GIT_CHANGED: "workspace:git-changed",
   FS_LIST_DIR: "fs:list-dir",
   FS_STAT_FILE: "fs:stat-file",
   FS_READ_FILE: "fs:read-file",
@@ -68,6 +70,8 @@ export interface WorkspaceSettings {
   shortcuts: ShortcutMap;
   /** Custom subdirectory scopes within this vault (root scope is implicit and undeletable) */
   scopes: VaultScope[];
+  /** Vault-relative directory where Notist Web Component scripts are loaded from */
+  notistComponentsDir: string;
 }
 
 export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
@@ -82,6 +86,7 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   showGitStatus: true,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   scopes: [],
+  notistComponentsDir: "",
 };
 
 export interface AppVersions {
@@ -203,6 +208,8 @@ export interface CelestiteApi {
     state: WorkspaceSessionState,
   ) => void;
   onWorkspaceChanged: (listener: () => void) => () => void;
+  onGitChanged: (listener: () => void) => () => void;
+  setWatchedDirs: (relDirs: string[]) => Promise<void>;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
   statFile: (relPath: string) => Promise<FileStatInfo>;
   readFile: (relPath: string) => Promise<string>;

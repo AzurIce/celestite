@@ -61,6 +61,101 @@ const setWidgetsEffect = StateEffect.define<{
   widgets: PreviewWidgetItem[];
 }>();
 
+interface ScrollAnchor {
+  pos: number;
+  /** Desired offset from top of `view.scrollDOM` viewport in pixels */
+  relTop: number;
+}
+
+const widgetCleanups = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * Preserves rendered widget body height across collapsed <-> expanded swaps so
+ * async Web Components (e.g. Pele / KaTeX / Mermaid) do not momentarily flash
+ * to 0px and clamp `scrollTop`.
+ */
+function attachWidgetHeightCache(
+  rootEl: HTMLElement,
+  bodyEl: HTMLElement,
+  slotId: number,
+  heightCache: Map<number, number>,
+): void {
+  const cached = heightCache.get(slotId);
+  if (cached && cached > 0) {
+    bodyEl.style.minHeight = `${cached}px`;
+  }
+
+  let settled = false;
+  const releaseMinHeight = () => {
+    if (settled) return;
+    settled = true;
+    bodyEl.style.minHeight = "";
+  };
+
+  const settleTimer = window.setTimeout(releaseMinHeight, 260);
+  let observer: ResizeObserver | null = null;
+
+  if (typeof ResizeObserver !== "undefined") {
+    observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const h = Math.round(entry.contentRect.height);
+        if (h > 20) {
+          heightCache.set(slotId, h);
+        }
+      }
+      if (!settled && bodyEl.scrollHeight > 20) {
+        window.requestAnimationFrame(releaseMinHeight);
+      }
+    });
+    observer.observe(bodyEl);
+  }
+
+  widgetCleanups.set(rootEl, () => {
+    window.clearTimeout(settleTimer);
+    observer?.disconnect();
+    const rect = bodyEl.getBoundingClientRect();
+    if (rect.height > 20) {
+      heightCache.set(slotId, Math.round(rect.height));
+    }
+  });
+}
+
+function getRelTopForPos(view: EditorView, pos: number): number {
+  const clamped = Math.max(0, Math.min(pos, view.state.doc.length));
+  const coords = view.coordsAtPos(clamped);
+  if (coords) {
+    return coords.top - view.scrollDOM.getBoundingClientRect().top;
+  }
+  return view.lineBlockAt(clamped).top - view.scrollDOM.scrollTop;
+}
+
+function getActiveBlockSlots(
+  state: EditorState,
+  widgets: TrackedWidget[],
+): number[] {
+  const focused = state.field(focusField);
+  const docLen = state.doc.length;
+  const active: number[] = [];
+  for (const w of widgets) {
+    if (!w.isBlock) continue;
+    const from = Math.max(0, Math.min(w.from, docLen));
+    const to = Math.max(from, Math.min(w.to, docLen));
+    if (to <= from) continue;
+    if (isRangeTouched(state, focused, from, to)) {
+      active.push(w.slotId);
+    }
+  }
+  return active;
+}
+
+function sameSlotList(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 class BulletWidget extends WidgetType {
   toDOM(): HTMLElement {
     const span = document.createElement("span");
@@ -123,16 +218,29 @@ class HorizontalRuleWidget extends WidgetType {
 
 class NotistHtmlWidget extends WidgetType {
   constructor(
+    private readonly slotId: number,
     private readonly html: string,
     private readonly isBlock: boolean,
+    private readonly heightCache: Map<number, number>,
+    private readonly onBeforeEnter?: (pos: number, relTop: number) => void,
     private readonly onNavigate?: (target: string) => void,
   ) {
     super();
   }
 
+  get estimatedHeight(): number {
+    if (!this.isBlock) return -1;
+    const cached = this.heightCache.get(this.slotId);
+    return cached && cached > 0 ? cached + 22 : -1;
+  }
+
   eq(other: NotistHtmlWidget): boolean {
     // Keep DOM & Web Component instances alive whenever rendered HTML is unchanged.
-    return this.html === other.html && this.isBlock === other.isBlock;
+    return (
+      this.slotId === other.slotId &&
+      this.html === other.html &&
+      this.isBlock === other.isBlock
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -141,6 +249,10 @@ class NotistHtmlWidget extends WidgetType {
       ? "cm-notist-block-widget"
       : "cm-notist-inline-widget";
     el.innerHTML = this.html;
+
+    if (this.isBlock) {
+      attachWidgetHeightCache(el, el, this.slotId, this.heightCache);
+    }
 
     el.addEventListener("click", (e) => {
       const link = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>(
@@ -165,14 +277,26 @@ class NotistHtmlWidget extends WidgetType {
       }
       e.preventDefault();
       const pos = view.posAtDOM(el);
+      if (this.isBlock) {
+        const relTop =
+          el.getBoundingClientRect().top -
+          view.scrollDOM.getBoundingClientRect().top;
+        this.onBeforeEnter?.(pos, relTop);
+      }
       view.dispatch({
         selection: { anchor: pos },
+        effects: setFocusEffect.of(true),
         scrollIntoView: false,
       });
-      view.focus();
+      view.contentDOM.focus({ preventScroll: true });
     });
 
     return el;
+  }
+
+  destroy(dom: HTMLElement): void {
+    widgetCleanups.get(dom)?.();
+    widgetCleanups.delete(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -184,6 +308,7 @@ class NotistErrorWidget extends WidgetType {
   constructor(
     private readonly message: string,
     private readonly isBlock: boolean,
+    private readonly onBeforeEnter?: (pos: number, relTop: number) => void,
   ) {
     super();
   }
@@ -201,8 +326,18 @@ class NotistErrorWidget extends WidgetType {
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
       const pos = view.posAtDOM(el);
-      view.dispatch({ selection: { anchor: pos }, scrollIntoView: false });
-      view.focus();
+      if (this.isBlock) {
+        const relTop =
+          el.getBoundingClientRect().top -
+          view.scrollDOM.getBoundingClientRect().top;
+        this.onBeforeEnter?.(pos, relTop);
+      }
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: setFocusEffect.of(true),
+        scrollIntoView: false,
+      });
+      view.contentDOM.focus({ preventScroll: true });
     });
     return el;
   }
@@ -218,16 +353,24 @@ class NotistErrorWidget extends WidgetType {
  */
 class NotistLivePreviewTrayWidget extends WidgetType {
   constructor(
+    private readonly slotId: number,
     private readonly html: string | null,
     private readonly error: string | null,
     private readonly stale: boolean,
+    private readonly heightCache: Map<number, number>,
     private readonly onNavigate?: (target: string) => void,
   ) {
     super();
   }
 
+  get estimatedHeight(): number {
+    const cached = this.heightCache.get(this.slotId);
+    return cached && cached > 0 ? cached + 54 : -1;
+  }
+
   eq(other: NotistLivePreviewTrayWidget): boolean {
     return (
+      this.slotId === other.slotId &&
       this.html === other.html &&
       this.error === other.error &&
       this.stale === other.stale
@@ -242,7 +385,9 @@ class NotistLivePreviewTrayWidget extends WidgetType {
 
     const header = document.createElement("div");
     header.className = "cm-notist-preview-tray-header";
-    header.textContent = this.stale ? "Live Preview · updating…" : "Live Preview";
+    header.textContent = this.stale
+      ? "Live Preview · updating…"
+      : "Live Preview";
     tray.appendChild(header);
 
     if (this.error) {
@@ -256,6 +401,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-preview-tray-body";
       body.innerHTML = this.html;
+      attachWidgetHeightCache(tray, body, this.slotId, this.heightCache);
       body.addEventListener("click", (e) => {
         const link = (
           e.target as HTMLElement | null
@@ -271,6 +417,11 @@ class NotistLivePreviewTrayWidget extends WidgetType {
     }
 
     return tray;
+  }
+
+  destroy(dom: HTMLElement): void {
+    widgetCleanups.get(dom)?.();
+    widgetCleanups.delete(dom);
   }
 
   ignoreEvent(): boolean {
@@ -441,7 +592,9 @@ function buildDecorSet(
           addMark(
             d.content.from,
             d.content.to,
-            d.kind.wiki ? "cm-notist-link cm-notist-wikilink" : "cm-notist-link",
+            d.kind.wiki
+              ? "cm-notist-link cm-notist-wikilink"
+              : "cm-notist-link",
           );
         } else {
           addMark(from, to, "cm-notist-link-raw");
@@ -511,9 +664,16 @@ function buildDecorSet(
           addLine(lineObj.from, classes.join(" "));
         }
         if (d.kind.open_fence.to > d.kind.open_fence.from) {
-          addMark(d.kind.open_fence.from, d.kind.open_fence.to, "cm-notist-syntax");
+          addMark(
+            d.kind.open_fence.from,
+            d.kind.open_fence.to,
+            "cm-notist-syntax",
+          );
         }
-        if (d.kind.close_fence && d.kind.close_fence.to > d.kind.close_fence.from) {
+        if (
+          d.kind.close_fence &&
+          d.kind.close_fence.to > d.kind.close_fence.from
+        ) {
           addMark(
             d.kind.close_fence.from,
             d.kind.close_fence.to,
@@ -537,11 +697,7 @@ function buildDecorSet(
       }
       case "notist-attr": {
         const active = isRangeTouched(state, focused, from, to);
-        addMark(
-          from,
-          to,
-          active ? "cm-notist-syntax" : "cm-notist-attr-badge",
-        );
+        addMark(from, to, active ? "cm-notist-syntax" : "cm-notist-attr-badge");
         break;
       }
       case "widget-slot":
@@ -570,6 +726,8 @@ function buildDecorSet(
 function buildWidgetDecorSet(
   state: EditorState,
   widgets: TrackedWidget[],
+  heightCache: Map<number, number>,
+  onBeforeEnterBlock: (pos: number, relTop: number) => void,
   onNavigate?: (target: string) => void,
 ): DecorationSet {
   const doc = state.doc;
@@ -591,7 +749,14 @@ function buildWidgetDecorSet(
           to,
           isReplace: true,
           deco: Decoration.replace({
-            widget: new NotistHtmlWidget(w.html, w.isBlock, onNavigate),
+            widget: new NotistHtmlWidget(
+              w.slotId,
+              w.html,
+              w.isBlock,
+              heightCache,
+              onBeforeEnterBlock,
+              onNavigate,
+            ),
             block: w.isBlock,
           }),
         });
@@ -601,27 +766,63 @@ function buildWidgetDecorSet(
           to,
           isReplace: true,
           deco: Decoration.replace({
-            widget: new NotistErrorWidget(w.error, w.isBlock),
+            widget: new NotistErrorWidget(
+              w.error,
+              w.isBlock,
+              onBeforeEnterBlock,
+            ),
             block: w.isBlock,
           }),
         });
       }
-    } else if (w.isBlock && (w.html !== null || w.error !== null)) {
-      // Editing inside a block widget: unfold source + attach live preview tray directly below.
-      const lineEnd = doc.lineAt(to).to;
+    } else if (w.isBlock) {
+      // Editing inside a block widget: style source lines as a monospace code card
+      // seamlessly joined with the live preview tray directly below.
+      const hasTray = w.html !== null || w.error !== null;
+      const startLine = doc.lineAt(from).number;
+      const endPos = to > from ? to - 1 : from;
+      const endLine = doc.lineAt(endPos).number;
+
+      for (let ln = startLine; ln <= endLine; ln++) {
+        const lineObj = doc.line(ln);
+        const classes = ["cm-notist-widget-source"];
+        if (ln === startLine) classes.push("cm-notist-widget-source-start");
+        if (ln === endLine) {
+          classes.push("cm-notist-widget-source-end");
+          if (!hasTray) classes.push("cm-notist-widget-source-standalone");
+        }
+        pending.push({
+          from: lineObj.from,
+          to: lineObj.from,
+          deco: Decoration.line({ class: classes.join(" ") }),
+        });
+      }
+
+      if (hasTray) {
+        const lineEnd = doc.line(endLine).to;
+        pending.push({
+          from: lineEnd,
+          to: lineEnd,
+          deco: Decoration.widget({
+            widget: new NotistLivePreviewTrayWidget(
+              w.slotId,
+              w.html,
+              w.error,
+              w.stale,
+              heightCache,
+              onNavigate,
+            ),
+            block: true,
+            side: 1,
+          }),
+        });
+      }
+    } else {
+      // Editing inside an inline widget (e.g. inline math / #expr): subtle monospace pill
       pending.push({
-        from: lineEnd,
-        to: lineEnd,
-        deco: Decoration.widget({
-          widget: new NotistLivePreviewTrayWidget(
-            w.html,
-            w.error,
-            w.stale,
-            onNavigate,
-          ),
-          block: true,
-          side: 1,
-        }),
+        from,
+        to,
+        deco: Decoration.mark({ class: "cm-notist-widget-source-inline" }),
       });
     }
   }
@@ -843,11 +1044,47 @@ const notistLivePreviewTheme = EditorView.theme({
   ".cm-notist-widget-error-inline": {
     padding: "1px 6px",
   },
-  ".cm-notist-preview-tray": {
-    margin: "4px 0 10px 0",
-    borderRadius: "8px",
-    border: "1px solid var(--border)",
+  ".cm-notist-widget-source": {
     backgroundColor: "var(--bg-chrome)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "var(--code-font-size, 13px)",
+    lineHeight: "1.6",
+    color: "var(--text-primary)",
+    borderLeft: "1px solid var(--border)",
+    borderRight: "1px solid var(--border)",
+    paddingLeft: "14px !important",
+    paddingRight: "14px !important",
+  },
+  ".cm-notist-widget-source-start": {
+    marginTop: "8px !important",
+    paddingTop: "10px !important",
+    borderTop: "1px solid var(--border)",
+    borderTopLeftRadius: "8px",
+    borderTopRightRadius: "8px",
+  },
+  ".cm-notist-widget-source-end": {
+    paddingBottom: "10px !important",
+  },
+  ".cm-notist-widget-source-standalone": {
+    marginBottom: "8px !important",
+    borderBottom: "1px solid var(--border)",
+    borderBottomLeftRadius: "8px",
+    borderBottomRightRadius: "8px",
+  },
+  ".cm-notist-widget-source-inline": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.88em",
+    backgroundColor: "var(--bg-hover)",
+    border: "1px solid var(--border-subtle)",
+    borderRadius: "4px",
+    padding: "1px 4px",
+  },
+  ".cm-notist-preview-tray": {
+    margin: "0 0 10px 0",
+    borderRadius: "0 0 8px 8px",
+    border: "1px solid var(--border)",
+    borderTop: "1px solid var(--border-subtle)",
+    backgroundColor: "var(--bg-canvas)",
     overflow: "hidden",
   },
   ".cm-notist-preview-tray-stale": {
@@ -855,13 +1092,16 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-preview-tray-header": {
     fontSize: "11px",
-    fontFamily: "var(--font-mono)",
+    fontFamily: "var(--font-ui)",
+    fontWeight: "500",
+    letterSpacing: "0.01em",
     color: "var(--text-muted)",
-    padding: "4px 10px",
+    backgroundColor: "var(--bg-chrome)",
+    padding: "4px 14px",
     borderBottom: "1px solid var(--border-subtle)",
   },
   ".cm-notist-preview-tray-body": {
-    padding: "10px 14px",
+    padding: "12px 14px",
   },
   ".cm-notist-preview-tray-error": {
     fontFamily: "var(--font-mono)",
@@ -876,6 +1116,14 @@ const notistLivePreviewTheme = EditorView.theme({
 export function createNotistLivePreviewExtension(
   options: NotistPreviewOptions,
 ): Extension {
+  const heightCache = new Map<number, number>();
+  let pendingAnchor: ScrollAnchor | null = null;
+  let lastKeyAnchor: (ScrollAnchor & { time: number }) | null = null;
+
+  const setPendingAnchor = (pos: number, relTop: number) => {
+    pendingAnchor = { pos, relTop };
+  };
+
   const decorField = StateField.define<DecorFieldState>({
     create: () => ({ version: 0, decors: [] }),
     update(prev, tr) {
@@ -887,7 +1135,10 @@ export function createNotistLivePreviewExtension(
         };
       }
       for (const effect of tr.effects) {
-        if (effect.is(setDecorsEffect) && effect.value.version >= next.version) {
+        if (
+          effect.is(setDecorsEffect) &&
+          effect.value.version >= next.version
+        ) {
           next = effect.value;
         }
       }
@@ -955,6 +1206,8 @@ export function createNotistLivePreviewExtension(
       buildWidgetDecorSet(
         state,
         state.field(widgetField).widgets,
+        heightCache,
+        setPendingAnchor,
         options.onNavigate,
       ),
   );
@@ -965,11 +1218,70 @@ export function createNotistLivePreviewExtension(
       private destroyed = false;
       private widgetTimer: number | null = null;
       private unsubscribeDep: (() => void) | null = null;
+      private readonly onMouseDownCapture: (e: MouseEvent) => void;
+      private readonly onKeyDownCapture: (e: KeyboardEvent) => void;
 
       constructor(private readonly view: EditorView) {
         this.unsubscribeDep = options.client.onDependencyChanged(() => {
           this.scheduleWidgets(this.docVersion, 0);
         });
+
+        // Capture the clicked line's viewport Y BEFORE CodeMirror moves the
+        // selection and collapses an expanded block widget above it.
+        this.onMouseDownCapture = (e: MouseEvent) => {
+          const target = e.target as HTMLElement | null;
+          if (
+            target?.closest(
+              ".cm-notist-block-widget, .cm-notist-widget-error-block, .cm-notist-preview-tray",
+            )
+          ) {
+            return;
+          }
+          const widgets = this.view.state.field(widgetField).widgets;
+          const activeSlots = getActiveBlockSlots(this.view.state, widgets);
+          if (activeSlots.length === 0) return;
+
+          const clickPos = this.view.posAtCoords({
+            x: e.clientX,
+            y: e.clientY,
+          });
+          if (clickPos === null) return;
+
+          // Only anchor when clicking outside the currently active block widget
+          const insideActive = widgets.some(
+            (w) =>
+              w.isBlock &&
+              activeSlots.includes(w.slotId) &&
+              clickPos >= w.from &&
+              clickPos <= w.to,
+          );
+          if (insideActive) return;
+
+          const relTop = getRelTopForPos(this.view, clickPos);
+          setPendingAnchor(clickPos, relTop);
+        };
+
+        this.onKeyDownCapture = (e: KeyboardEvent) => {
+          if (
+            e.key !== "ArrowUp" &&
+            e.key !== "ArrowDown" &&
+            e.key !== "PageUp" &&
+            e.key !== "PageDown" &&
+            e.key !== "Home" &&
+            e.key !== "End"
+          ) {
+            return;
+          }
+          const head = this.view.state.selection.main.head;
+          lastKeyAnchor = {
+            pos: head,
+            relTop: getRelTopForPos(this.view, head),
+            time: performance.now(),
+          };
+        };
+
+        view.dom.addEventListener("mousedown", this.onMouseDownCapture, true);
+        view.dom.addEventListener("keydown", this.onKeyDownCapture, true);
         this.triggerHotPath(view.state.doc.toString(), true);
       }
 
@@ -977,6 +1289,55 @@ export function createNotistLivePreviewExtension(
         if (update.docChanged) {
           this.docVersion += 1;
           this.triggerHotPath(update.state.doc.toString(), false);
+        }
+
+        const prevActive = getActiveBlockSlots(
+          update.startState,
+          update.startState.field(widgetField).widgets,
+        );
+        const nextActive = getActiveBlockSlots(
+          update.state,
+          update.state.field(widgetField).widgets,
+        );
+
+        if (!sameSlotList(prevActive, nextActive)) {
+          let anchor = pendingAnchor;
+          pendingAnchor = null;
+
+          if (
+            !anchor &&
+            lastKeyAnchor &&
+            performance.now() - lastKeyAnchor.time < 120
+          ) {
+            const newHead = update.state.selection.main.head;
+            const scrollerHeight = update.view.scrollDOM.clientHeight;
+            const clampedRelTop = Math.max(
+              24,
+              Math.min(scrollerHeight - 48, lastKeyAnchor.relTop),
+            );
+            anchor = { pos: newHead, relTop: clampedRelTop };
+            lastKeyAnchor = null;
+          }
+
+          if (anchor) {
+            const targetAnchor = anchor;
+            const applyScrollAnchor = () => {
+              update.view.requestMeasure({
+                read(v) {
+                  const currentRelTop = getRelTopForPos(v, targetAnchor.pos);
+                  return currentRelTop - targetAnchor.relTop;
+                },
+                write(delta, v) {
+                  if (Math.abs(delta) >= 1) {
+                    v.scrollDOM.scrollTop += delta;
+                  }
+                },
+              });
+            };
+            applyScrollAnchor();
+          }
+        } else if (update.selectionSet) {
+          pendingAnchor = null;
         }
       }
 
@@ -1026,6 +1387,16 @@ export function createNotistLivePreviewExtension(
           window.clearTimeout(this.widgetTimer);
           this.widgetTimer = null;
         }
+        this.view.dom.removeEventListener(
+          "mousedown",
+          this.onMouseDownCapture,
+          true,
+        );
+        this.view.dom.removeEventListener(
+          "keydown",
+          this.onKeyDownCapture,
+          true,
+        );
         this.unsubscribeDep?.();
         this.unsubscribeDep = null;
       }
@@ -1037,6 +1408,20 @@ export function createNotistLivePreviewExtension(
       view.dispatch({ effects: setFocusEffect.of(true) });
     },
     blur(_event, view) {
+      const widgets = view.state.field(widgetField).widgets;
+      const activeSlots = getActiveBlockSlots(view.state, widgets);
+      if (activeSlots.length > 0) {
+        const firstActive = widgets.find(
+          (w) => w.isBlock && activeSlots.includes(w.slotId),
+        );
+        if (firstActive) {
+          const anchorPos = Math.max(
+            0,
+            Math.min(firstActive.from, view.state.doc.length),
+          );
+          setPendingAnchor(anchorPos, getRelTopForPos(view, anchorPos));
+        }
+      }
       view.dispatch({ effects: setFocusEffect.of(false) });
     },
   });

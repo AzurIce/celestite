@@ -46,9 +46,38 @@ const execFileAsync = promisify(execFile);
 
 const MAX_RECENT = 30;
 const MAX_PERSISTED_SESSIONS = 50;
+const MAX_DIR_WATCHERS = 128;
 const TEMP_PREFIX = ".celestite-tmp-";
 const WORKSPACE_CONFIG_DIR = ".celestite";
 const WORKSPACE_SETTINGS_FILE = "settings.json";
+
+/**
+ * Git metadata files whose changes reflect index/HEAD/ref mutations
+ * (e.g. git add, commit, reset, checkout, stash, merge, rebase, pull).
+ * Deliberately excludes `.git/objects` and `*.lock` files (like Zed).
+ */
+const GIT_METADATA_FILES = new Set([
+  "HEAD",
+  "index",
+  "packed-refs",
+  "MERGE_HEAD",
+  "REBASE_HEAD",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "FETCH_HEAD",
+  "ORIG_HEAD",
+  "shallow",
+]);
+
+/** Heavy/noisy directory segments skipped when attaching worktree dir watchers. */
+const IGNORED_WATCH_SEGMENTS = new Set([
+  ".git",
+  "node_modules",
+  "target",
+  ".direnv",
+  ".venv",
+  ".cache",
+]);
 
 function sanitizeShortcuts(raw: unknown): ShortcutMap {
   const result: ShortcutMap = { ...DEFAULT_SHORTCUTS };
@@ -114,6 +143,7 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
       ...DEFAULT_WORKSPACE_SETTINGS,
       shortcuts: { ...DEFAULT_SHORTCUTS },
       scopes: [],
+      notistComponentsDir: "",
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -171,6 +201,7 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
         : DEFAULT_WORKSPACE_SETTINGS.showGitStatus,
     shortcuts: sanitizeShortcuts(obj.shortcuts),
     scopes: sanitizeScopes(obj.scopes),
+    notistComponentsDir: normalizeScopePath(obj.notistComponentsDir) ?? "",
   };
 }
 
@@ -190,6 +221,7 @@ async function loadWorkspaceSettings(
       ...DEFAULT_WORKSPACE_SETTINGS,
       shortcuts: { ...DEFAULT_SHORTCUTS },
       scopes: [],
+      notistComponentsDir: "",
     };
   }
 }
@@ -584,6 +616,32 @@ function mergeStatus(
     : current;
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
+}
+
+async function resolveGitDirs(
+  rootRealPath: string,
+): Promise<{ gitDir: string; commonDir: string } | null> {
+  try {
+    const res = await execFileAsync(
+      "git",
+      ["-C", rootRealPath, "rev-parse", "--git-dir", "--git-common-dir"],
+      { maxBuffer: 1024 * 1024, timeout: 4000 },
+    );
+    const lines = res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return null;
+    const gitDir = resolve(rootRealPath, lines[0]);
+    const commonDir = resolve(rootRealPath, lines[1] ?? lines[0]);
+    return { gitDir, commonDir };
+  } catch {
+    return null;
+  }
+}
+
 async function computeGitStatus(
   rootRealPath: string,
 ): Promise<GitStatusSnapshot> {
@@ -600,21 +658,40 @@ async function computeGitStatus(
   }
 
   let raw = "";
-  try {
-    const res = await execFileAsync(
-      "git",
-      [
-        "-C",
-        rootRealPath,
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--ignored=matching",
-      ],
-      { maxBuffer: 16 * 1024 * 1024, timeout: 8000 },
-    );
-    raw = res.stdout;
-  } catch {
+  let succeeded = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await execFileAsync(
+        "git",
+        [
+          "-C",
+          rootRealPath,
+          "status",
+          "--porcelain=v1",
+          "-z",
+          "--ignored=matching",
+        ],
+        { maxBuffer: 16 * 1024 * 1024, timeout: 8000 },
+      );
+      raw = res.stdout;
+      succeeded = true;
+      break;
+    } catch (err) {
+      const stderr =
+        err && typeof err === "object" && "stderr" in err
+          ? String((err as { stderr?: unknown }).stderr ?? "")
+          : "";
+      const isLockError =
+        stderr.includes("index.lock") || stderr.includes("Unable to create");
+      if (isLockError && attempt < 2) {
+        await delay(180);
+        continue;
+      }
+      break;
+    }
+  }
+
+  if (!succeeded) {
     return { ...EMPTY_GIT_STATUS, isRepo: true };
   }
 
@@ -694,46 +771,237 @@ function findCliWorkspaceDir(): string | null {
 
 export class WorkspaceService {
   private rootRealPath: string | null = null;
-  private watcher: FSWatcher | null = null;
+  private dirWatchers = new Map<string, FSWatcher>();
+  private gitWatchers: FSWatcher[] = [];
+  private watchEpoch = 0;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private gitNotifyTimer: ReturnType<typeof setTimeout> | null = null;
   private suppressWatchUntil = 0;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
+  private gitStatusInflight: {
+    root: string;
+    promise: Promise<GitStatusSnapshot>;
+  } | null = null;
 
   private markSelfMutation(): void {
     this.suppressWatchUntil = Date.now() + 300;
   }
 
+  private scheduleWorkspaceChanged(): void {
+    // Full workspace refresh already includes git status, so cancel any git-only timer.
+    if (this.gitNotifyTimer) {
+      clearTimeout(this.gitNotifyTimer);
+      this.gitNotifyTimer = null;
+    }
+    if (this.notifyTimer) clearTimeout(this.notifyTimer);
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null;
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED);
+      }
+    }, 220);
+  }
+
+  private scheduleGitChanged(): void {
+    // If a full workspace change is already queued, it will refresh git too.
+    if (this.notifyTimer) return;
+    if (this.gitNotifyTimer) clearTimeout(this.gitNotifyTimer);
+    this.gitNotifyTimer = setTimeout(() => {
+      this.gitNotifyTimer = null;
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send(IPC_CHANNELS.WORKSPACE_GIT_CHANGED);
+      }
+    }, 180);
+  }
+
+  private stopGitWatchers(): void {
+    if (this.gitNotifyTimer) {
+      clearTimeout(this.gitNotifyTimer);
+      this.gitNotifyTimer = null;
+    }
+    for (const watcher of this.gitWatchers) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.gitWatchers = [];
+  }
+
   private stopWatcher(): void {
+    this.watchEpoch += 1;
     if (this.notifyTimer) {
       clearTimeout(this.notifyTimer);
       this.notifyTimer = null;
     }
-    if (this.watcher) {
-      this.watcher.close();
-      this.watcher = null;
+    for (const watcher of this.dirWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.dirWatchers.clear();
+    this.stopGitWatchers();
+  }
+
+  private attachDirWatcher(relDir: string, absDir: string): void {
+    if (this.dirWatchers.has(relDir)) return;
+    try {
+      const watcher = watch(absDir, (_eventType, filename) => {
+        if (typeof filename === "string") {
+          if (filename.startsWith(TEMP_PREFIX) || filename.endsWith(".lock")) {
+            return;
+          }
+          if (filename === ".git") {
+            // Handle `git init` inside an open vault while letting git watchers handle `.git` internals
+            if (
+              relDir === "" &&
+              this.gitWatchers.length === 0 &&
+              this.rootRealPath
+            ) {
+              void this.startGitWatchers(this.rootRealPath, this.watchEpoch);
+              this.scheduleGitChanged();
+            }
+            return;
+          }
+        }
+        if (Date.now() < this.suppressWatchUntil) return;
+        this.scheduleWorkspaceChanged();
+      });
+      watcher.on("error", () => {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors
+        }
+        if (this.dirWatchers.get(relDir) === watcher) {
+          this.dirWatchers.delete(relDir);
+        }
+      });
+      this.dirWatchers.set(relDir, watcher);
+    } catch {
+      // Ignore transient ENOENT / ENOSPC on individual directory watch
+    }
+  }
+
+  private async startGitWatchers(
+    rootPath: string,
+    expectedEpoch: number,
+  ): Promise<void> {
+    this.stopGitWatchers();
+    const dirs = await resolveGitDirs(rootPath);
+    if (!dirs || this.watchEpoch !== expectedEpoch) return;
+
+    const addGitWatcher = (
+      targetDir: string,
+      options: { recursive?: boolean },
+      filter: (filename: string | null) => boolean,
+    ) => {
+      const create = (recursive: boolean): FSWatcher | null => {
+        try {
+          const watcher = watch(
+            targetDir,
+            recursive ? { recursive: true } : undefined,
+            (_eventType, filename) => {
+              const name = typeof filename === "string" ? filename : null;
+              if (name && (name.endsWith(".lock") || name.includes(".lock"))) {
+                return;
+              }
+              if (!filter(name)) return;
+              this.scheduleGitChanged();
+            },
+          );
+          watcher.on("error", () => {
+            try {
+              watcher.close();
+            } catch {
+              // Ignore close errors
+            }
+            this.gitWatchers = this.gitWatchers.filter((w) => w !== watcher);
+          });
+          return watcher;
+        } catch {
+          return null;
+        }
+      };
+
+      const watcher =
+        (options.recursive ? create(true) : null) ?? create(false);
+      if (watcher) {
+        this.gitWatchers.push(watcher);
+      }
+    };
+
+    // 1. Watch `.git` root for HEAD / index / packed-refs / merge & rebase state
+    addGitWatcher(dirs.gitDir, { recursive: false }, (name) => {
+      if (!name) return true;
+      return GIT_METADATA_FILES.has(name);
+    });
+
+    // 2. Watch `refs/heads` for commits / branch switches / pulls (never `.git/objects`)
+    const refsDirs = new Set<string>([join(dirs.commonDir, "refs", "heads")]);
+    if (dirs.gitDir !== dirs.commonDir) {
+      refsDirs.add(join(dirs.gitDir, "refs", "heads"));
+    }
+    for (const refsDir of refsDirs) {
+      if (await isDirectory(refsDir)) {
+        if (this.watchEpoch !== expectedEpoch) return;
+        addGitWatcher(refsDir, { recursive: true }, () => true);
+      }
     }
   }
 
   private startWatcher(rootPath: string): void {
     this.stopWatcher();
-    try {
-      this.watcher = watch(rootPath, (_eventType, filename) => {
-        if (Date.now() < this.suppressWatchUntil) return;
-        if (typeof filename === "string" && filename.startsWith(TEMP_PREFIX)) {
-          return;
+    const epoch = this.watchEpoch;
+    this.attachDirWatcher("", rootPath);
+    void this.startGitWatchers(rootPath, epoch);
+  }
+
+  async setWatchedDirs(relDirs: readonly string[]): Promise<void> {
+    const root = this.rootRealPath;
+    if (!root) return;
+    const expectedEpoch = this.watchEpoch;
+
+    const desired = new Set<string>([""]);
+    for (const raw of relDirs) {
+      const normalized = normalizeScopePath(raw);
+      if (!normalized) continue;
+      if (
+        normalized.split("/").some((seg) => IGNORED_WATCH_SEGMENTS.has(seg))
+      ) {
+        continue;
+      }
+      desired.add(normalized);
+      if (desired.size >= MAX_DIR_WATCHERS) break;
+    }
+
+    for (const [dir, watcher] of Array.from(this.dirWatchers.entries())) {
+      if (!desired.has(dir)) {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors
         }
-        if (this.notifyTimer) clearTimeout(this.notifyTimer);
-        this.notifyTimer = setTimeout(() => {
-          for (const win of BrowserWindow.getAllWindows()) {
-            win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED);
-          }
-        }, 300);
-      });
-      this.watcher.on("error", () => {
-        this.stopWatcher();
-      });
-    } catch {
-      this.watcher = null;
+        this.dirWatchers.delete(dir);
+      }
+    }
+
+    for (const relDir of desired) {
+      if (this.watchEpoch !== expectedEpoch) return;
+      if (this.dirWatchers.has(relDir)) continue;
+      try {
+        const absDir = await resolveInsideRoot(root, relDir, true);
+        if (this.watchEpoch !== expectedEpoch) return;
+        if (await isDirectory(absDir)) {
+          if (this.watchEpoch !== expectedEpoch) return;
+          this.attachDirWatcher(relDir, absDir);
+        }
+      } catch {
+        // Ignore deleted or invalid directories
+      }
     }
   }
 
@@ -897,8 +1165,18 @@ export class WorkspaceService {
   }
 
   async getGitStatus(): Promise<GitStatusSnapshot> {
-    if (!this.rootRealPath) return EMPTY_GIT_STATUS;
-    return computeGitStatus(this.rootRealPath);
+    const root = this.rootRealPath;
+    if (!root) return EMPTY_GIT_STATUS;
+    if (this.gitStatusInflight && this.gitStatusInflight.root === root) {
+      return this.gitStatusInflight.promise;
+    }
+    const promise = computeGitStatus(root).finally(() => {
+      if (this.gitStatusInflight?.promise === promise) {
+        this.gitStatusInflight = null;
+      }
+    });
+    this.gitStatusInflight = { root, promise };
+    return promise;
   }
 
   async saveSettings(settings: WorkspaceSettings): Promise<void> {
@@ -1031,6 +1309,10 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
       void service.saveWorkspaceState(rootPath, state);
     },
   );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_WATCH_DIRS,
+    (_event, relDirs: string[]) => service.setWatchedDirs(relDirs),
+  );
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, (_event, relFolder: string) =>
     service.listDir(relFolder),
   );
@@ -1078,6 +1360,12 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
   ".ogg": "video/ogg",
   ".mov": "video/quicktime",
   ".mkv": "video/x-matroska",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".cjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
 };
 
 function getMimeType(absPath: string): string {

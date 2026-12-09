@@ -44,18 +44,18 @@ const BINARY_MEDIA_EXTENSIONS = new Set<string>([
  */
 export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
   {
-    id: "markdown",
-    label: "Markdown",
-    role: "default",
-    extensions: ["md", "markdown"],
-    render: (ctx) => <MarkdownEditor ctx={ctx} />,
-  },
-  {
     id: "notist",
     label: "Notist",
-    role: "option",
+    role: "default",
     extensions: ["md", "markdown", "not"],
     render: (ctx) => <NotistEditor ctx={ctx} />,
+  },
+  {
+    id: "markdown",
+    label: "Markdown",
+    role: "option",
+    extensions: ["md", "markdown"],
+    render: (ctx) => <MarkdownEditor ctx={ctx} />,
   },
   {
     id: "image",

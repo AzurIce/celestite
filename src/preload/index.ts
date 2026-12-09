@@ -35,6 +35,15 @@ const api: CelestiteApi = {
       ipcRenderer.off(IPC_CHANNELS.WORKSPACE_CHANGED, handler);
     };
   },
+  onGitChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IPC_CHANNELS.WORKSPACE_GIT_CHANGED, handler);
+    return () => {
+      ipcRenderer.off(IPC_CHANNELS.WORKSPACE_GIT_CHANGED, handler);
+    };
+  },
+  setWatchedDirs: (relDirs) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WATCH_DIRS, relDirs),
   listDir: (relFolder) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, relFolder),
   statFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_STAT_FILE, relPath),

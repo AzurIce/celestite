@@ -377,14 +377,37 @@ export function createWorkspaceState() {
     return undefined;
   };
 
+  let gitRefreshInflight: Promise<void> | null = null;
+  let gitRefreshPending = false;
+
   const refreshGitStatus = async (): Promise<void> => {
-    if (!rootPath()) return;
-    try {
-      const next = await window.celestite.getGitStatus();
-      setGitStatus(next);
-    } catch {
-      // Ignore transient git errors (e.g. index.lock during external git command)
+    const expectedRoot = rootPath();
+    if (!expectedRoot) return;
+    if (gitRefreshInflight) {
+      gitRefreshPending = true;
+      return gitRefreshInflight;
     }
+
+    const run = (async () => {
+      do {
+        gitRefreshPending = false;
+        const activeRoot = rootPath();
+        if (!activeRoot) break;
+        try {
+          const next = await window.celestite.getGitStatus();
+          if (rootPath() === activeRoot) {
+            setGitStatus(next);
+          }
+        } catch {
+          // Ignore transient git errors (e.g. index.lock during external git command)
+        }
+      } while (gitRefreshPending && rootPath() !== null);
+    })().finally(() => {
+      gitRefreshInflight = null;
+    });
+
+    gitRefreshInflight = run;
+    return run;
   };
 
   /**
@@ -559,6 +582,9 @@ export function createWorkspaceState() {
         ...snapshot.settings?.shortcuts,
       },
       scopes: snapshot.settings?.scopes ?? [],
+      notistComponentsDir: normalizeScopePath(
+        snapshot.settings?.notistComponentsDir ?? "",
+      ),
     });
     setFolders(rootFolders);
     setDocuments(() => rootDocs);
@@ -600,6 +626,10 @@ export function createWorkspaceState() {
         ? { ...current.shortcuts, ...patch.shortcuts }
         : current.shortcuts,
       scopes: patch.scopes ?? current.scopes ?? [],
+      notistComponentsDir:
+        patch.notistComponentsDir !== undefined
+          ? normalizeScopePath(patch.notistComponentsDir)
+          : current.notistComponentsDir,
     };
     setSettings(next);
     if (next.autoSave === "off") {
@@ -783,11 +813,10 @@ export function createWorkspaceState() {
     setScopeTreeCollapsed((prev) => !prev);
   };
 
-  const refreshFromDisk = async (): Promise<void> => {
-    if (!rootPath()) return;
-    const dirSet = new Set<string>([""]);
+  const getWatchedDirPaths = (): string[] => {
+    const dirSet = new Set<string>();
     for (const [dir, isOpen] of Object.entries(expandedFolders())) {
-      if (isOpen) dirSet.add(dir);
+      if (isOpen && dir) dirSet.add(dir);
     }
     const scopePath = activeScopePath();
     if (scopePath) {
@@ -798,10 +827,35 @@ export function createWorkspaceState() {
         dirSet.add(acc);
       }
     }
-    await Promise.all([
-      ...Array.from(dirSet).map((dir) => loadFolder(dir, true)),
-      refreshGitStatus(),
-    ]);
+    return Array.from(dirSet);
+  };
+
+  let diskRefreshInflight: Promise<void> | null = null;
+  let diskRefreshPending = false;
+
+  const refreshFromDisk = async (): Promise<void> => {
+    if (!rootPath()) return;
+    if (diskRefreshInflight) {
+      diskRefreshPending = true;
+      return diskRefreshInflight;
+    }
+
+    const run = (async () => {
+      do {
+        diskRefreshPending = false;
+        if (!rootPath()) break;
+        const dirs = ["", ...getWatchedDirPaths()];
+        await Promise.all([
+          ...dirs.map((dir) => loadFolder(dir, true)),
+          refreshGitStatus(),
+        ]);
+      } while (diskRefreshPending && rootPath() !== null);
+    })().finally(() => {
+      diskRefreshInflight = null;
+    });
+
+    diskRefreshInflight = run;
+    return run;
   };
 
   const ensureDocumentLoaded = async (docId: string): Promise<void> => {
@@ -1018,8 +1072,20 @@ export function createWorkspaceState() {
       }
       return scope;
     });
-    if (scopesChanged) {
-      void updateSettings({ scopes: nextScopes });
+    const currentCompDir = settings().notistComponentsDir;
+    const nextCompDir =
+      currentCompDir &&
+      (currentCompDir === oldPath || currentCompDir.startsWith(prefix))
+        ? rewrite(currentCompDir)
+        : currentCompDir;
+
+    if (scopesChanged || nextCompDir !== currentCompDir) {
+      void updateSettings({
+        ...(scopesChanged ? { scopes: nextScopes } : {}),
+        ...(nextCompDir !== currentCompDir
+          ? { notistComponentsDir: nextCompDir }
+          : {}),
+      });
     }
   };
 
@@ -1453,6 +1519,7 @@ export function createWorkspaceState() {
     openWorkspace,
     closeWorkspace,
     removeRecentWorkspace,
+    getWatchedDirPaths,
     refreshFromDisk,
     refreshGitStatus,
     loadFolder,

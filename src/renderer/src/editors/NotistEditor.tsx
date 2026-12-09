@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createMemo, onSettled, Show } from "solid-js";
 import { getNotistClient } from "../notist/client";
+import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
@@ -27,7 +28,10 @@ export function NotistEditor(props: NotistEditorProps) {
     return d && d.loaded ? d : undefined;
   };
 
-  const docPath = () => loadedDoc()?.id ?? "";
+  const docPath = () => {
+    const d = loadedDoc();
+    return d ? getDocPath(d) : "";
+  };
 
   const extensions = createMemo(() => {
     const tabSize = props.ctx.workspace.settings().tabSize;
