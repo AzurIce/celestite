@@ -1,12 +1,12 @@
 import { createSignal, For, Show } from "solid-js";
 import type { RecentWorkspace } from "@shared/ipc";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { PlusIcon, SettingsIcon, SidebarLeftIcon } from "../components/Icons";
+import { PlusIcon, SettingsIcon } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
 import type { WorkbenchLayout } from "./layout";
 import { withShortcutHint } from "./shortcuts";
 
-interface VaultRailProps {
+interface VaultRailSectionProps {
   workspace: WorkspaceState;
   layout: WorkbenchLayout;
   onOpenSettings: () => void;
@@ -38,7 +38,7 @@ function getVaultMonogram(name: string): string {
   return cleaned.slice(0, 2).toUpperCase();
 }
 
-export function VaultRail(props: VaultRailProps) {
+export function VaultRailSection(props: VaultRailSectionProps) {
   const [contextMenu, setContextMenu] =
     createSignal<VaultContextMenuState | null>(null);
 
@@ -81,23 +81,7 @@ export function VaultRail(props: VaultRailProps) {
   };
 
   return (
-    <nav class="dock-rail is-left vault-rail" aria-label="Vaults">
-      <div class="dock-rail-header">
-        <button
-          type="button"
-          class="icon-btn"
-          title={withShortcutHint(
-            isPrimaryOpen() ? "Hide sidebar" : "Show sidebar",
-            props.workspace.settings().shortcuts.toggleSidebar,
-          )}
-          aria-label="Toggle sidebar"
-          aria-pressed={isPrimaryOpen() ? "true" : "false"}
-          onClick={() => props.layout.togglePrimaryDock()}
-        >
-          <SidebarLeftIcon size={15} />
-        </button>
-      </div>
-
+    <div class="vault-rail-section" aria-label="Vaults">
       <div class="vault-rail-list" role="list">
         <For each={props.workspace.recentWorkspaces()}>
           {(vault) => {
@@ -166,6 +150,6 @@ export function VaultRail(props: VaultRailProps) {
           />
         )}
       </Show>
-    </nav>
+    </div>
   );
 }

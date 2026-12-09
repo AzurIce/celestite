@@ -1,11 +1,15 @@
 import { For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { SidebarLeftIcon, SidebarRightIcon } from "../components/Icons";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
+import { withShortcutHint } from "./shortcuts";
 import type { DockSide } from "./types";
 
 interface DockRailProps {
   side: DockSide;
   layout: WorkbenchLayout;
+  toggleShortcut?: string;
+  footer?: JSX.Element;
 }
 
 export function DockRail(props: DockRailProps) {
@@ -13,6 +17,8 @@ export function DockRail(props: DockRailProps) {
   const isDropActive = () =>
     props.layout.draggingViewId() !== null &&
     props.layout.dropSide() === props.side;
+  const showEmptyDropHint = () =>
+    slot().viewIds.length === 0 && props.layout.draggingViewId() !== null;
 
   const resolveDraggedViewId = (e: DragEvent): string | null => {
     const fromState = props.layout.draggingViewId();
@@ -59,25 +65,28 @@ export function DockRail(props: DockRailProps) {
       onDrop={handleRailDrop}
     >
       <div class="dock-rail-header">
-        <button
-          type="button"
-          class="icon-btn"
-          title={
-            slot().open
-              ? `Hide ${props.side} panel`
-              : `Show ${props.side} panel`
-          }
-          aria-label={`Toggle ${props.side} panel`}
-          aria-pressed={slot().open ? "true" : "false"}
-          onClick={() => props.layout.toggleDock(props.side)}
-        >
-          <Show
-            when={props.side === "left"}
-            fallback={<SidebarRightIcon size={15} />}
+        <Show when={slot().viewIds.length > 0}>
+          <button
+            type="button"
+            class="icon-btn"
+            title={withShortcutHint(
+              slot().open
+                ? `Hide ${props.side} panel`
+                : `Show ${props.side} panel`,
+              props.toggleShortcut ?? "",
+            )}
+            aria-label={`Toggle ${props.side} panel`}
+            aria-pressed={slot().open ? "true" : "false"}
+            onClick={() => props.layout.toggleDock(props.side)}
           >
-            <SidebarLeftIcon size={15} />
-          </Show>
-        </button>
+            <Show
+              when={props.side === "left"}
+              fallback={<SidebarRightIcon size={15} />}
+            >
+              <SidebarLeftIcon size={15} />
+            </Show>
+          </button>
+        </Show>
       </div>
 
       <div class="dock-rail-items">
@@ -135,7 +144,13 @@ export function DockRail(props: DockRailProps) {
             );
           }}
         </For>
+
+        <Show when={showEmptyDropHint()}>
+          <div class="dock-rail-drop-hint" aria-hidden="true" />
+        </Show>
       </div>
+
+      {props.footer}
     </nav>
   );
 }

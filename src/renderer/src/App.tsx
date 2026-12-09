@@ -20,7 +20,7 @@ import { StatusBar } from "./workbench/StatusBar";
 import { TabBar } from "./workbench/TabBar";
 import { createTabManager } from "./workbench/tabs";
 import { UnsavedDialog } from "./workbench/UnsavedDialog";
-import { VaultRail } from "./workbench/VaultRail";
+import { VaultRailSection } from "./workbench/VaultRail";
 
 interface PendingUnsavedGuard {
   docIds: string[];
@@ -458,13 +458,20 @@ export default function App() {
   return (
     <div class="workspace">
       <div class="workspace-body">
-        <VaultRail
-          workspace={workspace}
+        <DockRail
+          side="left"
           layout={layout}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onRequestAddVault={requestOpenFolder}
-          onRequestSwitchVault={requestSwitchWorkspace}
-          onRequestRemoveVault={requestRemoveVault}
+          toggleShortcut={workspace.settings().shortcuts.toggleSidebar}
+          footer={
+            <VaultRailSection
+              workspace={workspace}
+              layout={layout}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onRequestAddVault={requestOpenFolder}
+              onRequestSwitchVault={requestSwitchWorkspace}
+              onRequestRemoveVault={requestRemoveVault}
+            />
+          }
         />
 
         <DockPanel
@@ -497,10 +504,17 @@ export default function App() {
         />
 
         <Show when={hasRightViews()}>
-          <DockRail side="right" layout={layout} />
+          <DockRail
+            side="right"
+            layout={layout}
+            toggleShortcut={
+              !hasLeftViews()
+                ? workspace.settings().shortcuts.toggleSidebar
+                : undefined
+            }
+          />
         </Show>
 
-        <DockDropZone side="left" layout={layout} />
         <DockDropZone side="right" layout={layout} />
       </div>
 
