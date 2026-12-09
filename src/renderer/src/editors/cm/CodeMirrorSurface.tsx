@@ -8,11 +8,19 @@ import {
   type TextMetrics,
 } from "./extensions";
 
+export interface SurfaceLocationTarget {
+  line: number;
+  character: number;
+  seq: number;
+}
+
 interface CodeMirrorSurfaceProps {
   docId: string;
   content: string;
   extensions?: Extension[];
   class?: string;
+  targetLocation?: SurfaceLocationTarget | null;
+  onLocationConsumed?: (seq: number) => void;
   onChange: (event: TextChangeEvent) => void;
   onMetrics?: (metrics: TextMetrics) => void;
 }
@@ -27,6 +35,24 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   let view: EditorView | undefined;
   const featureCompartment = new Compartment();
   let version = 1;
+
+  const applyLocationTarget = (
+    target: SurfaceLocationTarget | null | undefined,
+  ) => {
+    if (!view || !target) return;
+    const lineNum = Math.max(
+      1,
+      Math.min(target.line + 1, view.state.doc.lines),
+    );
+    const line = view.state.doc.line(lineNum);
+    const offset = Math.min(line.to, line.from + Math.max(0, target.character));
+    view.dispatch({
+      selection: { anchor: offset },
+      effects: EditorView.scrollIntoView(offset, { y: "center" }),
+    });
+    view.focus();
+    props.onLocationConsumed?.(target.seq);
+  };
 
   onSettled(() => {
     if (!hostEl) return;
@@ -59,12 +85,21 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     });
 
     props.onMetrics?.(computeTextMetrics(view.state));
+    applyLocationTarget(props.targetLocation);
 
     return () => {
       view?.destroy();
       view = undefined;
     };
   });
+
+  createEffect(
+    () => props.targetLocation,
+    (target) => {
+      applyLocationTarget(target);
+    },
+    { defer: true },
+  );
 
   // Sync external document updates without disturbing local editing
   createEffect(

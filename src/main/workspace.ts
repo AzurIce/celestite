@@ -41,6 +41,8 @@ import {
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
+import { sanitizeLspServerOverrides } from "@shared/lsp";
+import type { LspManager } from "./lsp";
 
 const execFileAsync = promisify(execFile);
 
@@ -144,6 +146,8 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
       shortcuts: { ...DEFAULT_SHORTCUTS },
       scopes: [],
       notistComponentsDir: "",
+      lspUseDirenv: DEFAULT_WORKSPACE_SETTINGS.lspUseDirenv,
+      lspServers: {},
     };
   }
   const obj = raw as Record<string, unknown>;
@@ -202,6 +206,11 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
     shortcuts: sanitizeShortcuts(obj.shortcuts),
     scopes: sanitizeScopes(obj.scopes),
     notistComponentsDir: normalizeScopePath(obj.notistComponentsDir) ?? "",
+    lspUseDirenv:
+      typeof obj.lspUseDirenv === "boolean"
+        ? obj.lspUseDirenv
+        : DEFAULT_WORKSPACE_SETTINGS.lspUseDirenv,
+    lspServers: sanitizeLspServerOverrides(obj.lspServers),
   };
 }
 
@@ -222,6 +231,8 @@ async function loadWorkspaceSettings(
       shortcuts: { ...DEFAULT_SHORTCUTS },
       scopes: [],
       notistComponentsDir: "",
+      lspUseDirenv: DEFAULT_WORKSPACE_SETTINGS.lspUseDirenv,
+      lspServers: {},
     };
   }
 }
@@ -770,12 +781,14 @@ function findCliWorkspaceDir(): string | null {
 }
 
 export class WorkspaceService {
+  private readonly lspManager: LspManager | null;
   private rootRealPath: string | null = null;
   private dirWatchers = new Map<string, FSWatcher>();
   private gitWatchers: FSWatcher[] = [];
   private watchEpoch = 0;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private gitNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingWatchPaths = new Set<string>();
   private suppressWatchUntil = 0;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
   private gitStatusInflight: {
@@ -783,11 +796,18 @@ export class WorkspaceService {
     promise: Promise<GitStatusSnapshot>;
   } | null = null;
 
+  constructor(lspManager?: LspManager) {
+    this.lspManager = lspManager ?? null;
+  }
+
   private markSelfMutation(): void {
     this.suppressWatchUntil = Date.now() + 300;
   }
 
-  private scheduleWorkspaceChanged(): void {
+  private scheduleWorkspaceChanged(changedAbsPath?: string): void {
+    if (changedAbsPath) {
+      this.pendingWatchPaths.add(changedAbsPath);
+    }
     // Full workspace refresh already includes git status, so cancel any git-only timer.
     if (this.gitNotifyTimer) {
       clearTimeout(this.gitNotifyTimer);
@@ -796,6 +816,11 @@ export class WorkspaceService {
     if (this.notifyTimer) clearTimeout(this.notifyTimer);
     this.notifyTimer = setTimeout(() => {
       this.notifyTimer = null;
+      const changed = Array.from(this.pendingWatchPaths);
+      this.pendingWatchPaths.clear();
+      this.lspManager?.notifyWorkspaceFilesChanged(
+        changed.length > 0 ? changed : undefined,
+      );
       for (const win of BrowserWindow.getAllWindows()) {
         win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED);
       }
@@ -835,6 +860,7 @@ export class WorkspaceService {
       clearTimeout(this.notifyTimer);
       this.notifyTimer = null;
     }
+    this.pendingWatchPaths.clear();
     for (const watcher of this.dirWatchers.values()) {
       try {
         watcher.close();
@@ -868,7 +894,11 @@ export class WorkspaceService {
           }
         }
         if (Date.now() < this.suppressWatchUntil) return;
-        this.scheduleWorkspaceChanged();
+        const changedAbs =
+          typeof filename === "string" && filename
+            ? join(absDir, filename)
+            : absDir;
+        this.scheduleWorkspaceChanged(changedAbs);
       });
       watcher.on("error", () => {
         try {
@@ -1045,6 +1075,8 @@ export class WorkspaceService {
       this.sessionWriteQueue.then(() => loadWorkspaceSessionState(real)),
     ]);
 
+    await this.lspManager?.setWorkspace(real, settings);
+
     return {
       rootPath: real,
       name: entry.name,
@@ -1096,6 +1128,7 @@ export class WorkspaceService {
   async closeWorkspace(): Promise<void> {
     this.stopWatcher();
     this.rootRealPath = null;
+    await this.lspManager?.clearWorkspace();
     const state = await loadPersistedState();
     await savePersistedState({
       lastOpened: null,
@@ -1190,6 +1223,7 @@ export class WorkspaceService {
     try {
       await writeFile(tmp, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
       await rename(tmp, target);
+      this.lspManager?.updateSettings(clean);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw err;
@@ -1223,6 +1257,7 @@ export class WorkspaceService {
     try {
       await writeFile(tmp, content, "utf8");
       await rename(tmp, abs);
+      this.lspManager?.notifyWorkspaceFilesChanged([abs]);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw err;
@@ -1234,6 +1269,7 @@ export class WorkspaceService {
     this.markSelfMutation();
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, "", { encoding: "utf8", flag: "wx" });
+    this.lspManager?.notifyWorkspaceFilesChanged([abs]);
   }
 
   async createDirectory(relPath: string): Promise<void> {
@@ -1259,6 +1295,7 @@ export class WorkspaceService {
     this.markSelfMutation();
     await mkdir(dirname(newAbs), { recursive: true });
     await rename(oldAbs, newAbs);
+    this.lspManager?.notifyWorkspaceFilesChanged([oldAbs, newAbs]);
   }
 
   async deleteEntry(relPath: string): Promise<void> {
@@ -1269,6 +1306,7 @@ export class WorkspaceService {
     } catch {
       await rm(abs, { recursive: true });
     }
+    this.lspManager?.notifyWorkspaceFilesChanged([abs]);
   }
 
   dispose(): void {

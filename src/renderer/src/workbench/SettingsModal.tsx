@@ -13,11 +13,18 @@ import {
   type ThemePreference,
 } from "@shared/ipc";
 import {
+  DEFAULT_LSP_SERVERS,
+  resolveLspServerConfigs,
+  type LspServerConfig,
+  type LspServerOverride,
+} from "@shared/lsp";
+import {
   CheckIcon,
   CloseIcon,
   FolderIcon,
   ResetIcon,
 } from "../components/Icons";
+import { getLspClient } from "../lsp/client";
 import { normalizeScopePath, type WorkspaceState } from "../store/workspace";
 import {
   eventToShortcut,
@@ -31,17 +38,61 @@ import {
 
 interface SettingsModalProps {
   workspace: WorkspaceState;
+  initialSection?: SettingsSection;
+  onOpenLspLogs?: (serverId: string | null) => void;
   onClose: () => void;
 }
 
-type SettingsSection = "appearance" | "editor" | "files" | "shortcuts";
+export type SettingsSection =
+  "appearance" | "editor" | "files" | "lsp" | "shortcuts";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "editor", label: "Editor" },
   { id: "files", label: "Files" },
+  { id: "lsp", label: "Language Servers" },
   { id: "shortcuts", label: "Shortcuts" },
 ];
+
+function parseCommandLine(
+  raw: string,
+): { command: string; args: string[] } | null {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+  if (tokens.length === 0) return null;
+  return { command: tokens[0], args: tokens.slice(1) };
+}
+
+function formatCommandLine(command: string, args: readonly string[]): string {
+  const quoteIfNeeded = (tok: string) =>
+    /\s/.test(tok) ? `"${tok.replace(/"/g, '\\"')}"` : tok;
+  return [command, ...args].map(quoteIfNeeded).join(" ");
+}
 
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
   { value: "system", label: "System" },
@@ -59,7 +110,14 @@ const AUTO_SAVE_OPTIONS: { value: AutoSaveMode; label: string }[] = [
 ];
 
 export function SettingsModal(props: SettingsModalProps) {
-  const [section, setSection] = createSignal<SettingsSection>("appearance");
+  const lspClient = getLspClient();
+  const [section, setSection] = createSignal<SettingsSection>(
+    props.initialSection ?? "appearance",
+  );
+  const [newServerName, setNewServerName] = createSignal("");
+  const [newServerExts, setNewServerExts] = createSignal("");
+  const [newServerCmd, setNewServerCmd] = createSignal("");
+  const [newServerError, setNewServerError] = createSignal<string | null>(null);
   const [recordingAction, setRecordingAction] =
     createSignal<ShortcutActionId | null>(null);
   const [recordingHint, setRecordingHint] = createSignal<string | null>(null);
@@ -158,6 +216,87 @@ export function SettingsModal(props: SettingsModalProps) {
   });
 
   const s = () => props.workspace.settings();
+  const resolvedLspServers = createMemo(() =>
+    resolveLspServerConfigs(s().lspServers),
+  );
+
+  const updateLspOverride = (
+    serverId: string,
+    patch: Partial<LspServerOverride>,
+  ) => {
+    const current = { ...(s().lspServers ?? {}) };
+    const existing = current[serverId] ?? {};
+    current[serverId] = { ...existing, ...patch };
+    void props.workspace.updateSettings({ lspServers: current });
+  };
+
+  const resetOrRemoveLspServer = (server: LspServerConfig) => {
+    const current = { ...(s().lspServers ?? {}) };
+    delete current[server.id];
+    void props.workspace.updateSettings({ lspServers: current });
+  };
+
+  const commitLspCommand = (server: LspServerConfig, raw: string) => {
+    const parsed = parseCommandLine(raw.trim());
+    if (!parsed) return;
+    if (
+      parsed.command === server.command &&
+      parsed.args.length === server.args.length &&
+      parsed.args.every((a, i) => a === server.args[i])
+    ) {
+      return;
+    }
+    updateLspOverride(server.id, {
+      command: parsed.command,
+      args: parsed.args,
+    });
+  };
+
+  const addCustomLspServer = () => {
+    const name = newServerName().trim();
+    const exts = newServerExts()
+      .split(/[,\s]+/)
+      .map((e) => e.trim().replace(/^\./, "").toLowerCase())
+      .filter(Boolean);
+    const parsed = parseCommandLine(newServerCmd().trim());
+
+    if (!name) {
+      setNewServerError("Enter a server name");
+      return;
+    }
+    if (exts.length === 0) {
+      setNewServerError("Enter at least one file extension (e.g. go, toml)");
+      return;
+    }
+    if (!parsed) {
+      setNewServerError("Enter a command (e.g. gopls)");
+      return;
+    }
+
+    const baseId = name
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    const id = baseId || `lsp-${Date.now().toString(36)}`;
+    const existingIds = new Set(resolvedLspServers().map((item) => item.id));
+    if (existingIds.has(id)) {
+      setNewServerError(`A server with id "${id}" already exists`);
+      return;
+    }
+
+    setNewServerError(null);
+    updateLspOverride(id, {
+      name,
+      command: parsed.command,
+      args: parsed.args,
+      extensions: exts,
+      languageId: exts[0],
+      enabled: true,
+    });
+    setNewServerName("");
+    setNewServerExts("");
+    setNewServerCmd("");
+  };
   const conflicts = createMemo(() => findShortcutConflicts(s().shortcuts));
   const hasCustomizedShortcuts = createMemo(() =>
     SHORTCUT_DEFINITIONS.some((def) =>
@@ -658,6 +797,246 @@ export function SettingsModal(props: SettingsModalProps) {
                 >
                   <span class="toggle-thumb" />
                 </button>
+              </div>
+            </Show>
+
+            <Show when={section() === "lsp"}>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label">Load direnv environment</div>
+                  <div class="setting-desc">
+                    Run <code class="setting-code">direnv export json</code> in
+                    this vault when starting language servers (recommended on
+                    NixOS)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={s().lspUseDirenv ? "true" : "false"}
+                  class={{ "toggle-switch": true, "is-on": s().lspUseDirenv }}
+                  onClick={() =>
+                    void props.workspace.updateSettings({
+                      lspUseDirenv: !s().lspUseDirenv,
+                    })
+                  }
+                >
+                  <span class="toggle-thumb" />
+                </button>
+              </div>
+
+              <div class="lsp-server-list">
+                <For each={resolvedLspServers()}>
+                  {(server) => {
+                    const status = () => lspClient.statuses()[server.id];
+                    const state = () => status()?.state ?? "idle";
+                    const stateLabel = () => {
+                      if (!server.enabled) return "Disabled";
+                      switch (state()) {
+                        case "ready":
+                          return "Ready";
+                        case "starting":
+                          return "Starting…";
+                        case "unavailable":
+                          return "Not found";
+                        case "error":
+                          return "Error";
+                        default:
+                          return "Idle";
+                      }
+                    };
+                    const isBuiltIn = () =>
+                      DEFAULT_LSP_SERVERS.some((p) => p.id === server.id);
+                    const hasOverride = () =>
+                      Boolean(s().lspServers?.[server.id]);
+
+                    return (
+                      <div class="lsp-server-card">
+                        <div class="lsp-server-head">
+                          <div class="lsp-server-title-group">
+                            <span
+                              class={{
+                                "lsp-status-dot": true,
+                                "is-ready":
+                                  server.enabled && state() === "ready",
+                                "is-starting":
+                                  server.enabled && state() === "starting",
+                                "is-unavailable":
+                                  server.enabled && state() === "unavailable",
+                                "is-error":
+                                  server.enabled && state() === "error",
+                              }}
+                            />
+                            <span class="lsp-server-name">{server.name}</span>
+                            <span class="lsp-server-state">{stateLabel()}</span>
+                            <div class="lsp-ext-list">
+                              <For each={server.extensions}>
+                                {(ext) => (
+                                  <span class="lsp-ext-pill">.{ext}</span>
+                                )}
+                              </For>
+                            </div>
+                          </div>
+
+                          <div class="lsp-server-actions">
+                            <Show when={props.onOpenLspLogs}>
+                              {(openLogs) => (
+                                <button
+                                  type="button"
+                                  class="lsp-mini-btn"
+                                  title={`View logs for ${server.name}`}
+                                  onClick={() => openLogs()(server.id)}
+                                >
+                                  Logs
+                                </button>
+                              )}
+                            </Show>
+                            <Show when={server.enabled}>
+                              <button
+                                type="button"
+                                class="lsp-mini-btn"
+                                title={`Restart ${server.name}`}
+                                onClick={() =>
+                                  void lspClient.restartServer(server.id)
+                                }
+                              >
+                                Restart
+                              </button>
+                            </Show>
+                            <Show when={hasOverride()}>
+                              <button
+                                type="button"
+                                class="icon-btn shortcut-reset-btn"
+                                title={
+                                  isBuiltIn()
+                                    ? "Reset to default"
+                                    : "Remove custom server"
+                                }
+                                aria-label={
+                                  isBuiltIn()
+                                    ? `Reset ${server.name}`
+                                    : `Remove ${server.name}`
+                                }
+                                onClick={() => resetOrRemoveLspServer(server)}
+                              >
+                                <Show
+                                  when={isBuiltIn()}
+                                  fallback={<CloseIcon size={11} />}
+                                >
+                                  <ResetIcon size={12} />
+                                </Show>
+                              </button>
+                            </Show>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-label={`Enable ${server.name}`}
+                              aria-checked={server.enabled ? "true" : "false"}
+                              class={{
+                                "toggle-switch": true,
+                                "is-on": server.enabled,
+                              }}
+                              onClick={() =>
+                                updateLspOverride(server.id, {
+                                  enabled: !server.enabled,
+                                })
+                              }
+                            >
+                              <span class="toggle-thumb" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="lsp-cmd-row">
+                          <span class="lsp-cmd-label">Command</span>
+                          <input
+                            type="text"
+                            class="setting-input lsp-cmd-input"
+                            value={formatCommandLine(
+                              server.command,
+                              server.args,
+                            )}
+                            placeholder="binary --stdio"
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                commitLspCommand(server, e.currentTarget.value);
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            onBlur={(e) =>
+                              commitLspCommand(server, e.currentTarget.value)
+                            }
+                          />
+                        </div>
+
+                        <Show when={server.enabled && status()?.message}>
+                          {(msg) => (
+                            <div
+                              class={{
+                                "lsp-server-msg": true,
+                                "is-error": state() === "error",
+                              }}
+                            >
+                              {msg()}
+                            </div>
+                          )}
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+
+              <div class="lsp-add-card">
+                <div class="lsp-add-title">Add custom stdio server</div>
+                <div class="lsp-add-grid">
+                  <input
+                    type="text"
+                    class="setting-input"
+                    placeholder="Name (e.g. gopls)"
+                    value={newServerName()}
+                    onInput={(e) => {
+                      setNewServerName(e.currentTarget.value);
+                      if (newServerError()) setNewServerError(null);
+                    }}
+                  />
+                  <input
+                    type="text"
+                    class="setting-input"
+                    placeholder="Extensions (e.g. go, mod)"
+                    value={newServerExts()}
+                    onInput={(e) => {
+                      setNewServerExts(e.currentTarget.value);
+                      if (newServerError()) setNewServerError(null);
+                    }}
+                  />
+                  <input
+                    type="text"
+                    class="setting-input lsp-cmd-input"
+                    placeholder="Command (e.g. gopls serve)"
+                    value={newServerCmd()}
+                    onInput={(e) => {
+                      setNewServerCmd(e.currentTarget.value);
+                      if (newServerError()) setNewServerError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addCustomLspServer();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class="lsp-mini-btn lsp-add-btn"
+                    onClick={addCustomLspServer}
+                  >
+                    Add
+                  </button>
+                </div>
+                <Show when={newServerError()}>
+                  {(err) => <div class="setting-error">{err()}</div>}
+                </Show>
               </div>
             </Show>
 

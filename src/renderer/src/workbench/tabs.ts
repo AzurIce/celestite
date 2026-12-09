@@ -7,6 +7,7 @@ import {
 } from "../store/workspace";
 import type { NoteDocument } from "../types";
 import type {
+  EditorLocationTarget,
   EditorProviderDefinition,
   EditorResolver,
   StatusItem,
@@ -23,10 +24,13 @@ export function createTabManager(
   workspace: WorkspaceState,
 ) {
   let tabSeq = 1;
+  let locationSeq = 1;
 
   const [tabs, setTabs] = createSignal<TabInstance[]>([]);
   const [activeTabId, setActiveTabId] = createSignal<string | null>(null);
   const [statusItems, setStatusItems] = createSignal<StatusItem[]>([]);
+  const [pendingLocation, setPendingLocation] =
+    createSignal<EditorLocationTarget | null>(null);
 
   let activeSaveHandler: (() => void) | null = null;
 
@@ -156,6 +160,23 @@ export function createTabManager(
 
     setTabs((prev) => [...prev, nextTab]);
     setActiveTabId(nextTab.id);
+  };
+
+  const openLocation = (relPath: string, line: number, character: number) => {
+    void workspace.ensureDocumentByPath(relPath).then((doc) => {
+      if (!doc) return;
+      openFile(doc.id, { preview: false });
+      setPendingLocation({
+        docId: doc.id,
+        line,
+        character,
+        seq: locationSeq++,
+      });
+    });
+  };
+
+  const clearPendingLocation = (seq: number) => {
+    setPendingLocation((prev) => (prev && prev.seq === seq ? null : prev));
   };
 
   const switchTabEditor = (tabId: string, editorId: string) => {
@@ -390,6 +411,9 @@ export function createTabManager(
     pinTab,
     pinTabsForDoc,
     openFile,
+    openLocation,
+    pendingLocation,
+    clearPendingLocation,
     switchTabEditor,
     cycleActiveTabEditor,
     closeTab,

@@ -1,3 +1,10 @@
+import type {
+  LspLogEntry,
+  LspNotificationEvent,
+  LspServerOverride,
+  LspServerStatus,
+} from "./lsp";
+
 export const IPC_CHANNELS = {
   PING: "app:ping",
   GET_VERSIONS: "app:get-versions",
@@ -22,6 +29,17 @@ export const IPC_CHANNELS = {
   FS_CREATE_FOLDER: "fs:create-folder",
   FS_RENAME_ENTRY: "fs:rename-entry",
   FS_DELETE_ENTRY: "fs:delete-entry",
+  LSP_LIST_STATUS: "lsp:list-status",
+  LSP_ENSURE_STARTED: "lsp:ensure-started",
+  LSP_REQUEST: "lsp:request",
+  LSP_NOTIFY: "lsp:notify",
+  LSP_RESTART: "lsp:restart",
+  LSP_STOP: "lsp:stop",
+  LSP_GET_LOGS: "lsp:get-logs",
+  LSP_CLEAR_LOGS: "lsp:clear-logs",
+  LSP_NOTIFICATION: "lsp:notification",
+  LSP_STATUS_CHANGED: "lsp:status-changed",
+  LSP_LOG: "lsp:log",
 } as const;
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -72,6 +90,10 @@ export interface WorkspaceSettings {
   scopes: VaultScope[];
   /** Vault-relative directory where Notist Web Component scripts are loaded from */
   notistComponentsDir: string;
+  /** Load vault-local direnv environment when spawning external LSP servers */
+  lspUseDirenv: boolean;
+  /** Per-server LSP configuration overrides keyed by server id */
+  lspServers: Record<string, LspServerOverride>;
 }
 
 export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
@@ -87,6 +109,8 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   shortcuts: { ...DEFAULT_SHORTCUTS },
   scopes: [],
   notistComponentsDir: "",
+  lspUseDirenv: true,
+  lspServers: {},
 };
 
 export interface AppVersions {
@@ -218,4 +242,29 @@ export interface CelestiteApi {
   createFolder: (relPath: string) => Promise<void>;
   renameEntry: (oldRelPath: string, newRelPath: string) => Promise<void>;
   deleteEntry: (relPath: string) => Promise<void>;
+  lsp: {
+    listStatus: () => Promise<LspServerStatus[]>;
+    ensureStarted: (serverId: string) => Promise<LspServerStatus>;
+    request: (
+      serverId: string,
+      method: string,
+      params?: unknown,
+    ) => Promise<unknown>;
+    notify: (
+      serverId: string,
+      method: string,
+      params?: unknown,
+    ) => Promise<void>;
+    restart: (serverId: string) => Promise<LspServerStatus>;
+    stop: (serverId: string) => Promise<void>;
+    getLogs: (serverId?: string) => Promise<LspLogEntry[]>;
+    clearLogs: (serverId?: string) => Promise<void>;
+    onNotification: (
+      listener: (event: LspNotificationEvent) => void,
+    ) => () => void;
+    onStatusChanged: (
+      listener: (status: LspServerStatus) => void,
+    ) => () => void;
+    onLog: (listener: (entry: LspLogEntry) => void) => () => void;
+  };
 }

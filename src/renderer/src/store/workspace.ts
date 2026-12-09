@@ -13,6 +13,7 @@ import {
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
+import { getLspClient } from "../lsp/client";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 
 export interface ResolvedScope extends VaultScope {
@@ -858,6 +859,25 @@ export function createWorkspaceState() {
     return run;
   };
 
+  const ensureDocumentByPath = async (
+    rawRelPath: string,
+  ): Promise<NoteDocument | undefined> => {
+    const relPath = normalizeScopePath(rawRelPath);
+    if (!relPath || !rootPath()) return undefined;
+    const find = () => documents.find((d) => getDocPath(d) === relPath);
+    const existing = find();
+    if (existing) return existing;
+
+    const parent = getParentFolder(relPath);
+    if (parent) {
+      await preloadFolderChain(parent);
+    } else {
+      await loadFolder("");
+    }
+    flush();
+    return find();
+  };
+
   const ensureDocumentLoaded = async (docId: string): Promise<void> => {
     const doc = getDocument(docId);
     if (!doc || doc.loaded) return;
@@ -1363,16 +1383,18 @@ export function createWorkspaceState() {
     const doc = getDocument(docId);
     if (!doc || !doc.loaded || !rootPath()) return false;
     const contentToSave = doc.content;
+    const relPath = getDocPath(doc);
     try {
-      await window.celestite.writeFile(getDocPath(doc), contentToSave);
+      await window.celestite.writeFile(relPath, contentToSave);
     } catch (err) {
-      console.error("Failed to save file:", getDocPath(doc), err);
+      console.error("Failed to save file:", relPath, err);
       return false;
     }
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
       if (target) target.savedContent = contentToSave;
     });
+    getLspClient().notifySaved(rootPath(), relPath, contentToSave, settings());
     void refreshGitStatus();
     return true;
   };
@@ -1523,6 +1545,7 @@ export function createWorkspaceState() {
     refreshFromDisk,
     refreshGitStatus,
     loadFolder,
+    ensureDocumentByPath,
     ensureDocumentLoaded,
     onWorkspaceSwitched,
     onWorkspaceClosed,

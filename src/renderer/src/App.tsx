@@ -1,6 +1,7 @@
 import { createEffect, createSignal, flush, onSettled, Show } from "solid-js";
 import type { WorkspaceSessionState } from "@shared/ipc";
 import { EDITOR_PROVIDERS } from "./editors";
+import { getLspClient } from "./lsp/client";
 import { getNotistClient } from "./notist/client";
 import {
   createWorkspaceState,
@@ -14,7 +15,8 @@ import { DockRail } from "./workbench/DockRail";
 import { EditorHost } from "./workbench/EditorHost";
 import { createWorkbenchLayout } from "./workbench/layout";
 import { createEditorResolver } from "./workbench/resolver";
-import { SettingsModal } from "./workbench/SettingsModal";
+import { LspLogModal } from "./workbench/LspLogModal";
+import { SettingsModal, type SettingsSection } from "./workbench/SettingsModal";
 import { matchShortcutAction } from "./workbench/shortcuts";
 import { StatusBar } from "./workbench/StatusBar";
 import { TabBar } from "./workbench/TabBar";
@@ -35,6 +37,18 @@ export default function App() {
   const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsSection, setSettingsSection] =
+    createSignal<SettingsSection>("appearance");
+  const [lspLogServerId, setLspLogServerId] = createSignal<string | null>(null);
+  const [lspLogOpen, setLspLogOpen] = createSignal(false);
+  const openSettings = (section: SettingsSection = "appearance") => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  };
+  const openLspLogs = (serverId: string | null = null) => {
+    setLspLogServerId(serverId);
+    setLspLogOpen(true);
+  };
   const [unsavedGuard, setUnsavedGuard] =
     createSignal<PendingUnsavedGuard | null>(null);
   const [sessionReady, setSessionReady] = createSignal(false);
@@ -301,6 +315,7 @@ export default function App() {
         const myEpoch = sessionRestoreEpoch;
 
         getNotistClient().resetWorkspace();
+        getLspClient().resetWorkspace();
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
 
@@ -328,6 +343,7 @@ export default function App() {
     const unsubClosed = workspace.onWorkspaceClosed(() => {
       setSessionReady(false);
       getNotistClient().resetWorkspace();
+      getLspClient().resetWorkspace();
       tabs.closeAllTabs();
     });
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
@@ -417,7 +433,7 @@ export default function App() {
         case "openSettings":
           e.preventDefault();
           e.stopPropagation();
-          setSettingsOpen(true);
+          openSettings("appearance");
           break;
         case "toggleSidebar":
           e.preventDefault();
@@ -466,7 +482,7 @@ export default function App() {
             <VaultRailSection
               workspace={workspace}
               layout={layout}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => openSettings("appearance")}
               onRequestAddVault={requestOpenFolder}
               onRequestSwitchVault={requestSwitchWorkspace}
               onRequestRemoveVault={requestRemoveVault}
@@ -518,12 +534,31 @@ export default function App() {
         <DockDropZone side="right" layout={layout} />
       </div>
 
-      <StatusBar tabs={tabs} workspace={workspace} />
+      <StatusBar
+        tabs={tabs}
+        workspace={workspace}
+        onOpenLspLogs={(serverId) => openLspLogs(serverId)}
+        onOpenLspSettings={() => openSettings("lsp")}
+      />
 
       <Show when={settingsOpen()}>
         <SettingsModal
           workspace={workspace}
+          initialSection={settingsSection()}
+          onOpenLspLogs={(serverId) => {
+            setSettingsOpen(false);
+            openLspLogs(serverId);
+          }}
           onClose={() => setSettingsOpen(false)}
+        />
+      </Show>
+
+      <Show when={lspLogOpen()}>
+        <LspLogModal
+          workspace={workspace}
+          initialServerId={lspLogServerId()}
+          onOpenSettings={() => openSettings("lsp")}
+          onClose={() => setLspLogOpen(false)}
         />
       </Show>
 

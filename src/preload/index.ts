@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { IPC_CHANNELS, type CelestiteApi } from "@shared/ipc";
+import type {
+  LspLogEntry,
+  LspNotificationEvent,
+  LspServerStatus,
+} from "@shared/lsp";
 
 const api: CelestiteApi = {
   ping: (message) => ipcRenderer.invoke(IPC_CHANNELS.PING, message),
@@ -58,6 +63,50 @@ const api: CelestiteApi = {
     ipcRenderer.invoke(IPC_CHANNELS.FS_RENAME_ENTRY, oldRelPath, newRelPath),
   deleteEntry: (relPath) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_DELETE_ENTRY, relPath),
+  lsp: {
+    listStatus: () => ipcRenderer.invoke(IPC_CHANNELS.LSP_LIST_STATUS),
+    ensureStarted: (serverId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LSP_ENSURE_STARTED, serverId),
+    request: (serverId, method, params) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LSP_REQUEST, serverId, method, params),
+    notify: (serverId, method, params) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LSP_NOTIFY, serverId, method, params),
+    restart: (serverId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LSP_RESTART, serverId),
+    stop: (serverId) => ipcRenderer.invoke(IPC_CHANNELS.LSP_STOP, serverId),
+    getLogs: (serverId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LSP_GET_LOGS, serverId),
+    clearLogs: (serverId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.LSP_CLEAR_LOGS, serverId),
+    onNotification: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: LspNotificationEvent,
+      ) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.LSP_NOTIFICATION, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.LSP_NOTIFICATION, handler);
+      };
+    },
+    onStatusChanged: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        status: LspServerStatus,
+      ) => listener(status);
+      ipcRenderer.on(IPC_CHANNELS.LSP_STATUS_CHANGED, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.LSP_STATUS_CHANGED, handler);
+      };
+    },
+    onLog: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, entry: LspLogEntry) =>
+        listener(entry);
+      ipcRenderer.on(IPC_CHANNELS.LSP_LOG, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.LSP_LOG, handler);
+      };
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld("celestite", api);

@@ -87,6 +87,13 @@ export function EditorHost(props: EditorHostProps) {
                 props.tabs.registerSaveHandler(handler);
               }
             },
+            openLocation: (relPath, line, character) => {
+              props.tabs.openLocation(relPath, line, character);
+            },
+            pendingLocation: () => props.tabs.pendingLocation(),
+            clearPendingLocation: (seq) => {
+              props.tabs.clearPendingLocation(seq);
+            },
           };
 
           return (

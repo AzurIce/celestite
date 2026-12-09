@@ -46,6 +46,15 @@ export interface TabInstance {
   preview: boolean;
 }
 
+export interface EditorLocationTarget {
+  docId: string;
+  /** 0-based line number */
+  line: number;
+  /** 0-based UTF-16 character offset */
+  character: number;
+  seq: number;
+}
+
 export interface EditorContext {
   tabId: string;
   doc: () => NoteDocument | undefined;
@@ -54,6 +63,12 @@ export interface EditorContext {
   setStatusItems: (items: StatusItem[]) => void;
   /** Optional custom save hook; defaults to workspace.saveDocument. */
   registerSaveHandler: (handler: (() => void) | null) => void;
+  /** Open a file within the current Vault and navigate to a 0-based line/character. */
+  openLocation: (relPath: string, line: number, character: number) => void;
+  /** Pending cursor navigation target if any. */
+  pendingLocation: () => EditorLocationTarget | null;
+  /** Clear a consumed pending navigation target by sequence number. */
+  clearPendingLocation: (seq: number) => void;
 }
 
 /**
