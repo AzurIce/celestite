@@ -161,12 +161,31 @@ export function FilePdfIcon(props: FileIconProps) {
   );
 }
 
+export function FileMailIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.25" y="3.25" width="11.5" height="9.5" rx="1.5" />
+      <path d="m2.75 4.25 5.25 4.25 5.25-4.25" />
+    </svg>
+  );
+}
+
 type IconRenderer = () => JSX.Element;
 
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
   md: () => <FileMarkdownIcon />,
   markdown: () => <FileMarkdownIcon />,
   pdf: () => <FilePdfIcon />,
+  eml: () => <FileMailIcon />,
   txt: () => <FileTextIcon />,
   log: () => <FileTextIcon />,
   ts: () => <FileCodeIcon />,

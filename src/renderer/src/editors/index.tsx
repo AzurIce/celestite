@@ -1,5 +1,6 @@
 import { getFileExtension } from "../store/workspace";
 import type { EditorProviderDefinition } from "../workbench/types";
+import { EmlViewer } from "./EmlViewer";
 import { ImageViewer } from "./ImageViewer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { NotistEditor } from "./NotistEditor";
@@ -22,6 +23,8 @@ const IMAGE_EXTENSIONS = [
 const VIDEO_EXTENSIONS = ["mp4", "m4v", "webm", "ogv", "mov", "mkv"] as const;
 
 const PDF_EXTENSIONS = ["pdf"] as const;
+
+const EML_EXTENSIONS = ["eml"] as const;
 
 /**
  * Binary media extensions excluded from the plain-text fallback.
@@ -84,6 +87,14 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     loadsText: false,
     extensions: PDF_EXTENSIONS,
     render: (ctx) => <PdfViewer ctx={ctx} />,
+  },
+  {
+    id: "eml",
+    label: "Email",
+    role: "default",
+    loadsText: false,
+    extensions: EML_EXTENSIONS,
+    render: (ctx) => <EmlViewer ctx={ctx} />,
   },
   {
     id: "plain-text",

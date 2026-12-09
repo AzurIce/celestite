@@ -1361,6 +1361,7 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
   ".mov": "video/quicktime",
   ".mkv": "video/x-matroska",
   ".pdf": "application/pdf",
+  ".eml": "message/rfc822",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
   ".cjs": "text/javascript; charset=utf-8",

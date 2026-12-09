@@ -28,6 +28,7 @@
     "@lezer/highlight": "^1.2.5",
     "@solidjs/web": "^2.0.0",
     "pdfjs-dist": "^6.5.438",
+    "postal-mime": "^4.2.1",
     "solid-js": "^2.0.0"
   },
   "devDependencies": {
