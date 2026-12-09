@@ -3,6 +3,7 @@ import type { EditorProviderDefinition } from "../workbench/types";
 import { ImageViewer } from "./ImageViewer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { NotistEditor } from "./NotistEditor";
+import { PdfViewer } from "./PdfViewer";
 import { PlainTextEditor } from "./PlainTextEditor";
 import { VideoViewer } from "./VideoViewer";
 
@@ -20,6 +21,8 @@ const IMAGE_EXTENSIONS = [
 
 const VIDEO_EXTENSIONS = ["mp4", "m4v", "webm", "ogv", "mov", "mkv"] as const;
 
+const PDF_EXTENSIONS = ["pdf"] as const;
+
 /**
  * Binary media extensions excluded from the plain-text fallback.
  * Note: `.svg` is intentionally NOT listed here so SVG files support
@@ -35,6 +38,7 @@ const BINARY_MEDIA_EXTENSIONS = new Set<string>([
   "ico",
   "avif",
   ...VIDEO_EXTENSIONS,
+  ...PDF_EXTENSIONS,
 ]);
 
 /**
@@ -72,6 +76,14 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     loadsText: false,
     extensions: VIDEO_EXTENSIONS,
     render: (ctx) => <VideoViewer ctx={ctx} />,
+  },
+  {
+    id: "pdf",
+    label: "PDF",
+    role: "default",
+    loadsText: false,
+    extensions: PDF_EXTENSIONS,
+    render: (ctx) => <PdfViewer ctx={ctx} />,
   },
   {
     id: "plain-text",

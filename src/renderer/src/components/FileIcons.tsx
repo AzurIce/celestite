@@ -141,11 +141,32 @@ export function FileVideoIcon(props: FileIconProps) {
   );
 }
 
+export function FilePdfIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M5.5 12V8.5h1.6a1.15 1.15 0 0 1 0 2.3H5.5" />
+      <path d="M9.6 8.5v3.5M9.6 8.5h1.4M9.6 10.25h1.15" />
+    </svg>
+  );
+}
+
 type IconRenderer = () => JSX.Element;
 
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
   md: () => <FileMarkdownIcon />,
   markdown: () => <FileMarkdownIcon />,
+  pdf: () => <FilePdfIcon />,
   txt: () => <FileTextIcon />,
   log: () => <FileTextIcon />,
   ts: () => <FileCodeIcon />,

@@ -1360,13 +1360,57 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
   ".ogg": "video/ogg",
   ".mov": "video/quicktime",
   ".mkv": "video/x-matroska",
+  ".pdf": "application/pdf",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
   ".cjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
+  ".bcmap": "application/octet-stream",
+  ".pfb": "application/octet-stream",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".icc": "application/vnd.iccprofile",
 };
+
+const PDFJS_ASSET_DIRS = new Set(["cmaps", "standard_fonts", "wasm", "iccs"]);
+
+async function resolvePdfJsAsset(relPath: string): Promise<string | null> {
+  const parts = relPath.split("/").filter(Boolean);
+  if (parts.length < 2 || !PDFJS_ASSET_DIRS.has(parts[0]!)) {
+    return null;
+  }
+  if (parts.some((seg) => seg === "." || seg === ".." || seg.includes("\\"))) {
+    return null;
+  }
+
+  const candidateRoots = [
+    join(import.meta.dirname, "../renderer/pdfjs"),
+    join(app.getAppPath(), "node_modules/pdfjs-dist"),
+    join(process.cwd(), "node_modules/pdfjs-dist"),
+  ];
+
+  for (const root of candidateRoots) {
+    const resolvedRoot = resolve(root);
+    const candidate = resolve(resolvedRoot, ...parts);
+    if (
+      candidate !== resolvedRoot &&
+      !candidate.startsWith(resolvedRoot + sep)
+    ) {
+      continue;
+    }
+    try {
+      const info = await stat(candidate);
+      if (info.isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Try next root
+    }
+  }
+  return null;
+}
 
 function getMimeType(absPath: string): string {
   return (
@@ -1377,23 +1421,46 @@ function getMimeType(absPath: string): string {
 
 /**
  * Registers the sandboxed `celestite-file://workspace/<relPath>` protocol
- * with full HTTP Range streaming support for images and videos.
+ * with full HTTP Range streaming support for images, videos, and PDFs,
+ * plus `celestite-file://pdfjs/<category>/<file>` for PDF.js CMap/font/WASM assets.
  */
 export function registerMediaProtocol(service: WorkspaceService): void {
+  const corsHeaders = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Range",
+    "Access-Control-Expose-Headers":
+      "Accept-Ranges, Content-Range, Content-Length",
+  };
+
   protocol.handle("celestite-file", async (request) => {
     try {
-      const url = new URL(request.url);
-      if (url.hostname !== "workspace") {
-        return new Response("Forbidden", { status: 403 });
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: corsHeaders,
+        });
       }
 
+      const url = new URL(request.url);
       const rawPath = url.pathname.replace(/^\/+/, "");
       const relPath = rawPath
         .split("/")
         .map((seg) => decodeURIComponent(seg))
         .join("/");
 
-      const absPath = await service.resolveWorkspaceFile(relPath);
+      let absPath: string;
+      if (url.hostname === "workspace") {
+        absPath = await service.resolveWorkspaceFile(relPath);
+      } else if (url.hostname === "pdfjs") {
+        const assetPath = await resolvePdfJsAsset(relPath);
+        if (!assetPath) {
+          return new Response("Not found", { status: 404 });
+        }
+        absPath = assetPath;
+      } else {
+        return new Response("Forbidden", { status: 403 });
+      }
       const info = await stat(absPath);
       if (!info.isFile()) {
         return new Response("Not found", { status: 404 });
@@ -1401,6 +1468,20 @@ export function registerMediaProtocol(service: WorkspaceService): void {
 
       const totalSize = info.size;
       const contentType = getMimeType(absPath);
+
+      if (request.method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Type": contentType,
+            "Content-Length": String(totalSize),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
+            ...corsHeaders,
+          },
+        });
+      }
+
       const rangeHeader = request.headers.get("range");
 
       if (rangeHeader) {
@@ -1408,7 +1489,10 @@ export function registerMediaProtocol(service: WorkspaceService): void {
         if (!match) {
           return new Response("Range Not Satisfiable", {
             status: 416,
-            headers: { "Content-Range": `bytes */${totalSize}` },
+            headers: {
+              "Content-Range": `bytes */${totalSize}`,
+              ...corsHeaders,
+            },
           });
         }
 
@@ -1426,7 +1510,10 @@ export function registerMediaProtocol(service: WorkspaceService): void {
         ) {
           return new Response("Range Not Satisfiable", {
             status: 416,
-            headers: { "Content-Range": `bytes */${totalSize}` },
+            headers: {
+              "Content-Range": `bytes */${totalSize}`,
+              ...corsHeaders,
+            },
           });
         }
 
@@ -1443,8 +1530,8 @@ export function registerMediaProtocol(service: WorkspaceService): void {
             "Content-Length": String(chunkLength),
             "Content-Range": `bytes ${start}-${end}/${totalSize}`,
             "Accept-Ranges": "bytes",
-            "Access-Control-Allow-Origin": "*",
             "Cache-Control": "no-store",
+            ...corsHeaders,
           },
         });
       }
@@ -1460,8 +1547,8 @@ export function registerMediaProtocol(service: WorkspaceService): void {
           "Content-Type": contentType,
           "Content-Length": String(totalSize),
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
+          ...corsHeaders,
         },
       });
     } catch {
