@@ -257,6 +257,28 @@ function buildTree(
   return sortNodes([...topLevelFolders, ...rootFiles]);
 }
 
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameGitStatus(a: GitStatusSnapshot, b: GitStatusSnapshot): boolean {
+  if (a === b) return true;
+  if (a.isRepo !== b.isRepo) return false;
+  if (!sameStringArray(a.ignoredDirs, b.ignoredDirs)) return false;
+  if (!sameStringArray(a.untrackedDirs, b.untrackedDirs)) return false;
+  const keysA = Object.keys(a.statuses);
+  const keysB = Object.keys(b.statuses);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a.statuses[key] !== b.statuses[key]) return false;
+  }
+  return true;
+}
+
 export function createWorkspaceState() {
   const [rootPath, setRootPath] = createSignal<string | null>(null);
   const [workspaceName, setWorkspaceName] = createSignal<string>("");
@@ -422,7 +444,7 @@ export function createWorkspaceState() {
         try {
           const next = await window.celestite.getGitStatus();
           if (rootPath() === activeRoot) {
-            setGitStatus(next);
+            setGitStatus((prev) => (sameGitStatus(prev, next) ? prev : next));
           }
         } catch {
           // Ignore transient git errors (e.g. index.lock during external git command)
@@ -478,17 +500,22 @@ export function createWorkspaceState() {
           : kept;
 
       const existingSet = new Set(filtered);
+      let addedFolder = false;
       for (const f of nextDirectFolders) {
         if (!existingSet.has(f)) {
           filtered.push(f);
+          addedFolder = true;
         }
+      }
+      if (removedFolders.length === 0 && !addedFolder) {
+        return prev;
       }
       return filtered;
     });
 
     const existingDirectDocsByPath = new Map<string, NoteDocument>();
     const removedDocIds: string[] = [];
-    const nextDocs: NoteDocument[] = [];
+    const removedDocIdSet = new Set<string>();
 
     for (const doc of documents) {
       if (
@@ -496,6 +523,7 @@ export function createWorkspaceState() {
         removedFolders.some((rf) => isSameOrDescendant(doc.folder, rf))
       ) {
         removedDocIds.push(doc.id);
+        removedDocIdSet.add(doc.id);
         continue;
       }
 
@@ -503,18 +531,17 @@ export function createWorkspaceState() {
         const docPath = getDocPath(doc);
         if (nextDirectFiles.has(docPath)) {
           existingDirectDocsByPath.set(docPath, doc);
-          nextDocs.push({ ...doc });
         } else {
           removedDocIds.push(doc.id);
+          removedDocIdSet.add(doc.id);
         }
-      } else {
-        nextDocs.push({ ...doc });
       }
     }
 
+    const addedDocs: NoteDocument[] = [];
     for (const [filePath, entry] of nextDirectFiles) {
       if (!existingDirectDocsByPath.has(filePath)) {
-        nextDocs.push({
+        addedDocs.push({
           id: `doc-${docSeq++}`,
           name: entry.name,
           folder: entry.folder,
@@ -525,7 +552,20 @@ export function createWorkspaceState() {
       }
     }
 
-    setDocuments(() => nextDocs);
+    if (removedDocIdSet.size > 0 || addedDocs.length > 0) {
+      setDocuments((draft) => {
+        if (removedDocIdSet.size > 0) {
+          for (let i = draft.length - 1; i >= 0; i--) {
+            if (removedDocIdSet.has(draft[i].id)) {
+              draft.splice(i, 1);
+            }
+          }
+        }
+        if (addedDocs.length > 0) {
+          draft.push(...addedDocs);
+        }
+      });
+    }
     loadedFolders.add(parentFolder);
 
     if (removedFolders.length > 0) {

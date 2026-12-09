@@ -48,6 +48,18 @@ interface CmViewSnapshot {
   scrollLeft: number;
 }
 
+function sameExtensionList(
+  a: readonly Extension[] | undefined,
+  b: readonly Extension[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /**
  * Unified CodeMirror 6 surface shared by all text-based editors.
  * Keeps a clean incremental change stream & Compartment extension slot so
@@ -59,6 +71,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   let view: EditorView | undefined;
   let featureCompartment = new Compartment();
   let listenerCompartment = new Compartment();
+  let appliedExtensions: Extension[] | undefined;
   let version = 1;
 
   const applyLocationTarget = (
@@ -116,13 +129,16 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       listenerCompartment = cached.listenerCompartment;
     }
 
+    const initialExtensions = props.extensions ?? [];
+    appliedExtensions = initialExtensions;
+
     const initialState = canRestoreSnapshot
       ? cached.state
       : EditorState.create({
           doc: props.content,
           extensions: [
             ...createCoreTextExtensions(),
-            featureCompartment.of(props.extensions ?? []),
+            featureCompartment.of(initialExtensions),
             listenerCompartment.of(updateListenerExt),
           ],
         });
@@ -136,7 +152,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       // Rebind dynamic compartments on restored state so callbacks point to this mounted surface
       view.dispatch({
         effects: [
-          featureCompartment.reconfigure(props.extensions ?? []),
+          featureCompartment.reconfigure(initialExtensions),
           listenerCompartment.reconfigure(updateListenerExt),
         ],
       });
@@ -244,8 +260,11 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     () => props.extensions,
     (nextExtensions) => {
       if (!view) return;
+      const resolved = nextExtensions ?? [];
+      if (sameExtensionList(appliedExtensions, resolved)) return;
+      appliedExtensions = resolved;
       view.dispatch({
-        effects: featureCompartment.reconfigure(nextExtensions ?? []),
+        effects: featureCompartment.reconfigure(resolved),
       });
     },
     { defer: true },

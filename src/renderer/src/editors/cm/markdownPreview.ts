@@ -79,8 +79,17 @@ const hideDeco = Decoration.replace({});
 const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 
+function isEditorActive(view: EditorView): boolean {
+  if (view.hasFocus) return true;
+  return (
+    typeof document !== "undefined" &&
+    !document.hasFocus() &&
+    document.activeElement === view.contentDOM
+  );
+}
+
 function isRangeTouched(view: EditorView, from: number, to: number): boolean {
-  if (!view.hasFocus) return false;
+  if (!isEditorActive(view)) return false;
   for (const range of view.state.selection.ranges) {
     if (range.from <= to && range.to >= from) {
       return true;
@@ -90,7 +99,7 @@ function isRangeTouched(view: EditorView, from: number, to: number): boolean {
 }
 
 function isLineTouched(view: EditorView, pos: number): boolean {
-  if (!view.hasFocus) return false;
+  if (!isEditorActive(view)) return false;
   const line = view.state.doc.lineAt(pos);
   return isRangeTouched(view, line.from, line.to);
 }
@@ -338,18 +347,38 @@ function buildMarkdownDecorations(view: EditorView): DecorationSet {
 const markdownLivePreviewPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
-    constructor(view: EditorView) {
+    private lastActive: boolean;
+    private destroyed = false;
+    private readonly onWindowFocus: () => void;
+
+    constructor(private readonly view: EditorView) {
+      this.lastActive = isEditorActive(view);
       this.decorations = buildMarkdownDecorations(view);
+      this.onWindowFocus = () => {
+        queueMicrotask(() => {
+          if (this.destroyed) return;
+          if (this.lastActive && !isEditorActive(this.view)) {
+            this.view.dispatch({});
+          }
+        });
+      };
+      window.addEventListener("focus", this.onWindowFocus);
     }
     update(update: ViewUpdate) {
+      const active = isEditorActive(update.view);
       if (
         update.docChanged ||
         update.viewportChanged ||
         update.selectionSet ||
-        update.focusChanged
+        active !== this.lastActive
       ) {
+        this.lastActive = active;
         this.decorations = buildMarkdownDecorations(update.view);
       }
+    }
+    destroy() {
+      this.destroyed = true;
+      window.removeEventListener("focus", this.onWindowFocus);
     }
   },
   {

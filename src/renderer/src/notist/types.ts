@@ -63,6 +63,7 @@ export interface WidgetSlot {
 }
 
 export interface EditorDocument {
+  version?: number | null;
   decors: EditorDecor[];
   widget_slots: WidgetSlot[];
 }
@@ -81,47 +82,18 @@ export interface RequiredComponent {
   tag: string;
   modulePath: string;
   name: string;
+  entryPath?: string | null;
   scriptCandidates: string[];
 }
 
 export interface PreviewWidgetsOutput {
+  version?: number | null;
   widgets: PreviewWidgetItem[];
   components: RequiredComponent[];
-  missingImports: string[];
-  missingData: string[];
 }
 
-export interface DiagnosticItem {
-  from: number;
-  to: number;
-  phase: "parse" | "type";
-  message: string;
-}
-
-export interface SymbolItem {
-  name: string;
-  detail: string | null;
-  kind: string;
-  from: number;
-  to: number;
-  children: SymbolItem[];
-}
-
-export interface DocAnalysisOutput {
-  diagnostics: DiagnosticItem[];
-  symbols: SymbolItem[];
-}
-
-export interface HoverOutput {
-  from: number;
-  to: number;
-  contents: string;
-}
-
-export interface CompletionOutput {
-  label: string;
-  kind: string;
-  detail: string | null;
-  from: number;
-  to: number;
+export interface NotistLspLivePreviewCaps {
+  protocolVersion: number;
+  editorDecor: boolean;
+  evalWidgets: boolean;
 }

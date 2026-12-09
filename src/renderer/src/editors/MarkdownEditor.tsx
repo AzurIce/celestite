@@ -3,6 +3,7 @@ import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createMemo, onSettled, Show } from "solid-js";
+import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
@@ -32,32 +33,50 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     };
   });
 
-  const extensions = createMemo(() => {
+  const docPath = createMemo(() => {
     const doc = props.ctx.doc();
-    const s = props.ctx.workspace.settings();
+    return doc ? getDocPath(doc) : "";
+  });
+
+  const lspServer = createMemo(
+    () => {
+      const s = props.ctx.workspace.settings();
+      const rootPath = props.ctx.workspace.rootPath();
+      const relPath = docPath();
+      return rootPath && relPath
+        ? lspClient.getServerForPath(relPath, s)
+        : null;
+    },
+    { equals: sameLspServerConfig },
+  );
+
+  const lspExtensions = createMemo(() => {
     const rootPath = props.ctx.workspace.rootPath();
-    const relPath = doc ? getDocPath(doc) : "";
-    const server =
-      rootPath && relPath ? lspClient.getServerForPath(relPath, s) : null;
-    const lsp =
-      rootPath && relPath && server
-        ? [
-            createLspExtension({
-              rootPath,
-              relPath,
-              server,
-              client: lspClient,
-              onOpenLocation: (targetRelPath, line, character) => {
-                props.ctx.openLocation(targetRelPath, line, character);
-              },
-            }),
-          ]
-        : [];
+    const relPath = docPath();
+    const server = lspServer();
+    if (!rootPath || !relPath || !server) return [];
+    return [
+      createLspExtension({
+        rootPath,
+        relPath,
+        server,
+        client: lspClient,
+        onOpenLocation: (targetRelPath, line, character) => {
+          props.ctx.openLocation(targetRelPath, line, character);
+        },
+      }),
+    ];
+  });
+
+  const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
+
+  const extensions = createMemo(() => {
+    const size = tabSize();
     return [
       ...baseMarkdownExtensions,
-      ...lsp,
-      EditorState.tabSize.of(s.tabSize),
-      indentUnit.of(" ".repeat(s.tabSize)),
+      ...lspExtensions(),
+      EditorState.tabSize.of(size),
+      indentUnit.of(" ".repeat(size)),
     ];
   });
 

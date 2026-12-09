@@ -21,6 +21,7 @@ import {
   type LspNotificationEvent,
   type LspServerCapabilities,
   type LspServerConfig,
+  type LspServerInfo,
   type LspServerState,
   type LspServerStatus,
 } from "@shared/lsp";
@@ -225,6 +226,10 @@ class LspServerProcess {
 
   getRecentStderr(): string {
     return this.stderrChunks.join("").trim().slice(-600);
+  }
+
+  getPid(): number | undefined {
+    return this.child.pid;
   }
 
   private rejectAllPending(err: Error): void {
@@ -438,6 +443,12 @@ class LspServerProcess {
 interface ManagedServerEntry {
   config: LspServerConfig;
   state: LspServerState;
+  resolvedCommand?: string;
+  pid?: number;
+  serverInfo?: LspServerInfo;
+  positionEncoding?: string;
+  positionEncodingExplicit?: boolean;
+  initDurationMs?: number;
   capabilities?: LspServerCapabilities;
   message?: string;
   process: LspServerProcess | null;
@@ -525,6 +536,15 @@ function summarizeCapabilities(caps?: LspServerCapabilities): string {
   }
   if (caps.definitionProvider) parts.push("definition");
   if (caps.documentSymbolProvider) parts.push("symbols");
+  const notistExp = (
+    caps.experimental as {
+      notist?: Record<string, unknown>;
+    } | null
+  )?.notist;
+  if (notistExp && typeof notistExp === "object") {
+    if (notistExp.editorDecor) parts.push("notist/editorDecor");
+    if (notistExp.evalWidgets) parts.push("notist/evalWidgets");
+  }
   const sync =
     typeof caps.textDocumentSync === "number"
       ? caps.textDocumentSync
@@ -532,6 +552,11 @@ function summarizeCapabilities(caps?: LspServerCapabilities): string {
   if (sync !== undefined) {
     parts.push(`sync=${sync === 2 ? "inc" : sync === 1 ? "full" : "none"}`);
   }
+  const enc =
+    typeof caps.positionEncoding === "string" && caps.positionEncoding
+      ? caps.positionEncoding
+      : "utf-16";
+  parts.push(`enc=${enc}`);
   return parts.join(", ") || "basic";
 }
 
@@ -544,7 +569,8 @@ function summarizeRpcParams(
   const rec = params as Record<string, unknown>;
   const td = rec.textDocument as { uri?: string; version?: number } | undefined;
   const pos = rec.position as { line?: number; character?: number } | undefined;
-  const target = td?.uri ? summarizeUri(td.uri, rootPath) : "";
+  const rawUri = td?.uri ?? (typeof rec.uri === "string" ? rec.uri : undefined);
+  const target = rawUri ? summarizeUri(rawUri, rootPath) : "";
   if (target && pos && typeof pos.line === "number") {
     return `${method} ${target}:${pos.line + 1}:${(pos.character ?? 0) + 1}`;
   }
@@ -573,6 +599,16 @@ function summarizeRpcResult(method: string, result: unknown): string {
   }
   if (method === "textDocument/documentSymbol") {
     return `${Array.isArray(result) ? result.length : 0} symbols`;
+  }
+  if (method === "notist/evalWidgets") {
+    const rec = result as { widgets?: unknown[]; components?: unknown[] };
+    const w = Array.isArray(rec.widgets) ? rec.widgets.length : 0;
+    const c = Array.isArray(rec.components) ? rec.components.length : 0;
+    return `${w} widgets, ${c} components`;
+  }
+  if (method === "notist/editorDecor") {
+    const rec = result as { decors?: unknown[] };
+    return `${Array.isArray(rec.decors) ? rec.decors.length : 0} decors`;
   }
   return "ok";
 }
@@ -692,12 +728,37 @@ export class LspManager {
     this.logs = this.logs.filter((entry) => entry.serverId !== serverId);
   }
 
+  private clearRuntimeMeta(entry: ManagedServerEntry): void {
+    entry.resolvedCommand = undefined;
+    entry.pid = undefined;
+    entry.serverInfo = undefined;
+    entry.positionEncoding = undefined;
+    entry.positionEncodingExplicit = undefined;
+    entry.initDurationMs = undefined;
+    entry.capabilities = undefined;
+  }
+
   private toStatus(entry: ManagedServerEntry): LspServerStatus {
     return {
       serverId: entry.config.id,
       name: entry.config.name,
       state: entry.state,
       command: entry.config.command,
+      args: [...entry.config.args],
+      ...(entry.resolvedCommand
+        ? { resolvedCommand: entry.resolvedCommand }
+        : {}),
+      ...(entry.pid !== undefined ? { pid: entry.pid } : {}),
+      ...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
+      ...(entry.positionEncoding
+        ? { positionEncoding: entry.positionEncoding }
+        : {}),
+      ...(entry.positionEncodingExplicit !== undefined
+        ? { positionEncodingExplicit: entry.positionEncodingExplicit }
+        : {}),
+      ...(entry.initDurationMs !== undefined
+        ? { initDurationMs: entry.initDurationMs }
+        : {}),
       ...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
       ...(entry.message ? { message: entry.message } : {}),
     };
@@ -859,7 +920,7 @@ export class LspManager {
     const startTask = (async (): Promise<LspServerStatus> => {
       entry.state = "starting";
       entry.message = undefined;
-      entry.capabilities = undefined;
+      this.clearRuntimeMeta(entry);
       this.emitStatus(entry);
 
       const env = await this.getEnvForRoot(rootPath, serverId);
@@ -889,7 +950,7 @@ export class LspManager {
         }
         entry.state = "unavailable";
         entry.message = hint;
-        entry.capabilities = undefined;
+        this.clearRuntimeMeta(entry);
         this.log(serverId, "warn", hint);
         this.emitStatus(entry);
         return this.toStatus(entry);
@@ -957,7 +1018,7 @@ export class LspManager {
               entry.state = "error";
               entry.message = err.message;
             }
-            entry.capabilities = undefined;
+            this.clearRuntimeMeta(entry);
             this.log(serverId, "error", `Spawn failed: ${entry.message}`);
             this.emitStatus(entry);
           },
@@ -972,7 +1033,7 @@ export class LspManager {
             if (spawnErr) return;
 
             entry.crashTimestamps.push(Date.now());
-            entry.capabilities = undefined;
+            this.clearRuntimeMeta(entry);
             entry.state = "error";
             const detail = stderr
               ? stderr.split(/\r?\n/).slice(-2).join(" | ")
@@ -989,9 +1050,12 @@ export class LspManager {
       );
 
       entry.process = proc;
+      entry.resolvedCommand = resolvedBin;
+      entry.pid = proc.getPid();
 
       try {
         const rootUri = pathToFileURL(rootPath).href;
+        const initStartedAt = Date.now();
         const initResult = (await proc.request(
           "initialize",
           {
@@ -1012,6 +1076,9 @@ export class LspManager {
               ? { initializationOptions: entry.config.initializationOptions }
               : {}),
             capabilities: {
+              general: {
+                positionEncodings: ["utf-16"],
+              },
               workspace: {
                 workspaceFolders: true,
                 configuration: true,
@@ -1056,7 +1123,10 @@ export class LspManager {
             },
           },
           INIT_TIMEOUT_MS,
-        )) as { capabilities?: LspServerCapabilities } | null;
+        )) as {
+          capabilities?: LspServerCapabilities;
+          serverInfo?: { name?: unknown; version?: unknown };
+        } | null;
 
         if (this.workspaceEpoch !== startEpoch || entry.process !== proc) {
           void proc.stop();
@@ -1064,7 +1134,31 @@ export class LspManager {
         }
 
         proc.notify("initialized", {});
-        entry.capabilities = initResult?.capabilities ?? {};
+        const caps = initResult?.capabilities ?? {};
+        const rawServerInfo = initResult?.serverInfo;
+        const serverInfo: LspServerInfo | undefined =
+          rawServerInfo &&
+          typeof rawServerInfo.name === "string" &&
+          rawServerInfo.name
+            ? {
+                name: rawServerInfo.name,
+                ...(typeof rawServerInfo.version === "string" &&
+                rawServerInfo.version
+                  ? { version: rawServerInfo.version }
+                  : {}),
+              }
+            : undefined;
+        const explicitEncoding =
+          typeof caps.positionEncoding === "string" &&
+          caps.positionEncoding.trim().length > 0
+            ? caps.positionEncoding.trim()
+            : undefined;
+
+        entry.capabilities = caps;
+        entry.serverInfo = serverInfo;
+        entry.positionEncoding = explicitEncoding ?? "utf-16";
+        entry.positionEncodingExplicit = Boolean(explicitEncoding);
+        entry.initDurationMs = Date.now() - initStartedAt;
         entry.state = "ready";
         entry.message = undefined;
         this.log(
@@ -1084,7 +1178,7 @@ export class LspManager {
           (spawnErr as NodeJS.ErrnoException).code === "ENOENT";
         if (!isMissingBinary) {
           entry.state = "error";
-          entry.capabilities = undefined;
+          this.clearRuntimeMeta(entry);
           entry.message =
             err instanceof Error ? err.message : "Failed to initialize LSP";
           this.log(serverId, "error", `Initialize failed: ${entry.message}`);
@@ -1121,11 +1215,13 @@ export class LspManager {
     const startedAt = Date.now();
     try {
       const result = await entry.process.request(method, params);
-      this.log(
-        serverId,
-        "rpc",
-        `→ ${label} ⇒ ${summarizeRpcResult(method, result)} (${Date.now() - startedAt}ms)`,
-      );
+      if (method !== "notist/editorDecor") {
+        this.log(
+          serverId,
+          "rpc",
+          `→ ${label} ⇒ ${summarizeRpcResult(method, result)} (${Date.now() - startedAt}ms)`,
+        );
+      }
       return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1204,7 +1300,7 @@ export class LspManager {
   private async stopEntry(entry: ManagedServerEntry): Promise<void> {
     const proc = entry.process;
     entry.process = null;
-    entry.capabilities = undefined;
+    this.clearRuntimeMeta(entry);
     entry.stopping = true;
     try {
       if (proc) {

@@ -2,6 +2,7 @@ import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createMemo, onSettled, Show } from "solid-js";
+import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
@@ -29,36 +30,61 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
 
   const lspClient = getLspClient();
 
-  const extensions = createMemo(() => {
+  const docName = createMemo(() => props.ctx.doc()?.name ?? "");
+
+  const docPath = createMemo(() => {
     const doc = props.ctx.doc();
-    const s = props.ctx.workspace.settings();
+    return doc ? getDocPath(doc) : "";
+  });
+
+  const langExtensions = createMemo(() => {
+    const name = docName();
+    return name ? resolveLanguageExtension(name) : [];
+  });
+
+  const lspServer = createMemo(
+    () => {
+      const s = props.ctx.workspace.settings();
+      const rootPath = props.ctx.workspace.rootPath();
+      const relPath = docPath();
+      return rootPath && relPath
+        ? lspClient.getServerForPath(relPath, s)
+        : null;
+    },
+    { equals: sameLspServerConfig },
+  );
+
+  const lspExtensions = createMemo(() => {
     const rootPath = props.ctx.workspace.rootPath();
-    const lang = doc ? resolveLanguageExtension(doc.name) : [];
-    const wrap = s.wordWrap ? [EditorView.lineWrapping] : [];
-    const relPath = doc ? getDocPath(doc) : "";
-    const server =
-      rootPath && relPath ? lspClient.getServerForPath(relPath, s) : null;
-    const lsp =
-      rootPath && relPath && server
-        ? [
-            createLspExtension({
-              rootPath,
-              relPath,
-              server,
-              client: lspClient,
-              onOpenLocation: (targetRelPath, line, character) => {
-                props.ctx.openLocation(targetRelPath, line, character);
-              },
-            }),
-          ]
-        : [];
+    const relPath = docPath();
+    const server = lspServer();
+    if (!rootPath || !relPath || !server) return [];
+    return [
+      createLspExtension({
+        rootPath,
+        relPath,
+        server,
+        client: lspClient,
+        onOpenLocation: (targetRelPath, line, character) => {
+          props.ctx.openLocation(targetRelPath, line, character);
+        },
+      }),
+    ];
+  });
+
+  const wordWrap = createMemo(() => props.ctx.workspace.settings().wordWrap);
+  const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
+
+  const extensions = createMemo(() => {
+    const wrap = wordWrap() ? [EditorView.lineWrapping] : [];
+    const size = tabSize();
     return [
       ...baseCodeExtensions,
-      ...lang,
+      ...langExtensions(),
       ...wrap,
-      ...lsp,
-      EditorState.tabSize.of(s.tabSize),
-      indentUnit.of(" ".repeat(s.tabSize)),
+      ...lspExtensions(),
+      EditorState.tabSize.of(size),
+      indentUnit.of(" ".repeat(size)),
     ];
   });
 

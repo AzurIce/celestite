@@ -1,7 +1,8 @@
 import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { createMemo, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, onSettled, Show } from "solid-js";
+import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { getNotistClient } from "../notist/client";
 import { getDocPath } from "../store/workspace";
@@ -19,6 +20,7 @@ interface NotistEditorProps {
 export function NotistEditor(props: NotistEditorProps) {
   const client = getNotistClient();
   const lspClient = getLspClient();
+  let lastMetrics: TextMetrics | null = null;
 
   onSettled(() => {
     return () => {
@@ -31,34 +33,52 @@ export function NotistEditor(props: NotistEditorProps) {
     return d && d.loaded ? d : undefined;
   };
 
-  const docPath = () => {
+  const docPath = createMemo(() => {
     const d = loadedDoc();
     return d ? getDocPath(d) : "";
-  };
+  });
 
-  const extensions = createMemo(() => {
-    const s = props.ctx.workspace.settings();
-    const tabSize = s.tabSize;
+  const lspServer = createMemo(
+    () => {
+      const s = props.ctx.workspace.settings();
+      const rootPath = props.ctx.workspace.rootPath();
+      const path = docPath();
+      return rootPath && path ? lspClient.getServerForPath(path, s) : null;
+    },
+    { equals: sameLspServerConfig },
+  );
+
+  // Memoize LSP extension independently so activating Live Preview once
+  // `notist lsp` becomes ready preserves the active LSP ViewPlugin without closing the doc.
+  const lspExtensions = createMemo(() => {
     const rootPath = props.ctx.workspace.rootPath();
     const path = docPath();
-    const server =
-      rootPath && path ? lspClient.getServerForPath(path, s) : null;
-    const lsp =
-      rootPath && path && server
-        ? [
-            createLspExtension({
-              rootPath,
-              relPath: path,
-              server,
-              client: lspClient,
-              onOpenLocation: (targetRelPath, line, character) => {
-                props.ctx.openLocation(targetRelPath, line, character);
-              },
-            }),
-          ]
-        : [];
+    const server = lspServer();
+    if (!rootPath || !path || !server) return [];
+    return [
+      createLspExtension({
+        rootPath,
+        relPath: path,
+        server,
+        client: lspClient,
+        onOpenLocation: (targetRelPath, line, character) => {
+          props.ctx.openLocation(targetRelPath, line, character);
+        },
+      }),
+    ];
+  });
+
+  const hasNotistLivePreview = createMemo(() => client.supportsLivePreview());
+
+  const previewExtensions = createMemo(() => {
+    const rootPath = props.ctx.workspace.rootPath();
+    const path = docPath();
+    if (!rootPath || !path || !hasNotistLivePreview()) {
+      return [];
+    }
     return [
       createNotistLivePreviewExtension({
+        rootPath,
         path,
         client,
         onNavigate: (target) => {
@@ -67,21 +87,52 @@ export function NotistEditor(props: NotistEditorProps) {
           }
         },
       }),
-      ...lsp,
-      EditorView.lineWrapping,
-      markdownEditorTheme,
-      EditorState.tabSize.of(tabSize),
-      indentUnit.of(" ".repeat(tabSize)),
     ];
   });
 
-  const handleMetrics = (m: TextMetrics) => {
+  const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
+
+  const extensions = createMemo(() => {
+    const size = tabSize();
+    return [
+      ...lspExtensions(),
+      ...previewExtensions(),
+      EditorView.lineWrapping,
+      markdownEditorTheme,
+      EditorState.tabSize.of(size),
+      indentUnit.of(" ".repeat(size)),
+    ];
+  });
+
+  const publishStatus = (m: TextMetrics) => {
     const sel = m.selectionChars > 0 ? ` (${m.selectionChars} selected)` : "";
+    const livePreview = hasNotistLivePreview();
     props.ctx.setStatusItems([
-      { id: "engine", label: "Notist IR" },
+      {
+        id: "engine",
+        label: livePreview ? "Notist LSP" : "Notist (no preview)",
+        title: livePreview
+          ? "Live Preview powered by external notist lsp"
+          : "notist lsp does not advertise notist/editorDecor + notist/evalWidgets (switch to Markdown view or update notist CLI)",
+      },
       { id: "cursor", label: `Ln ${m.line}, Col ${m.column}${sel}` },
       { id: "counts", label: `${m.totalChars} chars · ${m.totalLines} lines` },
     ]);
+  };
+
+  createEffect(
+    () => hasNotistLivePreview(),
+    () => {
+      if (lastMetrics) {
+        publishStatus(lastMetrics);
+      }
+    },
+    { defer: true },
+  );
+
+  const handleMetrics = (m: TextMetrics) => {
+    lastMetrics = m;
+    publishStatus(m);
   };
 
   const targetLocation = () => {

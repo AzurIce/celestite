@@ -54,7 +54,7 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     id: "notist",
     label: "Notist",
     role: "default",
-    extensions: ["md", "markdown", "not"],
+    extensions: ["md", "markdown"],
     render: (ctx) => <NotistEditor ctx={ctx} />,
   },
   {

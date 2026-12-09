@@ -31,6 +31,9 @@ interface TrackedOpenDoc {
   getText: () => string;
   refs: number;
   syncedReady: boolean;
+  openPromise: Promise<void>;
+  didOpenPromise: Promise<void>;
+  lastChangePromise: Promise<void>;
 }
 
 type DiagnosticsListener = (diagnostics: LspDiagnostic[]) => void;
@@ -333,14 +336,15 @@ export class LspClient {
       if (doc.serverId !== serverId || doc.syncedReady) continue;
       doc.syncedReady = true;
       doc.version += 1;
-      void window.celestite?.lsp.notify(serverId, "textDocument/didOpen", {
-        textDocument: {
-          uri: doc.uri,
-          languageId: doc.languageId,
-          version: doc.version,
-          text: doc.getText(),
-        },
-      });
+      doc.didOpenPromise =
+        window.celestite?.lsp.notify(serverId, "textDocument/didOpen", {
+          textDocument: {
+            uri: doc.uri,
+            languageId: doc.languageId,
+            version: doc.version,
+            text: doc.getText(),
+          },
+        }) ?? Promise.resolve();
     }
   }
 
@@ -357,6 +361,8 @@ export class LspClient {
     if (existing) {
       existing.refs += 1;
       existing.getText = getText;
+      await existing.openPromise;
+      await existing.didOpenPromise;
       return uri;
     }
 
@@ -369,29 +375,52 @@ export class LspClient {
       getText,
       refs: 1,
       syncedReady: false,
+      openPromise: Promise.resolve(),
+      didOpenPromise: Promise.resolve(),
+      lastChangePromise: Promise.resolve(),
     };
     this.openDocs.set(key, tracked);
 
-    const status = await window.celestite?.lsp.ensureStarted(server.id);
-    if (status) {
-      this.applyServerStatus(status);
-    }
-    if (
-      status?.state === "ready" &&
-      this.openDocs.get(key) === tracked &&
-      !tracked.syncedReady
-    ) {
-      tracked.syncedReady = true;
-      await window.celestite?.lsp.notify(server.id, "textDocument/didOpen", {
-        textDocument: {
-          uri,
-          languageId,
-          version: tracked.version,
-          text: getText(),
-        },
-      });
-    }
+    const syncTask = (async () => {
+      let status = this.getStatus(server.id);
+      if (status?.state !== "ready") {
+        status = await window.celestite?.lsp.ensureStarted(server.id);
+        if (status) {
+          this.applyServerStatus(status);
+        }
+      }
+      if (status?.state === "ready" && this.openDocs.get(key) === tracked) {
+        if (!tracked.syncedReady) {
+          tracked.syncedReady = true;
+          tracked.didOpenPromise =
+            window.celestite?.lsp.notify(server.id, "textDocument/didOpen", {
+              textDocument: {
+                uri,
+                languageId,
+                version: tracked.version,
+                text: getText(),
+              },
+            }) ?? Promise.resolve();
+        }
+        await tracked.didOpenPromise;
+      }
+    })();
+
+    tracked.openPromise = syncTask;
+    await syncTask;
     return uri;
+  }
+
+  /**
+   * Waits until `textDocument/didOpen` (and any in-flight `didChange`) has been
+   * dispatched to the main-process LSP stdio stream for `(serverId, uri)`.
+   */
+  async awaitDocumentSynced(serverId: string, uri: string): Promise<void> {
+    const tracked = this.openDocs.get(this.docKey(serverId, uri));
+    if (!tracked) return;
+    await tracked.openPromise;
+    await tracked.didOpenPromise;
+    await tracked.lastChangePromise;
   }
 
   getSyncKind(serverId: string): 0 | 1 | 2 {
@@ -407,19 +436,27 @@ export class LspClient {
     const tracked = this.openDocs.get(key);
     if (!tracked) return Promise.resolve();
     tracked.version += 1;
+    const targetVersion = tracked.version;
 
     const status = this.getStatus(serverId);
     if (status?.state !== "ready") return Promise.resolve();
 
-    return (
-      window.celestite?.lsp.notify(serverId, "textDocument/didChange", {
+    const prevChange = tracked.lastChangePromise;
+    const task = (async () => {
+      await tracked.openPromise;
+      await tracked.didOpenPromise;
+      await prevChange;
+      if (this.openDocs.get(key) !== tracked) return;
+      await window.celestite?.lsp.notify(serverId, "textDocument/didChange", {
         textDocument: {
           uri,
-          version: tracked.version,
+          version: targetVersion,
         },
         contentChanges: changes,
-      }) ?? Promise.resolve()
-    );
+      });
+    })();
+    tracked.lastChangePromise = task;
+    return task;
   }
 
   notifySaved(

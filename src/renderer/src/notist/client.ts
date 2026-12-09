@@ -1,70 +1,44 @@
+import type { LspServerStatus } from "@shared/lsp";
 import { buildWorkspaceFileUrl } from "../editors/media";
+import { getLspClient, relPathToFileUri } from "../lsp/client";
 import type {
-  WorkerRequest,
-  WorkerRequestPayload,
-  WorkerResponse,
-} from "./notist.worker";
-import type {
-  CompletionOutput,
-  DocAnalysisOutput,
   EditorDocument,
-  HoverOutput,
+  NotistLspLivePreviewCaps,
   PreviewWidgetsOutput,
   RequiredComponent,
 } from "./types";
 
-type PendingCall = {
-  resolve: (value: unknown) => void;
-  reject: (reason: Error) => void;
-};
+const NOTIST_SERVER_ID = "notist";
+const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
+
+export function extractNotistLivePreviewCaps(
+  status?: LspServerStatus,
+): NotistLspLivePreviewCaps | null {
+  if (!status || status.state !== "ready") return null;
+  const raw = status.capabilities?.experimental?.notist;
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const editorDecor = Boolean(rec.editorDecor);
+  const evalWidgets = Boolean(rec.evalWidgets);
+  if (!editorDecor && !evalWidgets) return null;
+  return {
+    protocolVersion:
+      typeof rec.protocolVersion === "number" ? rec.protocolVersion : 1,
+    editorDecor,
+    evalWidgets,
+  };
+}
 
 /**
- * Shared client managing Celestite's single Notist WASM Web Worker,
- * lazy workspace file syncing for `#import` / `read_json` / `read_text`,
- * and on-demand Web Component registration.
+ * Thin live-preview adapter over the external `notist lsp` server.
+ * Delegates `notist/editorDecor` and `notist/evalWidgets` over JSON-RPC stdio
+ * and registers required Web Components on demand in the renderer.
  */
 export class NotistClient {
-  private worker: Worker | null = null;
-  private nextId = 1;
-  private readonly pending = new Map<number, PendingCall>();
-  private readonly syncedDiskPaths = new Set<string>();
-  private readonly attemptedMissing = new Set<string>();
   private readonly loadingComponents = new Map<string, Promise<void>>();
   private componentsDir = "";
   private unsubscribeFs: (() => void) | null = null;
   private readonly changeListeners = new Set<() => void>();
-
-  private ensureWorker(): Worker {
-    if (!this.worker) {
-      const worker = new Worker(
-        new URL("./notist.worker.ts", import.meta.url),
-        {
-          type: "module",
-        },
-      );
-      worker.addEventListener(
-        "message",
-        (event: MessageEvent<WorkerResponse>) => {
-          const msg = event.data;
-          const entry = this.pending.get(msg.id);
-          if (!entry) return;
-          this.pending.delete(msg.id);
-          if (msg.ok) entry.resolve(msg.result);
-          else entry.reject(new Error(msg.error));
-        },
-      );
-      worker.addEventListener("error", (event) => {
-        const err = new Error(event.message || "Notist WASM worker error");
-        for (const entry of this.pending.values()) {
-          entry.reject(err);
-        }
-        this.pending.clear();
-      });
-      this.worker = worker;
-      this.ensureWorkspaceListener();
-    }
-    return this.worker;
-  }
 
   private ensureWorkspaceListener(): void {
     if (
@@ -75,15 +49,36 @@ export class NotistClient {
       return;
     }
     this.unsubscribeFs = window.celestite.onWorkspaceChanged(() => {
-      void this.refreshSyncedDiskFiles();
+      this.notifyDependencyChanged();
     });
   }
 
+  private notifyDependencyChanged(): void {
+    for (const listener of this.changeListeners) {
+      listener();
+    }
+  }
+
   onDependencyChanged(listener: () => void): () => void {
+    this.ensureWorkspaceListener();
     this.changeListeners.add(listener);
     return () => {
       this.changeListeners.delete(listener);
     };
+  }
+
+  /**
+   * Reactive check for whether the external `notist` LSP server is ready
+   * and advertises `notist/editorDecor` + `notist/evalWidgets`.
+   */
+  getLivePreviewCaps(): NotistLspLivePreviewCaps | null {
+    const status = getLspClient().statuses()[NOTIST_SERVER_ID];
+    return extractNotistLivePreviewCaps(status);
+  }
+
+  supportsLivePreview(): boolean {
+    const caps = this.getLivePreviewCaps();
+    return Boolean(caps?.editorDecor && caps?.evalWidgets);
   }
 
   /**
@@ -98,155 +93,78 @@ export class NotistClient {
     if (normalized === this.componentsDir) return;
     this.componentsDir = normalized;
     this.loadingComponents.clear();
-    for (const listener of this.changeListeners) {
-      listener();
-    }
+    this.notifyDependencyChanged();
   }
 
   /**
-   * Clears cached disk files and restarts the worker when switching vaults
-   * so documents and `#import` modules stay strictly isolated per vault.
+   * Clears cached component loaders when switching vaults so scripts stay
+   * isolated per vault.
    */
   resetWorkspace(): void {
-    this.syncedDiskPaths.clear();
-    this.attemptedMissing.clear();
     this.loadingComponents.clear();
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-      const err = new Error("Vault switched");
-      for (const entry of this.pending.values()) {
-        entry.reject(err);
-      }
-      this.pending.clear();
-    }
-  }
-
-  private call<T>(req: WorkerRequestPayload): Promise<T> {
-    const worker = this.ensureWorker();
-    const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, {
-        resolve: resolve as (value: unknown) => void,
-        reject,
-      });
-      worker.postMessage({ ...req, id } as WorkerRequest);
-    });
-  }
-
-  async setFile(path: string, content: string): Promise<boolean> {
-    return this.call<boolean>({ op: "setFile", path, content });
-  }
-
-  async removeFile(path: string): Promise<boolean> {
-    this.syncedDiskPaths.delete(path);
-    return this.call<boolean>({ op: "removeFile", path });
   }
 
   async parseDecor(
-    path: string,
+    rootPath: string,
+    relPath: string,
     content?: string,
   ): Promise<EditorDocument | null> {
-    return this.call<EditorDocument | null>({
-      op: "parseDecor",
-      path,
-      content,
-    });
+    if (!rootPath || !relPath || typeof window === "undefined") return null;
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+    if (!caps?.editorDecor) return null;
+
+    const uri = relPathToFileUri(rootPath, relPath);
+    try {
+      const res = await window.celestite.lsp.request(
+        NOTIST_SERVER_ID,
+        "notist/editorDecor",
+        content !== undefined ? { uri, text: content } : { uri },
+      );
+      return (res as EditorDocument | null) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**
-   * Evaluate live-preview widgets for `path`, automatically pulling any
-   * missing `.not` imports or `read_json`/`read_text` data files from the
-   * workspace and loading required Web Components.
+   * Evaluates live-preview widgets via `notist/evalWidgets` on the external
+   * `notist lsp` server and registers any required Web Components on demand.
    */
-  async evalWidgets(path: string): Promise<PreviewWidgetsOutput | null> {
-    await this.syncMissingImports(path);
-    let out = await this.call<PreviewWidgetsOutput | null>({
-      op: "evalWidgets",
-      path,
-    });
-    if (!out) return null;
+  async evalWidgets(
+    rootPath: string,
+    relPath: string,
+  ): Promise<PreviewWidgetsOutput | null> {
+    if (!rootPath || !relPath || typeof window === "undefined") return null;
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+    if (!caps?.evalWidgets) return null;
 
-    if (out.missingData.length > 0) {
-      const loadedAny = await this.loadWorkspaceFiles(out.missingData);
-      if (loadedAny) {
-        out = await this.call<PreviewWidgetsOutput | null>({
-          op: "evalWidgets",
-          path,
-        });
-        if (!out) return null;
+    const uri = relPathToFileUri(rootPath, relPath);
+    try {
+      // Ensure `textDocument/didOpen` (and any pending `didChange`) has been
+      // dispatched to `notist lsp` before requesting `notist/evalWidgets`.
+      await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
+      const res = (await window.celestite.lsp.request(
+        NOTIST_SERVER_ID,
+        "notist/evalWidgets",
+        {
+          uri,
+          render: {
+            assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
+            mathMode: "raw",
+          },
+        },
+      )) as PreviewWidgetsOutput | null;
+      if (!res) return null;
+
+      if (res.components?.length > 0) {
+        void this.ensureComponentsRegistered(res.components);
       }
-    }
 
-    if (out.components.length > 0) {
-      void this.ensureComponentsRegistered(out.components);
-    }
-
-    return out;
-  }
-
-  async analyzeDoc(path: string): Promise<DocAnalysisOutput> {
-    await this.syncMissingImports(path);
-    return this.call<DocAnalysisOutput>({ op: "analyzeDoc", path });
-  }
-
-  async hover(path: string, offset: number): Promise<HoverOutput | null> {
-    return this.call<HoverOutput | null>({ op: "hover", path, offset });
-  }
-
-  async completions(path: string, offset: number): Promise<CompletionOutput[]> {
-    return this.call<CompletionOutput[]>({ op: "completions", path, offset });
-  }
-
-  private async syncMissingImports(path: string): Promise<void> {
-    for (let depth = 0; depth < 8; depth++) {
-      const missing = await this.call<string[]>({
-        op: "listMissingImports",
-        path,
-      });
-      if (missing.length === 0) break;
-      const loadedAny = await this.loadWorkspaceFiles(missing);
-      if (!loadedAny) break;
-    }
-  }
-
-  private async loadWorkspaceFiles(relPaths: string[]): Promise<boolean> {
-    if (typeof window === "undefined" || !window.celestite) return false;
-    let loadedAny = false;
-    for (const rel of relPaths) {
-      if (this.attemptedMissing.has(rel)) continue;
-      try {
-        const text = await window.celestite.readFile(rel);
-        this.syncedDiskPaths.add(rel);
-        await this.setFile(rel, text);
-        loadedAny = true;
-      } catch {
-        this.attemptedMissing.add(rel);
-      }
-    }
-    return loadedAny;
-  }
-
-  private async refreshSyncedDiskFiles(): Promise<void> {
-    if (typeof window === "undefined" || !window.celestite) return;
-    this.attemptedMissing.clear();
-    let changed = false;
-    for (const rel of [...this.syncedDiskPaths]) {
-      try {
-        const text = await window.celestite.readFile(rel);
-        if (await this.setFile(rel, text)) {
-          changed = true;
-        }
-      } catch {
-        if (await this.removeFile(rel)) {
-          changed = true;
-        }
-      }
-    }
-    if (changed) {
-      for (const listener of this.changeListeners) {
-        listener();
-      }
+      return res;
+    } catch {
+      return null;
     }
   }
 
@@ -271,7 +189,8 @@ export class NotistClient {
   private buildComponentCandidates(comp: RequiredComponent): string[] {
     const candidates: string[] = [];
     const seen = new Set<string>();
-    const push = (relPath: string) => {
+    const push = (relPath: string | null | undefined) => {
+      if (!relPath) return;
       const clean = relPath.replace(/^\/+/, "");
       if (!clean || seen.has(clean)) return;
       seen.add(clean);
@@ -302,6 +221,9 @@ export class NotistClient {
       push(`${dir}/index.js`);
       push(`${dir}/index.mjs`);
     }
+
+    // Prefer the entryPath already verified on disk by `notist lsp`
+    push(comp.entryPath);
 
     for (const rel of comp.scriptCandidates) {
       push(rel);

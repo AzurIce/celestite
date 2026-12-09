@@ -22,6 +22,7 @@ import type {
 } from "../../notist/types";
 
 export interface NotistPreviewOptions {
+  rootPath: string;
   path: string;
   client: NotistClient;
   onNavigate?: (target: string) => void;
@@ -1217,6 +1218,30 @@ export function createNotistLivePreviewExtension(
       ),
   );
 
+  const isWindowBlurForView = (view: EditorView): boolean =>
+    typeof document !== "undefined" &&
+    !document.hasFocus() &&
+    document.activeElement === view.contentDOM;
+
+  const collapseActiveBlocksAndBlur = (view: EditorView) => {
+    if (!view.state.field(focusField)) return;
+    const widgets = view.state.field(widgetField).widgets;
+    const activeSlots = getActiveBlockSlots(view.state, widgets);
+    if (activeSlots.length > 0) {
+      const firstActive = widgets.find(
+        (w) => w.isBlock && activeSlots.includes(w.slotId),
+      );
+      if (firstActive) {
+        const anchorPos = Math.max(
+          0,
+          Math.min(firstActive.from, view.state.doc.length),
+        );
+        setPendingAnchor(anchorPos, getRelTopForPos(view, anchorPos));
+      }
+    }
+    view.dispatch({ effects: setFocusEffect.of(false) });
+  };
+
   const coordinatorPlugin = ViewPlugin.fromClass(
     class {
       private docVersion = 0;
@@ -1225,6 +1250,7 @@ export function createNotistLivePreviewExtension(
       private unsubscribeDep: (() => void) | null = null;
       private readonly onMouseDownCapture: (e: MouseEvent) => void;
       private readonly onKeyDownCapture: (e: KeyboardEvent) => void;
+      private readonly onWindowFocus: () => void;
 
       constructor(private readonly view: EditorView) {
         this.unsubscribeDep = options.client.onDependencyChanged(() => {
@@ -1285,8 +1311,37 @@ export function createNotistLivePreviewExtension(
           };
         };
 
+        // If the user returns to the window by clicking outside this editor
+        // (e.g. sidebar or another split pane), collapse the deferred focus state.
+        this.onWindowFocus = () => {
+          queueMicrotask(() => {
+            if (this.destroyed) return;
+            if (
+              document.hasFocus() &&
+              !this.view.hasFocus &&
+              this.view.state.field(focusField)
+            ) {
+              collapseActiveBlocksAndBlur(this.view);
+            }
+          });
+        };
+
         view.dom.addEventListener("mousedown", this.onMouseDownCapture, true);
         view.dom.addEventListener("keydown", this.onKeyDownCapture, true);
+        window.addEventListener("focus", this.onWindowFocus);
+
+        if (view.hasFocus && !view.state.field(focusField)) {
+          queueMicrotask(() => {
+            if (
+              !this.destroyed &&
+              this.view.hasFocus &&
+              !this.view.state.field(focusField)
+            ) {
+              this.view.dispatch({ effects: setFocusEffect.of(true) });
+            }
+          });
+        }
+
         this.triggerHotPath(view.state.doc.toString(), true);
       }
 
@@ -1349,7 +1404,7 @@ export function createNotistLivePreviewExtension(
       private triggerHotPath(content: string, immediateWidgets: boolean) {
         const version = this.docVersion;
         void options.client
-          .parseDecor(options.path, content)
+          .parseDecor(options.rootPath, options.path, content)
           .then((doc) => {
             if (this.destroyed || version !== this.docVersion || !doc) return;
             this.view.dispatch({
@@ -1357,7 +1412,7 @@ export function createNotistLivePreviewExtension(
             });
           })
           .catch(() => {
-            // Keep existing mapped decorations if worker fails transiently
+            // Keep existing mapped decorations if LSP call fails transiently
           });
 
         this.scheduleWidgets(version, immediateWidgets ? 0 : 180);
@@ -1370,7 +1425,7 @@ export function createNotistLivePreviewExtension(
         this.widgetTimer = window.setTimeout(() => {
           this.widgetTimer = null;
           void options.client
-            .evalWidgets(options.path)
+            .evalWidgets(options.rootPath, options.path)
             .then((res) => {
               if (this.destroyed || version !== this.docVersion || !res) return;
               this.view.dispatch({
@@ -1381,7 +1436,7 @@ export function createNotistLivePreviewExtension(
               });
             })
             .catch(() => {
-              // Ignore stale or transient worker errors
+              // Ignore stale or transient LSP errors
             });
         }, delayMs);
       }
@@ -1402,6 +1457,7 @@ export function createNotistLivePreviewExtension(
           this.onKeyDownCapture,
           true,
         );
+        window.removeEventListener("focus", this.onWindowFocus);
         this.unsubscribeDep?.();
         this.unsubscribeDep = null;
       }
@@ -1410,24 +1466,15 @@ export function createNotistLivePreviewExtension(
 
   const focusHandlers = EditorView.domEventHandlers({
     focus(_event, view) {
-      view.dispatch({ effects: setFocusEffect.of(true) });
+      if (!view.state.field(focusField)) {
+        view.dispatch({ effects: setFocusEffect.of(true) });
+      }
     },
     blur(_event, view) {
-      const widgets = view.state.field(widgetField).widgets;
-      const activeSlots = getActiveBlockSlots(view.state, widgets);
-      if (activeSlots.length > 0) {
-        const firstActive = widgets.find(
-          (w) => w.isBlock && activeSlots.includes(w.slotId),
-        );
-        if (firstActive) {
-          const anchorPos = Math.max(
-            0,
-            Math.min(firstActive.from, view.state.doc.length),
-          );
-          setPendingAnchor(anchorPos, getRelTopForPos(view, anchorPos));
-        }
-      }
-      view.dispatch({ effects: setFocusEffect.of(false) });
+      // Preserve active syntax/block across OS window switches so Alt-Tab /
+      // tiling WM focus changes never flash or jump the editor.
+      if (isWindowBlurForView(view)) return;
+      collapseActiveBlocksAndBlur(view);
     },
   });
 

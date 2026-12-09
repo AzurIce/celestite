@@ -116,13 +116,39 @@ export interface LspCompletionOptions {
   resolveProvider?: boolean;
 }
 
+export interface LspServerInfo {
+  name: string;
+  version?: string;
+}
+
 export interface LspServerCapabilities {
+  positionEncoding?: string;
   textDocumentSync?: LspTextDocumentSyncKind | LspTextDocumentSyncOptions;
   hoverProvider?: boolean | Record<string, unknown>;
   completionProvider?: LspCompletionOptions;
+  signatureHelpProvider?: Record<string, unknown>;
+  declarationProvider?: boolean | Record<string, unknown>;
   definitionProvider?: boolean | Record<string, unknown>;
+  typeDefinitionProvider?: boolean | Record<string, unknown>;
+  implementationProvider?: boolean | Record<string, unknown>;
+  referencesProvider?: boolean | Record<string, unknown>;
+  documentHighlightProvider?: boolean | Record<string, unknown>;
   documentSymbolProvider?: boolean | Record<string, unknown>;
+  codeActionProvider?: boolean | Record<string, unknown>;
+  codeLensProvider?: boolean | Record<string, unknown>;
+  documentLinkProvider?: boolean | Record<string, unknown>;
+  documentFormattingProvider?: boolean | Record<string, unknown>;
+  documentRangeFormattingProvider?: boolean | Record<string, unknown>;
+  renameProvider?: boolean | Record<string, unknown>;
+  foldingRangeProvider?: boolean | Record<string, unknown>;
+  selectionRangeProvider?: boolean | Record<string, unknown>;
+  semanticTokensProvider?: Record<string, unknown>;
+  inlayHintProvider?: boolean | Record<string, unknown>;
+  diagnosticProvider?: boolean | Record<string, unknown>;
+  workspaceSymbolProvider?: boolean | Record<string, unknown>;
+  workspace?: Record<string, unknown>;
   experimental?: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface LspServerConfig {
@@ -157,6 +183,16 @@ export interface LspServerStatus {
   name: string;
   state: LspServerState;
   command: string;
+  resolvedCommand?: string;
+  args?: string[];
+  pid?: number;
+  serverInfo?: LspServerInfo;
+  /** Negotiated position encoding (e.g. "utf-16", "utf-8", "utf-32") */
+  positionEncoding?: string;
+  /** True when the server explicitly returned `capabilities.positionEncoding` */
+  positionEncodingExplicit?: boolean;
+  /** Initialize handshake latency in milliseconds */
+  initDurationMs?: number;
   capabilities?: LspServerCapabilities;
   message?: string;
 }
@@ -458,4 +494,32 @@ export function sanitizeLspServerOverrides(
     }
   }
   return result;
+}
+
+export function sameLspServerConfig(
+  a: LspServerConfig | null,
+  b: LspServerConfig | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.id !== b.id ||
+    a.command !== b.command ||
+    a.languageId !== b.languageId ||
+    a.enabled !== b.enabled ||
+    a.args.length !== b.args.length ||
+    a.extensions.length !== b.extensions.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.args.length; i++) {
+    if (a.args[i] !== b.args[i]) return false;
+  }
+  for (let i = 0; i < a.extensions.length; i++) {
+    if (a.extensions[i] !== b.extensions[i]) return false;
+  }
+  return (
+    JSON.stringify(a.initializationOptions ?? null) ===
+    JSON.stringify(b.initializationOptions ?? null)
+  );
 }
