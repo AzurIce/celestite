@@ -322,3 +322,21 @@ export function ScopePillsIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function SplitRightIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 14}
+      height={props.size ?? 14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2" y="2.5" width="12" height="11" rx="1.75" />
+      <path d="M8 2.5v11" />
+    </svg>
+  );
+}

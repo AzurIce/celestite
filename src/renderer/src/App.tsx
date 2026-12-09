@@ -12,15 +12,14 @@ import { WORKBENCH_VIEWS } from "./views";
 import { DockDropZone } from "./workbench/DockDropZone";
 import { DockPanel } from "./workbench/DockPanel";
 import { DockRail } from "./workbench/DockRail";
-import { EditorHost } from "./workbench/EditorHost";
+import { EditorGrid } from "./workbench/EditorGrid";
 import { createWorkbenchLayout } from "./workbench/layout";
 import { createEditorResolver } from "./workbench/resolver";
 import { LspLogModal } from "./workbench/LspLogModal";
 import { SettingsModal, type SettingsSection } from "./workbench/SettingsModal";
 import { matchShortcutAction } from "./workbench/shortcuts";
 import { StatusBar } from "./workbench/StatusBar";
-import { TabBar } from "./workbench/TabBar";
-import { createTabManager } from "./workbench/tabs";
+import { collectPersistedTabPaths, createTabManager } from "./workbench/tabs";
 import { UnsavedDialog } from "./workbench/UnsavedDialog";
 import { VaultRailSection } from "./workbench/VaultRail";
 
@@ -61,11 +60,16 @@ export default function App() {
   } | null = null;
 
   const buildCurrentSessionState = (): WorkspaceSessionState => {
-    const { tabs: serializedTabs, activeTabPath } = tabs.serializeTabs();
+    const {
+      tabs: serializedTabs,
+      activeTabPath,
+      editorLayout,
+    } = tabs.serializeTabs();
     return {
       expandedFolders: workspace.getExpandedFolderPaths(),
       tabs: serializedTabs,
       activeTabPath,
+      editorLayout,
       activeScopePath: workspace.activeScopePath(),
       scopeViewMode: workspace.scopeViewMode(),
       scopeTreeCollapsed: workspace.scopeTreeCollapsed(),
@@ -181,12 +185,12 @@ export default function App() {
     },
   );
 
-  // Auto-save on tab switch when autoSave === "onBlur"
+  // Auto-save on tab/pane switch when autoSave === "onBlur"
   createEffect(
     () => tabs.activeTabId(),
     (_nextId, prevId) => {
       if (!prevId || workspace.settings().autoSave !== "onBlur") return;
-      const prevTab = tabs.tabs().find((t) => t.id === prevId);
+      const prevTab = tabs.findTabById(prevId);
       if (prevTab && tabs.isTabDirty(prevTab)) {
         void workspace.saveDocument(prevTab.target.docId);
       }
@@ -225,12 +229,9 @@ export default function App() {
   };
 
   const requestCloseTabs = (tabIds: string[], afterClose: () => void) => {
-    const tabSet = new Set(tabIds);
-    const affectedDocIds = tabs
-      .tabs()
-      .filter((t) => tabSet.has(t.id))
-      .map((t) => t.target.docId);
-    guardDirtyDocs(affectedDocIds, afterClose);
+    // Only prompt for dirty docs that have zero remaining open tabs in other panes
+    const unreferencedDocIds = tabs.getUnreferencedDocIdsAfterClose(tabIds);
+    guardDirtyDocs(unreferencedDocIds, afterClose);
   };
 
   const requestOpenFolder = () => {
@@ -319,8 +320,8 @@ export default function App() {
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
 
-        const tabFolders = sessionState.tabs
-          .map((t) => getParentFolder(t.path))
+        const tabFolders = collectPersistedTabPaths(sessionState)
+          .map((p) => getParentFolder(p))
           .filter(Boolean);
         const activeScope = workspace.activeScopePath();
         const extraFolders = activeScope
@@ -335,7 +336,11 @@ export default function App() {
           )
           .then((ok) => {
             if (!ok || myEpoch !== sessionRestoreEpoch) return;
-            tabs.restoreTabs(sessionState.tabs, sessionState.activeTabPath);
+            tabs.restoreTabs(
+              sessionState.tabs,
+              sessionState.activeTabPath,
+              sessionState.editorLayout,
+            );
             setSessionReady(true);
           });
       },
@@ -501,12 +506,11 @@ export default function App() {
         />
 
         <div class="workspace-main">
-          <TabBar
+          <EditorGrid
             tabs={tabs}
             workspace={workspace}
             onRequestCloseTabs={requestCloseTabs}
           />
-          <EditorHost tabs={tabs} workspace={workspace} />
         </div>
 
         <DockPanel

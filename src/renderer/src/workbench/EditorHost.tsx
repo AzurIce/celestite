@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
+import { PaneDropShield } from "./PaneDropShield";
 import { withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
 import type {
@@ -9,6 +10,7 @@ import type {
 } from "./types";
 
 interface EditorHostProps {
+  paneId: string;
   tabs: TabManager;
   workspace: WorkspaceState;
 }
@@ -21,8 +23,8 @@ interface ActiveEditorMount {
 export function EditorHost(props: EditorHostProps) {
   const activeMount = createMemo<ActiveEditorMount | null>(
     () => {
-      const tab = props.tabs.activeTab();
-      const provider = props.tabs.activeProvider();
+      const tab = props.tabs.getPaneActiveTab(props.paneId);
+      const provider = props.tabs.getPaneActiveProvider(props.paneId);
       if (!tab || !provider) return null;
       return { tab, provider };
     },
@@ -33,11 +35,12 @@ export function EditorHost(props: EditorHostProps) {
   );
 
   const pathSegments = createMemo(() => {
-    const doc = props.tabs.activeDoc();
+    const doc = props.tabs.getPaneActiveDoc(props.paneId);
     return doc ? getDocPath(doc).split("/") : [];
   });
 
-  const availableEditors = () => props.tabs.activeAvailableEditors();
+  const availableEditors = () =>
+    props.tabs.getPaneAvailableEditors(props.paneId);
 
   return (
     <main class="editor-pane">
@@ -75,22 +78,31 @@ export function EditorHost(props: EditorHostProps) {
         {(mount) => {
           const ctx: EditorContext = {
             tabId: mount.tab.id,
+            paneId: props.paneId,
+            isActivePane: () => props.tabs.activePaneId() === props.paneId,
             doc: () => props.workspace.getDocument(mount.tab.target.docId),
             workspace: props.workspace,
             setStatusItems: (items) => {
-              if (props.tabs.activeTabId() === mount.tab.id) {
-                props.tabs.setStatusItems(items);
-              }
+              props.tabs.setTabStatusItems(mount.tab.id, items);
             },
             registerSaveHandler: (handler) => {
-              if (props.tabs.activeTabId() === mount.tab.id) {
-                props.tabs.registerSaveHandler(handler);
-              }
+              props.tabs.registerTabSaveHandler(mount.tab.id, handler);
+            },
+            getViewState: <T,>() => props.tabs.getTabViewState<T>(mount.tab.id),
+            setViewState: <T,>(state: T) => {
+              props.tabs.setTabViewState(mount.tab.id, state);
             },
             openLocation: (relPath, line, character) => {
-              props.tabs.openLocation(relPath, line, character);
+              props.tabs.openLocation(relPath, line, character, props.paneId);
             },
-            pendingLocation: () => props.tabs.pendingLocation(),
+            pendingLocation: () => {
+              const pending = props.tabs.pendingLocation();
+              if (!pending) return null;
+              if (pending.paneId && pending.paneId !== props.paneId) {
+                return null;
+              }
+              return pending;
+            },
             clearPendingLocation: (seq) => {
               props.tabs.clearPendingLocation(seq);
             },
@@ -121,7 +133,8 @@ export function EditorHost(props: EditorHostProps) {
                     <For each={availableEditors()}>
                       {(editor) => {
                         const isActive = () =>
-                          props.tabs.activeTab()?.editorId === editor.id;
+                          props.tabs.getPaneActiveTab(props.paneId)
+                            ?.editorId === editor.id;
                         return (
                           <button
                             type="button"
@@ -157,6 +170,8 @@ export function EditorHost(props: EditorHostProps) {
           );
         }}
       </Show>
+
+      <PaneDropShield paneId={props.paneId} tabs={props.tabs} />
     </main>
   );
 }

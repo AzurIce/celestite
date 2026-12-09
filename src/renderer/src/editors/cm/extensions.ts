@@ -24,7 +24,12 @@ import {
   search,
   searchKeymap,
 } from "@codemirror/search";
-import { EditorState, type ChangeSet, type Extension } from "@codemirror/state";
+import {
+  Annotation,
+  EditorState,
+  type ChangeSet,
+  type Extension,
+} from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -35,9 +40,16 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
+  tooltips,
 } from "@codemirror/view";
 import { getFileExtension } from "../../store/workspace";
 import { celestiteBaseTheme, celestiteHighlightStyle } from "./theme";
+
+/**
+ * Marks transactions applied from another split pane or external disk reload so
+ * local `onChange` listeners and language services ignore them without echoing.
+ */
+export const RemoteSyncAnnotation = Annotation.define<boolean>();
 
 export interface TextChangeEvent {
   docId: string;
@@ -73,6 +85,7 @@ export function createCoreTextExtensions(): Extension[] {
   return [
     celestiteBaseTheme,
     syntaxHighlighting(celestiteHighlightStyle, { fallback: true }),
+    tooltips({ parent: document.body }),
     history(),
     drawSelection(),
     dropCursor(),

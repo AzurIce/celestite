@@ -41,6 +41,7 @@ import {
   type LspClient,
   type LspTextChange,
 } from "../../lsp/client";
+import { RemoteSyncAnnotation } from "./extensions";
 
 export interface LspExtensionOptions {
   rootPath: string;
@@ -529,6 +530,15 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
 
       update(update: ViewUpdate) {
         if (!update.docChanged) return;
+        // Skip edits synced from a sibling split pane so LSP never receives duplicate didChange
+        if (
+          update.transactions.length > 0 &&
+          update.transactions.every((tr) =>
+            Boolean(tr.annotation(RemoteSyncAnnotation)),
+          )
+        ) {
+          return;
+        }
         const syncKind = client.getSyncKind(serverId);
         if (syncKind === 0) return;
 

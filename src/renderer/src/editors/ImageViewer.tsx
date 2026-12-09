@@ -91,6 +91,7 @@ export function ImageViewer(props: ImageViewerProps) {
 
   onSettled(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!props.ctx.isActivePane()) return;
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === "=" || e.key === "+") {
         e.preventDefault();

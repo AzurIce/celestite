@@ -1,3 +1,4 @@
+import type { ChangeSet } from "@codemirror/state";
 import { createMemo, createSignal, createStore, flush } from "solid-js";
 import {
   DEFAULT_SHORTCUTS,
@@ -18,6 +19,18 @@ import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 
 export interface ResolvedScope extends VaultScope {
   isRoot: boolean;
+}
+
+export interface DocChangeBroadcast {
+  docId: string;
+  sourceTabId?: string;
+  changes?: ChangeSet;
+  content: string;
+}
+
+export interface UpdateContentOptions {
+  sourceTabId?: string;
+  changes?: ChangeSet;
 }
 
 export interface ScopeTreeNode {
@@ -282,6 +295,9 @@ export function createWorkspaceState() {
   const workspaceCloseListeners = new Set<() => void>();
   const removedDocsListeners = new Set<(docIds: string[]) => void>();
   const editedDocListeners = new Set<(docId: string) => void>();
+  const docContentChangeListeners = new Set<
+    (event: DocChangeBroadcast) => void
+  >();
 
   const clearAutoSaveTimer = (docId: string) => {
     const timer = autoSaveTimers.get(docId);
@@ -323,6 +339,15 @@ export function createWorkspaceState() {
   const onDocEdited = (listener: (docId: string) => void) => {
     editedDocListeners.add(listener);
     return () => editedDocListeners.delete(listener);
+  };
+
+  const onDocContentChanged = (
+    listener: (event: DocChangeBroadcast) => void,
+  ) => {
+    docContentChangeListeners.add(listener);
+    return () => {
+      docContentChangeListeners.delete(listener);
+    };
   };
 
   const fileTree = createMemo<TreeNode[]>(() =>
@@ -1349,11 +1374,23 @@ export function createWorkspaceState() {
     return removedIds;
   };
 
-  const updateContent = (docId: string, content: string) => {
+  const updateContent = (
+    docId: string,
+    content: string,
+    options?: UpdateContentOptions,
+  ) => {
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
       if (target) target.content = content;
     });
+    for (const listener of docContentChangeListeners) {
+      listener({
+        docId,
+        sourceTabId: options?.sourceTabId,
+        changes: options?.changes,
+        content,
+      });
+    }
     for (const listener of editedDocListeners) {
       listener(docId);
     }
@@ -1551,6 +1588,7 @@ export function createWorkspaceState() {
     onWorkspaceClosed,
     onDocsRemoved,
     onDocEdited,
+    onDocContentChanged,
     getDocument,
     getDirtyDocuments,
     createFile,

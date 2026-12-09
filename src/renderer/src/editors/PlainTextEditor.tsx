@@ -98,6 +98,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     <Show when={loadedDoc()}>
       {(doc) => (
         <CodeMirrorSurface
+          tabId={props.ctx.tabId}
           docId={doc().id}
           content={doc().content}
           extensions={extensions()}
@@ -105,9 +106,15 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
           targetLocation={targetLocation()}
           onLocationConsumed={(seq) => props.ctx.clearPendingLocation(seq)}
           onChange={(event) => {
-            props.ctx.workspace.updateContent(event.docId, event.content);
+            props.ctx.workspace.updateContent(event.docId, event.content, {
+              sourceTabId: props.ctx.tabId,
+              changes: event.changes,
+            });
           }}
           onMetrics={handleMetrics}
+          subscribeRemoteChanges={props.ctx.workspace.onDocContentChanged}
+          getViewState={props.ctx.getViewState}
+          setViewState={props.ctx.setViewState}
         />
       )}
     </Show>

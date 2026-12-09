@@ -52,16 +52,37 @@ const MAX_ZOOM = 4;
 const DEFAULT_PAGE_SIZE: PageSize = { width: 612, height: 792 };
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 
+interface PdfViewSnapshot {
+  kind: "pdf";
+  path: string;
+  currentPage: number;
+  zoomMode: ZoomMode;
+  customScale: number;
+  rotation: number;
+  sidebarOpen: boolean;
+  invertColors: boolean;
+}
+
 export function PdfViewer(props: PdfViewerProps) {
   let rootEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
   let searchInputEl: HTMLInputElement | undefined;
   let passwordInputEl: HTMLInputElement | undefined;
 
+  const initialDoc = props.ctx.doc();
+  const initialPath = initialDoc ? getDocPath(initialDoc) : "";
+  const rawCached = props.ctx.getViewState<PdfViewSnapshot>();
+  const cached =
+    rawCached && rawCached.kind === "pdf" && rawCached.path === initialPath
+      ? rawCached
+      : undefined;
+
   const [pdfDoc, setPdfDoc] = createSignal<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = createSignal(0);
-  const [currentPage, setCurrentPage] = createSignal(1);
-  const [pageInput, setPageInput] = createSignal("1");
+  const [currentPage, setCurrentPage] = createSignal(cached?.currentPage ?? 1);
+  const [pageInput, setPageInput] = createSignal(
+    String(cached?.currentPage ?? 1),
+  );
   const [pageInputFocused, setPageInputFocused] = createSignal(false);
   const [pageSizes, setPageSizes] = createSignal<Record<number, PageSize>>({});
   const [defaultPageSize, setDefaultPageSize] =
@@ -81,11 +102,17 @@ export function PdfViewer(props: PdfViewerProps) {
   const [fileSize, setFileSize] = createSignal<number | null>(null);
   const [reloadToken, setReloadToken] = createSignal(0);
 
-  const [zoomMode, setZoomMode] = createSignal<ZoomMode>("fit-width");
-  const [customScale, setCustomScale] = createSignal(1);
-  const [rotation, setRotation] = createSignal(0);
-  const [sidebarOpen, setSidebarOpen] = createSignal(false);
-  const [invertColors, setInvertColors] = createSignal(false);
+  const [zoomMode, setZoomMode] = createSignal<ZoomMode>(
+    cached?.zoomMode ?? "fit-width",
+  );
+  const [customScale, setCustomScale] = createSignal(cached?.customScale ?? 1);
+  const [rotation, setRotation] = createSignal(cached?.rotation ?? 0);
+  const [sidebarOpen, setSidebarOpen] = createSignal(
+    cached?.sidebarOpen ?? false,
+  );
+  const [invertColors, setInvertColors] = createSignal(
+    cached?.invertColors ?? false,
+  );
 
   const [viewportSize, setViewportSize] = createSignal<{
     width: number;
@@ -109,7 +136,9 @@ export function PdfViewer(props: PdfViewerProps) {
   let pageObserver: IntersectionObserver | null = null;
   let scrollRafId: number | null = null;
   let lastFileStat: { size: number; mtimeMs: number } | null = null;
-  let pendingJumpPage: number | null = null;
+  let pendingJumpPage: number | null =
+    cached && cached.currentPage > 1 ? cached.currentPage : null;
+  let preserveInitialCache = Boolean(cached);
 
   const filePath = () => {
     const doc = props.ctx.doc();
@@ -260,12 +289,16 @@ export function PdfViewer(props: PdfViewerProps) {
   createEffect(
     () => filePath(),
     (path) => {
+      const keepRestored = preserveInitialCache && path === initialPath;
+      preserveInitialCache = false;
       setSubmittedPassword(undefined);
       setPasswordDraft("");
       setPasswordPrompt(null);
-      setCurrentPage(1);
-      setPageInput("1");
-      setRotation(0);
+      if (!keepRestored) {
+        setCurrentPage(1);
+        setPageInput("1");
+        setRotation(0);
+      }
       setSearchOpen(false);
       setSearchInput("");
       setSearchQuery("");
@@ -643,9 +676,10 @@ export function PdfViewer(props: PdfViewerProps) {
     setActiveMatchIndex(0);
   };
 
-  // Keyboard shortcuts while PDF viewer is mounted
+  // Keyboard shortcuts while PDF viewer is mounted (scoped to focused pane)
   onSettled(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!props.ctx.isActivePane()) return;
       const target = e.target as HTMLElement | null;
       const inOurViewer =
         !target ||
@@ -679,6 +713,19 @@ export function PdfViewer(props: PdfViewerProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      const path = filePath();
+      if (path) {
+        props.ctx.setViewState<PdfViewSnapshot>({
+          kind: "pdf",
+          path,
+          currentPage: currentPage(),
+          zoomMode: zoomMode(),
+          customScale: customScale(),
+          rotation: rotation(),
+          sidebarOpen: sidebarOpen(),
+          invertColors: invertColors(),
+        });
+      }
     };
   });
 

@@ -513,10 +513,13 @@ export function FileExplorerView(props: FileExplorerViewProps) {
 
   const handleDragStartNode = (node: TreeNode) => {
     const current = selectedNodes();
-    if (effectiveSelectedPaths().has(node.path) && current.length > 1) {
-      setDragItems(current.map(nodeToDragPayload));
-    } else {
-      setDragItems([nodeToDragPayload(node)]);
+    const items =
+      effectiveSelectedPaths().has(node.path) && current.length > 1
+        ? current.map(nodeToDragPayload)
+        : [nodeToDragPayload(node)];
+    setDragItems(items);
+    if (items.length === 1 && items[0].kind === "file") {
+      props.tabs.startDragFile(items[0].docId);
     }
   };
 
@@ -544,11 +547,13 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     });
     setDragItems([]);
     setDropTarget(null);
+    props.tabs.endDragFile();
   };
 
   const handleDragEnd = () => {
     setDragItems([]);
     setDropTarget(null);
+    props.tabs.endDragFile();
   };
 
   const menuItems = createMemo<ContextMenuItem[]>(() => {

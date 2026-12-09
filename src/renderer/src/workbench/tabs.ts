@@ -1,11 +1,43 @@
 import { createMemo, createSignal } from "solid-js";
-import type { PersistedTabState } from "@shared/ipc";
+import type {
+  PersistedEditorLayout,
+  PersistedEditorLayoutNode,
+  PersistedTabState,
+  WorkspaceSessionState,
+} from "@shared/ipc";
 import {
   getDocPath,
   isDocDirty,
   type WorkspaceState,
 } from "../store/workspace";
 import type { NoteDocument } from "../types";
+import {
+  activateTabInPane,
+  canDropTabOnPane,
+  canDropTabOnRoot,
+  closeTabsInLayout,
+  countDocTabRefs,
+  createInitialEditorLayout,
+  equalizeSplit,
+  findPaneForTab,
+  focusPane as focusPaneInLayout,
+  moveTabInLayout,
+  normalizeEditorLayout,
+  resizeSplitPair,
+  splitPaneWithDuplicateTab,
+  splitPaneWithNewTab,
+  splitPaneWithTab,
+  splitRootWithNewTab,
+  splitRootWithTab,
+  updatePaneTabs,
+  type DropPosition,
+  type EditorLayoutState,
+  type EditorPaneState,
+  type LayoutIdGenerator,
+  type LayoutNode,
+  type TabDragPayload,
+  type TabDropTarget,
+} from "./editorLayout";
 import type {
   EditorLocationTarget,
   EditorProviderDefinition,
@@ -14,9 +46,36 @@ import type {
   TabInstance,
 } from "./types";
 
+export const TAB_DRAG_MIME = "application/x-celestite-tab";
+export const FILE_DRAG_MIME = "application/x-celestite-file";
+
 export interface OpenFileOptions {
   editorId?: string;
   preview?: boolean;
+  paneId?: string;
+}
+
+export function collectPersistedTabPaths(
+  sessionState: WorkspaceSessionState,
+): string[] {
+  const paths = new Set<string>();
+  for (const t of sessionState.tabs) {
+    if (t.path) paths.add(t.path);
+  }
+  const visit = (node: PersistedEditorLayoutNode | undefined) => {
+    if (!node) return;
+    if (node.type === "pane") {
+      for (const t of node.tabs) {
+        if (t.path) paths.add(t.path);
+      }
+      return;
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+  visit(sessionState.editorLayout?.root);
+  return [...paths];
 }
 
 export function createTabManager(
@@ -25,19 +84,99 @@ export function createTabManager(
 ) {
   let tabSeq = 1;
   let locationSeq = 1;
+  let paneSeq = 2;
+  let splitSeq = 1;
 
-  const [tabs, setTabs] = createSignal<TabInstance[]>([]);
-  const [activeTabId, setActiveTabId] = createSignal<string | null>(null);
-  const [statusItems, setStatusItems] = createSignal<StatusItem[]>([]);
+  const idGen: LayoutIdGenerator & { nextTabId: () => string } = {
+    nextPaneId: () => `pane-${paneSeq++}`,
+    nextSplitId: () => `split-${splitSeq++}`,
+    nextTabId: () => `tab-${tabSeq++}`,
+  };
+
   const [pendingLocation, setPendingLocation] =
     createSignal<EditorLocationTarget | null>(null);
 
-  let activeSaveHandler: (() => void) | null = null;
+  const [layoutState, setLayoutState] = createSignal<EditorLayoutState>(
+    createInitialEditorLayout("pane-1"),
+  );
+  const [statusItemsMap, setStatusItemsMap] = createSignal<
+    Record<string, StatusItem[]>
+  >({});
+
+  // Drag & drop coordination
+  const [draggingTab, setDraggingTab] = createSignal<TabDragPayload | null>(
+    null,
+  );
+  const [draggingFileDocId, setDraggingFileDocId] = createSignal<string | null>(
+    null,
+  );
+  const [dropTarget, setDropTarget] = createSignal<TabDropTarget | null>(null);
+
+  const saveHandlersByTab = new Map<string, () => void>();
+  const viewStateByTab = new Map<string, unknown>();
+
+  const rootNode = createMemo<LayoutNode>(() => layoutState().root);
+
+  const paneIds = createMemo<string[]>(() => Object.keys(layoutState().panes), {
+    equals: (a, b) =>
+      a.length === b.length && a.every((id, idx) => id === b[idx]),
+  });
+
+  const isMultiPane = createMemo(() => paneIds().length > 1);
+  const activePaneId = createMemo(() => layoutState().activePaneId);
+
+  const activePane = createMemo<EditorPaneState | undefined>(
+    () => layoutState().panes[activePaneId()],
+  );
+
+  const getPane = (paneId: string): EditorPaneState | undefined =>
+    layoutState().panes[paneId];
+
+  const getPaneActiveTab = (paneId: string): TabInstance | undefined => {
+    const pane = layoutState().panes[paneId];
+    if (!pane || !pane.activeTabId) return undefined;
+    return pane.tabs.find((t) => t.id === pane.activeTabId);
+  };
+
+  const getPaneActiveDoc = (paneId: string): NoteDocument | undefined => {
+    const tab = getPaneActiveTab(paneId);
+    return tab ? workspace.getDocument(tab.target.docId) : undefined;
+  };
+
+  const getPaneActiveProvider = (
+    paneId: string,
+  ): EditorProviderDefinition | undefined => {
+    const tab = getPaneActiveTab(paneId);
+    return tab ? resolver.getProvider(tab.editorId) : undefined;
+  };
+
+  const getPaneAvailableEditors = (
+    paneId: string,
+  ): EditorProviderDefinition[] => {
+    const doc = getPaneActiveDoc(paneId);
+    return doc ? resolver.getAvailableEditors(doc) : [];
+  };
+
+  /** Tabs of the currently focused pane (keeps backwards compatibility). */
+  const tabs = createMemo<TabInstance[]>(() => activePane()?.tabs ?? []);
+
+  /** All tabs across every open pane. */
+  const allTabs = createMemo<TabInstance[]>(() => {
+    const list: TabInstance[] = [];
+    for (const pane of Object.values(layoutState().panes)) {
+      list.push(...pane.tabs);
+    }
+    return list;
+  });
+
+  const activeTabId = createMemo<string | null>(
+    () => activePane()?.activeTabId ?? null,
+  );
 
   const activeTab = createMemo<TabInstance | undefined>(() => {
-    const id = activeTabId();
-    if (!id) return undefined;
-    return tabs().find((t) => t.id === id);
+    const pane = activePane();
+    if (!pane || !pane.activeTabId) return undefined;
+    return pane.tabs.find((t) => t.id === pane.activeTabId);
   });
 
   const activeDoc = createMemo<NoteDocument | undefined>(() => {
@@ -63,8 +202,21 @@ export function createTabManager(
     () => activeTab()?.target.docId ?? null,
   );
 
+  const statusItems = createMemo<StatusItem[]>(() => {
+    const id = activeTabId();
+    if (!id) return [];
+    return statusItemsMap()[id] ?? [];
+  });
+
+  const isDraggingAnything = createMemo(
+    () => draggingTab() !== null || draggingFileDocId() !== null,
+  );
+
   const getAvailableEditors = (doc: NoteDocument) =>
     resolver.getAvailableEditors(doc);
+
+  const findTabById = (tabId: string): TabInstance | undefined =>
+    findPaneForTab(layoutState(), tabId)?.tab;
 
   const ensureLoadedForProvider = (docId: string, editorId: string) => {
     const provider = resolver.getProvider(editorId);
@@ -73,32 +225,80 @@ export function createTabManager(
     }
   };
 
-  const activateTab = (tabId: string) => {
-    const tab = tabs().find((t) => t.id === tabId);
+  const cleanupClosedTabResources = (closedTabIds: readonly string[]) => {
+    if (closedTabIds.length === 0) return;
+    let statusChanged = false;
+    for (const id of closedTabIds) {
+      saveHandlersByTab.delete(id);
+      viewStateByTab.delete(id);
+      if (id in statusItemsMap()) {
+        statusChanged = true;
+      }
+    }
+    if (statusChanged) {
+      setStatusItemsMap((prev) => {
+        const next = { ...prev };
+        for (const id of closedTabIds) {
+          delete next[id];
+        }
+        return next;
+      });
+    }
+  };
+
+  const focusPane = (paneId: string) => {
+    setLayoutState((prev) => focusPaneInLayout(prev, paneId));
+  };
+
+  const activateTab = (tabId: string, paneId?: string) => {
+    const state = layoutState();
+    const resolvedPaneId = paneId ?? findPaneForTab(state, tabId)?.pane.id;
+    if (!resolvedPaneId) return;
+    const pane = state.panes[resolvedPaneId];
+    const tab = pane?.tabs.find((t) => t.id === tabId);
     if (tab) {
       ensureLoadedForProvider(tab.target.docId, tab.editorId);
     }
-    if (activeTabId() === tabId) return;
-    setActiveTabId(tabId);
+    setLayoutState((prev) => activateTabInPane(prev, resolvedPaneId, tabId));
   };
 
   const pinTab = (tabId: string) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId && t.preview ? { ...t, preview: false } : t,
-      ),
-    );
+    setLayoutState((prev) => {
+      const found = findPaneForTab(prev, tabId);
+      if (!found || !found.tab.preview) return prev;
+      return updatePaneTabs(
+        prev,
+        found.pane.id,
+        (pane) => ({
+          ...pane,
+          tabs: pane.tabs.map((t) =>
+            t.id === tabId ? { ...t, preview: false } : t,
+          ),
+        }),
+        idGen.nextPaneId,
+      );
+    });
   };
 
   const pinTabsForDoc = (docId: string) => {
-    setTabs((prev) => {
-      const hasPreview = prev.some(
-        (t) => t.target.docId === docId && t.preview,
-      );
-      if (!hasPreview) return prev;
-      return prev.map((t) =>
-        t.target.docId === docId && t.preview ? { ...t, preview: false } : t,
-      );
+    setLayoutState((prev) => {
+      let changed = false;
+      const nextPanes: Record<string, EditorPaneState> = { ...prev.panes };
+      for (const [paneId, pane] of Object.entries(prev.panes)) {
+        if (!pane.tabs.some((t) => t.target.docId === docId && t.preview)) {
+          continue;
+        }
+        changed = true;
+        nextPanes[paneId] = {
+          ...pane,
+          tabs: pane.tabs.map((t) =>
+            t.target.docId === docId && t.preview
+              ? { ...t, preview: false }
+              : t,
+          ),
+        };
+      }
+      return changed ? { ...prev, panes: nextPanes } : prev;
     });
   };
 
@@ -108,14 +308,20 @@ export function createTabManager(
 
     const preview = options.preview ?? false;
     const preferredEditorId = options.editorId;
-    const currentTabs = tabs();
+    const state = layoutState();
+    const targetPaneId =
+      options.paneId && state.panes[options.paneId]
+        ? options.paneId
+        : state.activePaneId;
+    const targetPane = state.panes[targetPaneId];
+    if (!targetPane) return;
 
-    // Check if the document is already open in a tab
+    // Deduplicate within the target pane (allows opening the same file across different panes)
     const existing = preferredEditorId
-      ? (currentTabs.find(
+      ? (targetPane.tabs.find(
           (t) => t.target.docId === docId && t.editorId === preferredEditorId,
-        ) ?? currentTabs.find((t) => t.target.docId === docId))
-      : currentTabs.find((t) => t.target.docId === docId);
+        ) ?? targetPane.tabs.find((t) => t.target.docId === docId))
+      : targetPane.tabs.find((t) => t.target.docId === docId);
 
     if (existing) {
       if (
@@ -128,7 +334,7 @@ export function createTabManager(
       if (!preview && existing.preview) {
         pinTab(existing.id);
       }
-      activateTab(existing.id);
+      activateTab(existing.id, targetPaneId);
       return;
     }
 
@@ -140,34 +346,62 @@ export function createTabManager(
     ensureLoadedForProvider(docId, provider.id);
 
     const nextTab: TabInstance = {
-      id: `tab-${tabSeq++}`,
+      id: idGen.nextTabId(),
       editorId: provider.id,
       target: { kind: "file", docId },
       preview,
     };
 
-    // Single-click preview replaces an existing preview tab in place
-    if (preview) {
-      const previewIndex = currentTabs.findIndex((t) => t.preview);
-      if (previewIndex !== -1) {
-        setTabs((prev) =>
-          prev.map((t, idx) => (idx === previewIndex ? nextTab : t)),
-        );
-        setActiveTabId(nextTab.id);
-        return;
+    let replacedPreviewId: string | null = null;
+    setLayoutState((prev) => {
+      const pane = prev.panes[targetPaneId];
+      if (!pane) return prev;
+      let nextTabs: TabInstance[];
+      if (preview) {
+        const previewIdx = pane.tabs.findIndex((t) => t.preview);
+        if (previewIdx !== -1) {
+          replacedPreviewId = pane.tabs[previewIdx].id;
+          nextTabs = pane.tabs.map((t, idx) =>
+            idx === previewIdx ? nextTab : t,
+          );
+        } else {
+          nextTabs = [...pane.tabs, nextTab];
+        }
+      } else {
+        nextTabs = [...pane.tabs, nextTab];
       }
-    }
+      const focused = focusPaneInLayout(prev, targetPaneId);
+      return {
+        ...focused,
+        panes: {
+          ...focused.panes,
+          [targetPaneId]: {
+            ...pane,
+            tabs: nextTabs,
+            activeTabId: nextTab.id,
+          },
+        },
+      };
+    });
 
-    setTabs((prev) => [...prev, nextTab]);
-    setActiveTabId(nextTab.id);
+    if (replacedPreviewId) {
+      cleanupClosedTabResources([replacedPreviewId]);
+    }
   };
 
-  const openLocation = (relPath: string, line: number, character: number) => {
+  const openLocation = (
+    relPath: string,
+    line: number,
+    character: number,
+    paneId?: string,
+  ) => {
+    const targetPaneId = paneId ?? activePaneId();
     void workspace.ensureDocumentByPath(relPath).then((doc) => {
       if (!doc) return;
-      openFile(doc.id, { preview: false });
+      openFile(doc.id, { preview: false, paneId: targetPaneId });
       setPendingLocation({
         docId: doc.id,
+        paneId: targetPaneId,
         line,
         character,
         seq: locationSeq++,
@@ -181,12 +415,20 @@ export function createTabManager(
 
   const switchTabEditor = (tabId: string, editorId: string) => {
     if (!resolver.getProvider(editorId)) return;
-    const targetTab = tabs().find((t) => t.id === tabId);
-    if (targetTab) {
-      ensureLoadedForProvider(targetTab.target.docId, editorId);
-    }
-    setTabs((prev) =>
-      prev.map((t) => (t.id === tabId ? { ...t, editorId } : t)),
+    const found = findPaneForTab(layoutState(), tabId);
+    if (!found) return;
+    ensureLoadedForProvider(found.tab.target.docId, editorId);
+    viewStateByTab.delete(tabId);
+    setLayoutState((prev) =>
+      updatePaneTabs(
+        prev,
+        found.pane.id,
+        (pane) => ({
+          ...pane,
+          tabs: pane.tabs.map((t) => (t.id === tabId ? { ...t, editorId } : t)),
+        }),
+        idGen.nextPaneId,
+      ),
     );
   };
 
@@ -199,81 +441,111 @@ export function createTabManager(
     switchTabEditor(tab.id, next.id);
   };
 
-  const closeTab = (tabId: string) => {
-    const current = tabs();
-    const index = current.findIndex((t) => t.id === tabId);
-    if (index === -1) return;
-
-    const nextTabs = current.filter((t) => t.id !== tabId);
-    setTabs(nextTabs);
-
-    if (activeTabId() === tabId) {
-      if (nextTabs.length === 0) {
-        setActiveTabId(null);
-        setStatusItems([]);
-        activeSaveHandler = null;
-      } else {
-        const nextIndex = Math.min(index, nextTabs.length - 1);
-        const nextTab = nextTabs[nextIndex];
-        setActiveTabId(nextTab.id);
-        ensureLoadedForProvider(nextTab.target.docId, nextTab.editorId);
+  const closeTabs = (tabIds: readonly string[]) => {
+    if (tabIds.length === 0) return;
+    setLayoutState((prev) => closeTabsInLayout(prev, tabIds, idGen.nextPaneId));
+    cleanupClosedTabResources(tabIds);
+    // Ensure newly activated tabs across panes are loaded
+    const nextState = layoutState();
+    for (const pane of Object.values(nextState.panes)) {
+      const nextActive = pane.tabs.find((t) => t.id === pane.activeTabId);
+      if (nextActive) {
+        ensureLoadedForProvider(nextActive.target.docId, nextActive.editorId);
       }
     }
   };
 
-  const closeOtherTabs = (keepTabId: string) => {
-    const target = tabs().find((t) => t.id === keepTabId);
-    if (!target) return;
-    setTabs([target]);
-    activateTab(target.id);
+  const closeTab = (tabId: string) => {
+    closeTabs([tabId]);
   };
 
-  const closeTabsToRight = (tabId: string) => {
-    const current = tabs();
-    const index = current.findIndex((t) => t.id === tabId);
-    if (index === -1 || index === current.length - 1) return;
+  const closeOtherTabs = (keepTabId: string, paneId?: string) => {
+    const state = layoutState();
+    const resolvedPaneId = paneId ?? findPaneForTab(state, keepTabId)?.pane.id;
+    if (!resolvedPaneId) return;
+    const pane = state.panes[resolvedPaneId];
+    if (!pane) return;
+    const closing = pane.tabs
+      .filter((t) => t.id !== keepTabId)
+      .map((t) => t.id);
+    if (closing.length > 0) {
+      closeTabs(closing);
+    }
+    activateTab(keepTabId, resolvedPaneId);
+  };
 
-    const nextTabs = current.slice(0, index + 1);
-    setTabs(nextTabs);
+  const closeTabsToRight = (tabId: string, paneId?: string) => {
+    const state = layoutState();
+    const resolvedPaneId = paneId ?? findPaneForTab(state, tabId)?.pane.id;
+    if (!resolvedPaneId) return;
+    const pane = state.panes[resolvedPaneId];
+    if (!pane) return;
+    const idx = pane.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1 || idx === pane.tabs.length - 1) return;
+    const closing = pane.tabs.slice(idx + 1).map((t) => t.id);
+    closeTabs(closing);
+  };
 
-    const active = activeTabId();
-    if (active && !nextTabs.some((t) => t.id === active)) {
-      activateTab(tabId);
+  const closeSavedTabs = (paneId?: string) => {
+    const state = layoutState();
+    const targetPaneId = paneId ?? state.activePaneId;
+    const pane = state.panes[targetPaneId];
+    if (!pane) return;
+    const closing = pane.tabs.filter((t) => !isTabDirty(t)).map((t) => t.id);
+    if (closing.length > 0) {
+      closeTabs(closing);
     }
   };
 
-  const closeSavedTabs = () => {
-    const current = tabs();
-    const dirtyTabs = current.filter((t) => isTabDirty(t));
-    if (dirtyTabs.length === current.length) return;
-
-    setTabs(dirtyTabs);
-    const active = activeTabId();
-    if (dirtyTabs.length === 0) {
-      setActiveTabId(null);
-      setStatusItems([]);
-      activeSaveHandler = null;
-    } else if (active && !dirtyTabs.some((t) => t.id === active)) {
-      activateTab(dirtyTabs[dirtyTabs.length - 1].id);
+  const closeAllTabs = (paneId?: string) => {
+    const state = layoutState();
+    if (paneId) {
+      const pane = state.panes[paneId];
+      if (!pane) return;
+      closeTabs(pane.tabs.map((t) => t.id));
+      return;
     }
-  };
-
-  const closeAllTabs = () => {
-    setTabs([]);
-    setActiveTabId(null);
-    setStatusItems([]);
-    activeSaveHandler = null;
+    const allIds = allTabs().map((t) => t.id);
+    saveHandlersByTab.clear();
+    viewStateByTab.clear();
+    setStatusItemsMap({});
+    setLayoutState(createInitialEditorLayout("pane-1"));
+    cleanupClosedTabResources(allIds);
   };
 
   const closeTabsForDocs = (docIds: readonly string[]) => {
     if (docIds.length === 0) return;
     const removedSet = new Set(docIds);
-    const toClose = tabs()
+    const toClose = allTabs()
       .filter((t) => removedSet.has(t.target.docId))
       .map((t) => t.id);
-    for (const id of toClose) {
-      closeTab(id);
+    closeTabs(toClose);
+  };
+
+  /**
+   * Returns dirty docIds that will have ZERO remaining open tabs after closing `tabIds`.
+   * Prevents prompting "Unsaved changes" when the same dirty document stays open in another pane.
+   */
+  const getUnreferencedDocIdsAfterClose = (
+    closingTabIds: readonly string[],
+  ): string[] => {
+    const state = layoutState();
+    const closingSet = new Set(closingTabIds);
+    const affectedDocs = new Set<string>();
+    for (const pane of Object.values(state.panes)) {
+      for (const tab of pane.tabs) {
+        if (closingSet.has(tab.id)) {
+          affectedDocs.add(tab.target.docId);
+        }
+      }
     }
+    const unreferenced: string[] = [];
+    for (const docId of affectedDocs) {
+      if (countDocTabRefs(state, docId, closingSet) === 0) {
+        unreferenced.push(docId);
+      }
+    }
+    return unreferenced;
   };
 
   const handleFileRenamed = (docId: string) => {
@@ -282,31 +554,311 @@ export function createTabManager(
     const defaultProvider = resolver.resolveDefault(doc);
     if (!defaultProvider) return;
 
-    setTabs((prev) =>
-      prev.map((t) => {
-        if (t.target.docId !== docId) return t;
-        const current = resolver.getProvider(t.editorId);
-        if (
-          !current ||
-          !resolver.canOpenWith(t.editorId, doc) ||
-          current.role === "fallback"
-        ) {
-          return t.editorId === defaultProvider.id
-            ? t
-            : { ...t, editorId: defaultProvider.id };
+    setLayoutState((prev) => {
+      let changed = false;
+      const nextPanes: Record<string, EditorPaneState> = { ...prev.panes };
+      for (const [paneId, pane] of Object.entries(prev.panes)) {
+        let paneChanged = false;
+        const nextTabs = pane.tabs.map((t) => {
+          if (t.target.docId !== docId) return t;
+          const current = resolver.getProvider(t.editorId);
+          if (
+            !current ||
+            !resolver.canOpenWith(t.editorId, doc) ||
+            current.role === "fallback"
+          ) {
+            if (t.editorId !== defaultProvider.id) {
+              paneChanged = true;
+              return { ...t, editorId: defaultProvider.id };
+            }
+          }
+          return t;
+        });
+        if (paneChanged) {
+          changed = true;
+          nextPanes[paneId] = { ...pane, tabs: nextTabs };
         }
-        return t;
-      }),
+      }
+      return changed ? { ...prev, panes: nextPanes } : prev;
+    });
+  };
+
+  // Multi-pane operations
+  const moveTab = (
+    sourcePaneId: string,
+    tabId: string,
+    targetPaneId: string,
+    insertIndex?: number,
+  ) => {
+    const prevState = layoutState();
+    const nextState = moveTabInLayout(
+      prevState,
+      sourcePaneId,
+      tabId,
+      targetPaneId,
+      insertIndex,
+      idGen.nextPaneId,
+    );
+    if (nextState === prevState) return;
+
+    // If a duplicate tab was merged/removed, clean up its cached resources
+    const stillExists = Boolean(findPaneForTab(nextState, tabId));
+    setLayoutState(nextState);
+    if (!stillExists) {
+      cleanupClosedTabResources([tabId]);
+    }
+  };
+
+  const splitTab = (
+    paneId: string,
+    tabId: string,
+    position: Exclude<DropPosition, "center">,
+  ) => {
+    const result = splitPaneWithDuplicateTab(
+      layoutState(),
+      paneId,
+      tabId,
+      position,
+      idGen,
+    );
+    if (!result) return;
+    setLayoutState(result.state);
+    const newTab = findPaneForTab(result.state, result.newTabId)?.tab;
+    if (newTab) {
+      ensureLoadedForProvider(newTab.target.docId, newTab.editorId);
+    }
+  };
+
+  const resizeSplit = (
+    splitId: string,
+    sashIndex: number,
+    deltaRatio: number,
+    minFirstRatio: number,
+    minSecondRatio: number,
+  ) => {
+    setLayoutState((prev) =>
+      resizeSplitPair(
+        prev,
+        splitId,
+        sashIndex,
+        deltaRatio,
+        minFirstRatio,
+        minSecondRatio,
+      ),
     );
   };
 
+  const resetSplitSizes = (splitId: string) => {
+    setLayoutState((prev) => equalizeSplit(prev, splitId));
+  };
+
+  // Drag & drop actions
+  const startDragTab = (sourcePaneId: string, tabId: string) => {
+    setDraggingFileDocId(null);
+    setDraggingTab({ sourcePaneId, tabId });
+    setDropTarget(null);
+  };
+
+  const endDragTab = () => {
+    setDraggingTab(null);
+    setDropTarget(null);
+  };
+
+  const startDragFile = (docId: string) => {
+    setDraggingTab(null);
+    setDraggingFileDocId(docId);
+    setDropTarget(null);
+  };
+
+  const endDragFile = () => {
+    setDraggingFileDocId(null);
+    setDropTarget(null);
+  };
+
+  const endAllDrags = () => {
+    setDraggingTab(null);
+    setDraggingFileDocId(null);
+    setDropTarget(null);
+  };
+
+  const canDropOnPane = (
+    targetPaneId: string,
+    position: DropPosition,
+  ): boolean => {
+    const draggedTab = draggingTab();
+    if (draggedTab) {
+      return canDropTabOnPane(
+        layoutState(),
+        draggedTab.sourcePaneId,
+        targetPaneId,
+        position,
+      );
+    }
+    if (draggingFileDocId()) {
+      return Boolean(layoutState().panes[targetPaneId]);
+    }
+    return false;
+  };
+
+  const canDropOnRoot = (): boolean => {
+    const draggedTab = draggingTab();
+    if (draggedTab) {
+      return canDropTabOnRoot(layoutState(), draggedTab.sourcePaneId);
+    }
+    if (draggingFileDocId()) {
+      return isMultiPane();
+    }
+    return false;
+  };
+
+  const commitDrop = (target: TabDropTarget) => {
+    const draggedTab = draggingTab();
+    if (draggedTab) {
+      const prevState = layoutState();
+      let nextState = prevState;
+
+      if (target.kind === "tabbar") {
+        nextState = moveTabInLayout(
+          prevState,
+          draggedTab.sourcePaneId,
+          draggedTab.tabId,
+          target.paneId,
+          target.insertIndex,
+          idGen.nextPaneId,
+        );
+      } else if (target.kind === "pane") {
+        if (target.position === "center") {
+          nextState = moveTabInLayout(
+            prevState,
+            draggedTab.sourcePaneId,
+            draggedTab.tabId,
+            target.paneId,
+            undefined,
+            idGen.nextPaneId,
+          );
+        } else {
+          nextState = splitPaneWithTab(
+            prevState,
+            draggedTab.sourcePaneId,
+            draggedTab.tabId,
+            target.paneId,
+            target.position,
+            idGen,
+          );
+        }
+      } else if (target.kind === "root") {
+        nextState = splitRootWithTab(
+          prevState,
+          draggedTab.sourcePaneId,
+          draggedTab.tabId,
+          target.position,
+          idGen,
+        );
+      }
+
+      if (nextState !== prevState) {
+        const stillExists = Boolean(
+          findPaneForTab(nextState, draggedTab.tabId),
+        );
+        setLayoutState(nextState);
+        if (!stillExists) {
+          cleanupClosedTabResources([draggedTab.tabId]);
+        }
+      }
+      endAllDrags();
+      return;
+    }
+
+    const draggedDocId = draggingFileDocId();
+    if (draggedDocId) {
+      const doc = workspace.getDocument(draggedDocId);
+      const provider = doc ? resolver.resolveDefault(doc) : undefined;
+      if (doc && provider) {
+        if (
+          target.kind === "tabbar" ||
+          (target.kind === "pane" && target.position === "center")
+        ) {
+          openFile(draggedDocId, {
+            paneId: target.paneId,
+            preview: false,
+          });
+        } else {
+          ensureLoadedForProvider(draggedDocId, provider.id);
+          const newTab: TabInstance = {
+            id: idGen.nextTabId(),
+            editorId: provider.id,
+            target: { kind: "file", docId: draggedDocId },
+            preview: false,
+          };
+          if (target.kind === "pane") {
+            setLayoutState((prev) =>
+              splitPaneWithNewTab(
+                prev,
+                target.paneId,
+                target.position as Exclude<DropPosition, "center">,
+                newTab,
+                idGen,
+              ),
+            );
+          } else if (target.kind === "root") {
+            setLayoutState((prev) =>
+              splitRootWithNewTab(prev, target.position, newTab, idGen),
+            );
+          }
+        }
+      }
+      endAllDrags();
+    }
+  };
+
+  // Per-tab status / save / viewState hooks
+  const setTabStatusItems = (tabId: string, items: StatusItem[]) => {
+    setStatusItemsMap((prev) => {
+      if (items.length === 0) {
+        if (!(tabId in prev)) return prev;
+        const next = { ...prev };
+        delete next[tabId];
+        return next;
+      }
+      return { ...prev, [tabId]: items };
+    });
+  };
+
+  const setStatusItems = (items: StatusItem[]) => {
+    const id = activeTabId();
+    if (!id) return;
+    setTabStatusItems(id, items);
+  };
+
+  const registerTabSaveHandler = (
+    tabId: string,
+    handler: (() => void) | null,
+  ) => {
+    if (handler) {
+      saveHandlersByTab.set(tabId, handler);
+    } else {
+      saveHandlersByTab.delete(tabId);
+    }
+  };
+
   const registerSaveHandler = (handler: (() => void) | null) => {
-    activeSaveHandler = handler;
+    const id = activeTabId();
+    if (!id) return;
+    registerTabSaveHandler(id, handler);
+  };
+
+  const getTabViewState = <T>(tabId: string): T | undefined =>
+    viewStateByTab.get(tabId) as T | undefined;
+
+  const setTabViewState = <T>(tabId: string, state: T) => {
+    viewStateByTab.set(tabId, state);
   };
 
   const saveActiveTab = () => {
-    if (activeSaveHandler) {
-      activeSaveHandler();
+    const id = activeTabId();
+    const customHandler = id ? saveHandlersByTab.get(id) : undefined;
+    if (customHandler) {
+      customHandler();
       return;
     }
     const doc = activeDoc();
@@ -323,81 +875,252 @@ export function createTabManager(
   const serializeTabs = (): {
     tabs: PersistedTabState[];
     activeTabPath: string | null;
+    editorLayout: PersistedEditorLayout;
   } => {
-    const currentTabs = tabs();
-    const persisted: PersistedTabState[] = [];
-    let activeTabPath: string | null = null;
-    const currentActiveId = activeTabId();
+    const state = layoutState();
 
-    for (const tab of currentTabs) {
-      const doc = workspace.getDocument(tab.target.docId);
-      if (!doc) continue;
-      const docPath = getDocPath(doc);
-      persisted.push({
-        path: docPath,
-        editorId: tab.editorId,
-        preview: tab.preview,
-      });
-      if (tab.id === currentActiveId) {
-        activeTabPath = docPath;
+    const serializeNode = (node: LayoutNode): PersistedEditorLayoutNode => {
+      if (node.type === "pane") {
+        const pane = state.panes[node.paneId];
+        const persistedTabs: PersistedTabState[] = [];
+        let paneActivePath: string | null = null;
+        let paneActiveEditorId: string | undefined;
+
+        if (pane) {
+          for (const tab of pane.tabs) {
+            const doc = workspace.getDocument(tab.target.docId);
+            if (!doc) continue;
+            const docPath = getDocPath(doc);
+            persistedTabs.push({
+              path: docPath,
+              editorId: tab.editorId,
+              preview: tab.preview,
+            });
+            if (tab.id === pane.activeTabId) {
+              paneActivePath = docPath;
+              paneActiveEditorId = tab.editorId;
+            }
+          }
+        }
+
+        return paneActiveEditorId
+          ? {
+              type: "pane",
+              id: node.paneId,
+              tabs: persistedTabs,
+              activeTabPath: paneActivePath,
+              activeTabEditorId: paneActiveEditorId,
+            }
+          : {
+              type: "pane",
+              id: node.paneId,
+              tabs: persistedTabs,
+              activeTabPath: paneActivePath,
+            };
+      }
+
+      return {
+        type: "split",
+        direction: node.direction,
+        sizes: [...node.sizes],
+        children: node.children.map(serializeNode),
+      };
+    };
+
+    const editorLayout: PersistedEditorLayout = {
+      root: serializeNode(state.root),
+      activePaneId: state.activePaneId,
+    };
+
+    // Populate legacy flat `tabs` and `activeTabPath` from active pane for backwards compatibility
+    const flatTabs: PersistedTabState[] = [];
+    const seenFlat = new Set<string>();
+    let activeTabPath: string | null = null;
+    const focused = state.panes[state.activePaneId];
+    if (focused) {
+      for (const tab of focused.tabs) {
+        const doc = workspace.getDocument(tab.target.docId);
+        if (!doc) continue;
+        const docPath = getDocPath(doc);
+        if (!seenFlat.has(docPath)) {
+          seenFlat.add(docPath);
+          flatTabs.push({
+            path: docPath,
+            editorId: tab.editorId,
+            preview: tab.preview,
+          });
+        }
+        if (tab.id === focused.activeTabId) {
+          activeTabPath = docPath;
+        }
       }
     }
 
-    return { tabs: persisted, activeTabPath };
+    return { tabs: flatTabs, activeTabPath, editorLayout };
   };
 
   const restoreTabs = (
     savedTabs: readonly PersistedTabState[],
     activeTabPath: string | null,
+    savedEditorLayout?: PersistedEditorLayout,
   ) => {
     const docByPath = new Map<string, NoteDocument>();
     for (const doc of workspace.documents) {
       docByPath.set(getDocPath(doc), doc);
     }
 
-    const restored: TabInstance[] = [];
-    const seenDocIds = new Set<string>();
-    let nextActive: TabInstance | null = null;
+    const restorePaneEntries = (
+      entries: readonly PersistedTabState[],
+      preferredPath: string | null,
+      preferredEditorId?: string,
+    ): { tabs: TabInstance[]; activeTabId: string | null } => {
+      const restored: TabInstance[] = [];
+      const seenKeys = new Set<string>();
+      let nextActive: TabInstance | null = null;
 
-    for (const entry of savedTabs) {
-      const doc = docByPath.get(entry.path);
-      if (!doc || seenDocIds.has(doc.id)) continue;
+      for (const entry of entries) {
+        const doc = docByPath.get(entry.path);
+        if (!doc) continue;
 
-      const resolvedProvider =
-        entry.editorId && resolver.canOpenWith(entry.editorId, doc)
-          ? resolver.getProvider(entry.editorId)
-          : resolver.resolveDefault(doc);
-      if (!resolvedProvider) continue;
+        const resolvedProvider =
+          entry.editorId && resolver.canOpenWith(entry.editorId, doc)
+            ? resolver.getProvider(entry.editorId)
+            : resolver.resolveDefault(doc);
+        if (!resolvedProvider) continue;
 
-      seenDocIds.add(doc.id);
-      const tab: TabInstance = {
-        id: `tab-${tabSeq++}`,
-        editorId: resolvedProvider.id,
-        target: { kind: "file", docId: doc.id },
-        preview: entry.preview,
-      };
-      restored.push(tab);
-      if (activeTabPath && entry.path === activeTabPath) {
-        nextActive = tab;
+        const key = `${doc.id}\0${resolvedProvider.id}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+
+        const tab: TabInstance = {
+          id: idGen.nextTabId(),
+          editorId: resolvedProvider.id,
+          target: { kind: "file", docId: doc.id },
+          preview: entry.preview,
+        };
+        restored.push(tab);
+
+        if (
+          preferredPath &&
+          entry.path === preferredPath &&
+          (!preferredEditorId || resolvedProvider.id === preferredEditorId)
+        ) {
+          nextActive = tab;
+        } else if (
+          !nextActive &&
+          preferredPath &&
+          entry.path === preferredPath
+        ) {
+          nextActive = tab;
+        }
       }
+
+      if (!nextActive && restored.length > 0) {
+        nextActive = restored[0];
+      }
+
+      return { tabs: restored, activeTabId: nextActive?.id ?? null };
+    };
+
+    saveHandlersByTab.clear();
+    viewStateByTab.clear();
+    setStatusItemsMap({});
+
+    let nextLayout: EditorLayoutState;
+
+    if (savedEditorLayout) {
+      const panes: Record<string, EditorPaneState> = {};
+      const paneIdMap = new Map<string, string>();
+
+      const buildNode = (node: PersistedEditorLayoutNode): LayoutNode => {
+        if (node.type === "pane") {
+          const paneId = idGen.nextPaneId();
+          paneIdMap.set(node.id, paneId);
+          const restored = restorePaneEntries(
+            node.tabs,
+            node.activeTabPath,
+            node.activeTabEditorId,
+          );
+          panes[paneId] = {
+            id: paneId,
+            tabs: restored.tabs,
+            activeTabId: restored.activeTabId,
+          };
+          return { type: "pane", paneId };
+        }
+        return {
+          type: "split",
+          id: idGen.nextSplitId(),
+          direction: node.direction,
+          sizes: [...node.sizes],
+          children: node.children.map(buildNode),
+        };
+      };
+
+      const root = buildNode(savedEditorLayout.root);
+      const mappedActive =
+        (savedEditorLayout.activePaneId &&
+          paneIdMap.get(savedEditorLayout.activePaneId)) ||
+        Object.keys(panes)[0] ||
+        idGen.nextPaneId();
+
+      nextLayout = normalizeEditorLayout(
+        {
+          root,
+          panes,
+          activePaneId: mappedActive,
+          focusOrder: [mappedActive],
+        },
+        idGen.nextPaneId,
+      );
+    } else {
+      const paneId = idGen.nextPaneId();
+      const restored = restorePaneEntries(savedTabs, activeTabPath);
+      nextLayout = normalizeEditorLayout(
+        {
+          root: { type: "pane", paneId },
+          panes: {
+            [paneId]: {
+              id: paneId,
+              tabs: restored.tabs,
+              activeTabId: restored.activeTabId,
+            },
+          },
+          activePaneId: paneId,
+          focusOrder: [paneId],
+        },
+        idGen.nextPaneId,
+      );
     }
 
-    if (!nextActive && restored.length > 0) {
-      nextActive = restored[0];
-    }
+    setLayoutState(nextLayout);
 
-    setTabs(restored);
-    setStatusItems([]);
-    activeSaveHandler = null;
-    setActiveTabId(nextActive?.id ?? null);
-
-    if (nextActive) {
-      ensureLoadedForProvider(nextActive.target.docId, nextActive.editorId);
+    // Preload active tab in every restored visible pane
+    for (const pane of Object.values(nextLayout.panes)) {
+      const active = pane.tabs.find((t) => t.id === pane.activeTabId);
+      if (active) {
+        ensureLoadedForProvider(active.target.docId, active.editorId);
+      }
     }
   };
 
   return {
+    // Layout & pane state
+    layoutState,
+    rootNode,
+    paneIds,
+    isMultiPane,
+    activePaneId,
+    activePane,
+    getPane,
+    getPaneActiveTab,
+    getPaneActiveDoc,
+    getPaneActiveProvider,
+    getPaneAvailableEditors,
+    focusPane,
+    // Compatibility & active getters
     tabs,
+    allTabs,
     activeTabId,
     activeTab,
     activeDoc,
@@ -406,7 +1129,10 @@ export function createTabManager(
     activeAvailableEditors,
     statusItems,
     setStatusItems,
+    setTabStatusItems,
     getAvailableEditors,
+    findTabById,
+    // Tab lifecycle
     activateTab,
     pinTab,
     pinTabsForDoc,
@@ -417,15 +1143,40 @@ export function createTabManager(
     switchTabEditor,
     cycleActiveTabEditor,
     closeTab,
+    closeTabs,
     closeOtherTabs,
     closeTabsToRight,
     closeSavedTabs,
     closeAllTabs,
     closeTabsForDocs,
+    getUnreferencedDocIdsAfterClose,
     handleFileRenamed,
+    // Multi-pane & drag-drop
+    moveTab,
+    splitTab,
+    resizeSplit,
+    resetSplitSizes,
+    draggingTab,
+    draggingFileDocId,
+    isDraggingAnything,
+    dropTarget,
+    setDropTarget,
+    startDragTab,
+    endDragTab,
+    startDragFile,
+    endDragFile,
+    endAllDrags,
+    canDropOnPane,
+    canDropOnRoot,
+    commitDrop,
+    // Editor hooks & caching
     registerSaveHandler,
+    registerTabSaveHandler,
+    getTabViewState,
+    setTabViewState,
     saveActiveTab,
     isTabDirty,
+    // Persistence
     serializeTabs,
     restoreTabs,
   };

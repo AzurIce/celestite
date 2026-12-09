@@ -433,9 +433,10 @@ export function EmlViewer(props: EmlViewerProps) {
     },
   );
 
-  // Keyboard shortcuts & cleanup on unmount
+  // Keyboard shortcuts & cleanup on unmount (scoped to focused pane)
   onSettled(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!props.ctx.isActivePane()) return;
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === "=" || e.key === "+") {
         e.preventDefault();

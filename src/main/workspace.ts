@@ -28,6 +28,9 @@ import {
   type GitStatusSnapshot,
   type PersistedDockLayout,
   type PersistedDockSlot,
+  type PersistedEditorLayout,
+  type PersistedEditorLayoutNode,
+  type PersistedSplitDirection,
   type PersistedTabState,
   type RecentWorkspace,
   type ScopeViewMode,
@@ -311,6 +314,113 @@ function sanitizeDockLayout(raw: unknown): PersistedDockLayout | undefined {
   return { left, right };
 }
 
+const MAX_EDITOR_LAYOUT_DEPTH = 8;
+
+function sanitizeEditorLayoutNode(
+  raw: unknown,
+  depth: number,
+  seenPaneIds: Set<string>,
+): PersistedEditorLayoutNode | null {
+  if (!raw || typeof raw !== "object" || depth > MAX_EDITOR_LAYOUT_DEPTH) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (obj.type === "pane") {
+    const rawId = typeof obj.id === "string" ? obj.id.trim() : "";
+    let id = rawId || `pane-${seenPaneIds.size + 1}`;
+    let suffix = 2;
+    while (seenPaneIds.has(id)) {
+      id = `${rawId || "pane"}-${suffix++}`;
+    }
+    seenPaneIds.add(id);
+
+    const tabs: PersistedTabState[] = [];
+    const seenKeys = new Set<string>();
+    if (Array.isArray(obj.tabs)) {
+      for (const item of obj.tabs) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.path !== "string" || !rec.path.trim()) continue;
+        const editorId = typeof rec.editorId === "string" ? rec.editorId : "";
+        const key = `${rec.path}\0${editorId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        tabs.push({
+          path: rec.path,
+          editorId,
+          preview: Boolean(rec.preview),
+        });
+      }
+    }
+
+    const activeTabPath =
+      typeof obj.activeTabPath === "string" && obj.activeTabPath.trim()
+        ? obj.activeTabPath
+        : null;
+    const activeTabEditorId =
+      typeof obj.activeTabEditorId === "string" && obj.activeTabEditorId.trim()
+        ? obj.activeTabEditorId
+        : undefined;
+
+    return activeTabEditorId
+      ? { type: "pane", id, tabs, activeTabPath, activeTabEditorId }
+      : { type: "pane", id, tabs, activeTabPath };
+  }
+
+  if (obj.type === "split") {
+    const direction: PersistedSplitDirection | null =
+      obj.direction === "horizontal" || obj.direction === "vertical"
+        ? obj.direction
+        : null;
+    if (!direction || !Array.isArray(obj.children)) return null;
+
+    const rawSizes = Array.isArray(obj.sizes) ? obj.sizes : [];
+    const children: PersistedEditorLayoutNode[] = [];
+    const weights: number[] = [];
+
+    for (let i = 0; i < obj.children.length; i++) {
+      const child = sanitizeEditorLayoutNode(
+        obj.children[i],
+        depth + 1,
+        seenPaneIds,
+      );
+      if (!child) continue;
+      const w = rawSizes[i];
+      children.push(child);
+      weights.push(
+        typeof w === "number" && Number.isFinite(w) && w > 0 ? w : 1,
+      );
+    }
+
+    if (children.length === 0) return null;
+    if (children.length === 1) return children[0];
+
+    const sum = weights.reduce((acc, v) => acc + v, 0);
+    const sizes =
+      sum > 0
+        ? weights.map((w) => w / sum)
+        : children.map(() => 1 / children.length);
+
+    return { type: "split", direction, sizes, children };
+  }
+
+  return null;
+}
+
+function sanitizeEditorLayout(raw: unknown): PersistedEditorLayout | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const seenPaneIds = new Set<string>();
+  const root = sanitizeEditorLayoutNode(obj.root, 0, seenPaneIds);
+  if (!root) return undefined;
+  const activePaneId =
+    typeof obj.activePaneId === "string" && seenPaneIds.has(obj.activePaneId)
+      ? obj.activePaneId
+      : null;
+  return { root, activePaneId };
+}
+
 function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
   if (!raw || typeof raw !== "object") {
     return {
@@ -365,25 +475,19 @@ function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
   const scopeTreeCollapsed = Boolean(obj.scopeTreeCollapsed);
 
   const layout = sanitizeDockLayout(obj.layout);
+  const editorLayout = sanitizeEditorLayout(obj.editorLayout);
 
-  return layout
-    ? {
-        expandedFolders,
-        tabs,
-        activeTabPath,
-        activeScopePath,
-        scopeViewMode,
-        scopeTreeCollapsed,
-        layout,
-      }
-    : {
-        expandedFolders,
-        tabs,
-        activeTabPath,
-        activeScopePath,
-        scopeViewMode,
-        scopeTreeCollapsed,
-      };
+  const result: WorkspaceSessionState = {
+    expandedFolders,
+    tabs,
+    activeTabPath,
+    activeScopePath,
+    scopeViewMode,
+    scopeTreeCollapsed,
+  };
+  if (layout) result.layout = layout;
+  if (editorLayout) result.editorLayout = editorLayout;
+  return result;
 }
 
 async function loadAllWorkspaceSessions(): Promise<PersistedWorkspaceSessions> {

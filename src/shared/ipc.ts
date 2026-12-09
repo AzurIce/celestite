@@ -167,10 +167,37 @@ export interface PersistedDockLayout {
   right: PersistedDockSlot;
 }
 
+export type PersistedSplitDirection = "horizontal" | "vertical";
+
+export interface PersistedEditorPaneNode {
+  type: "pane";
+  id: string;
+  tabs: PersistedTabState[];
+  activeTabPath: string | null;
+  activeTabEditorId?: string;
+}
+
+export interface PersistedEditorSplitNode {
+  type: "split";
+  direction: PersistedSplitDirection;
+  sizes: number[];
+  children: PersistedEditorLayoutNode[];
+}
+
+export type PersistedEditorLayoutNode =
+  PersistedEditorPaneNode | PersistedEditorSplitNode;
+
+export interface PersistedEditorLayout {
+  root: PersistedEditorLayoutNode;
+  activePaneId: string | null;
+}
+
 export interface WorkspaceSessionState {
   expandedFolders: string[];
   tabs: PersistedTabState[];
   activeTabPath: string | null;
+  /** Multi-pane editor split tree (falls back to legacy flat `tabs` when absent) */
+  editorLayout?: PersistedEditorLayout;
   /** Active scope relative folder path within this vault ("" = vault root) */
   activeScopePath?: string;
   /** Preferred scope UI presentation for this vault ("pills" or "tree") */

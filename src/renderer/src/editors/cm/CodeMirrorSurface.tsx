@@ -1,9 +1,16 @@
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  Compartment,
+  EditorState,
+  Transaction,
+  type Extension,
+} from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createEffect, onSettled } from "solid-js";
+import type { DocChangeBroadcast } from "../../store/workspace";
 import {
   computeTextMetrics,
   createCoreTextExtensions,
+  RemoteSyncAnnotation,
   type TextChangeEvent,
   type TextMetrics,
 } from "./extensions";
@@ -15,6 +22,7 @@ export interface SurfaceLocationTarget {
 }
 
 interface CodeMirrorSurfaceProps {
+  tabId?: string;
   docId: string;
   content: string;
   extensions?: Extension[];
@@ -23,17 +31,34 @@ interface CodeMirrorSurfaceProps {
   onLocationConsumed?: (seq: number) => void;
   onChange: (event: TextChangeEvent) => void;
   onMetrics?: (metrics: TextMetrics) => void;
+  subscribeRemoteChanges?: (
+    listener: (event: DocChangeBroadcast) => void,
+  ) => () => void;
+  getViewState?: <T>() => T | undefined;
+  setViewState?: <T>(state: T) => void;
+}
+
+interface CmViewSnapshot {
+  kind: "codemirror";
+  docId: string;
+  state: EditorState;
+  featureCompartment: Compartment;
+  listenerCompartment: Compartment;
+  scrollTop: number;
+  scrollLeft: number;
 }
 
 /**
  * Unified CodeMirror 6 surface shared by all text-based editors.
  * Keeps a clean incremental change stream & Compartment extension slot so
- * future LSP clients (diagnostics, completion, hover) plug in uniformly.
+ * future LSP clients (diagnostics, completion, hover) plug in uniformly,
+ * and supports multi-pane incremental sync + view state preservation across moves.
  */
 export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   let hostEl: HTMLDivElement | undefined;
   let view: EditorView | undefined;
-  const featureCompartment = new Compartment();
+  let featureCompartment = new Compartment();
+  let listenerCompartment = new Compartment();
   let version = 1;
 
   const applyLocationTarget = (
@@ -57,37 +82,124 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   onSettled(() => {
     if (!hostEl) return;
 
-    const initialState = EditorState.create({
-      doc: props.content,
-      extensions: [
-        ...createCoreTextExtensions(),
-        featureCompartment.of(props.extensions ?? []),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            version += 1;
-            props.onChange({
-              docId: props.docId,
-              version,
-              content: update.state.doc.toString(),
-              changes: update.changes,
-            });
-          }
-          if (update.docChanged || update.selectionSet) {
-            props.onMetrics?.(computeTextMetrics(update.state));
-          }
-        }),
-      ],
+    const updateListenerExt = EditorView.updateListener.of((update) => {
+      if (update.docChanged) {
+        const isRemoteSync =
+          update.transactions.length > 0 &&
+          update.transactions.every((tr) =>
+            Boolean(tr.annotation(RemoteSyncAnnotation)),
+          );
+        if (!isRemoteSync) {
+          version += 1;
+          props.onChange({
+            docId: props.docId,
+            version,
+            content: update.state.doc.toString(),
+            changes: update.changes,
+          });
+        }
+      }
+      if (update.docChanged || update.selectionSet) {
+        props.onMetrics?.(computeTextMetrics(update.state));
+      }
     });
+
+    const cached = props.getViewState?.<CmViewSnapshot>();
+    const canRestoreSnapshot =
+      cached &&
+      cached.kind === "codemirror" &&
+      cached.docId === props.docId &&
+      cached.state.doc.toString() === props.content;
+
+    if (canRestoreSnapshot) {
+      featureCompartment = cached.featureCompartment;
+      listenerCompartment = cached.listenerCompartment;
+    }
+
+    const initialState = canRestoreSnapshot
+      ? cached.state
+      : EditorState.create({
+          doc: props.content,
+          extensions: [
+            ...createCoreTextExtensions(),
+            featureCompartment.of(props.extensions ?? []),
+            listenerCompartment.of(updateListenerExt),
+          ],
+        });
 
     view = new EditorView({
       state: initialState,
       parent: hostEl,
     });
 
+    if (canRestoreSnapshot) {
+      // Rebind dynamic compartments on restored state so callbacks point to this mounted surface
+      view.dispatch({
+        effects: [
+          featureCompartment.reconfigure(props.extensions ?? []),
+          listenerCompartment.reconfigure(updateListenerExt),
+        ],
+      });
+      requestAnimationFrame(() => {
+        if (!view) return;
+        view.scrollDOM.scrollTop = cached.scrollTop;
+        view.scrollDOM.scrollLeft = cached.scrollLeft;
+      });
+    }
+
     props.onMetrics?.(computeTextMetrics(view.state));
     applyLocationTarget(props.targetLocation);
 
+    // Apply incremental edits from sibling split panes viewing the same document
+    const unsubscribeRemote = props.subscribeRemoteChanges?.((event) => {
+      if (!view) return;
+      if (event.docId !== props.docId) return;
+      if (props.tabId && event.sourceTabId === props.tabId) return;
+
+      const currentDoc = view.state.doc;
+      if (currentDoc.toString() === event.content) return;
+
+      if (event.changes && event.changes.length === currentDoc.length) {
+        view.dispatch({
+          changes: event.changes,
+          annotations: [
+            RemoteSyncAnnotation.of(true),
+            Transaction.addToHistory.of(false),
+          ],
+        });
+      } else {
+        const clampedAnchor = Math.min(
+          view.state.selection.main.anchor,
+          event.content.length,
+        );
+        const clampedHead = Math.min(
+          view.state.selection.main.head,
+          event.content.length,
+        );
+        view.dispatch({
+          changes: { from: 0, to: currentDoc.length, insert: event.content },
+          selection: { anchor: clampedAnchor, head: clampedHead },
+          annotations: [
+            RemoteSyncAnnotation.of(true),
+            Transaction.addToHistory.of(false),
+          ],
+        });
+      }
+    });
+
     return () => {
+      unsubscribeRemote?.();
+      if (view && props.setViewState) {
+        props.setViewState<CmViewSnapshot>({
+          kind: "codemirror",
+          docId: props.docId,
+          state: view.state,
+          featureCompartment,
+          listenerCompartment,
+          scrollTop: view.scrollDOM.scrollTop,
+          scrollLeft: view.scrollDOM.scrollLeft,
+        });
+      }
       view?.destroy();
       view = undefined;
     };
@@ -101,15 +213,28 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     { defer: true },
   );
 
-  // Sync external document updates without disturbing local editing
+  // Sync external document updates (e.g. disk refresh / discard) without disturbing undo stack
   createEffect(
     () => props.content,
     (nextContent) => {
       if (!view) return;
       const current = view.state.doc.toString();
       if (current === nextContent) return;
+      const clampedAnchor = Math.min(
+        view.state.selection.main.anchor,
+        nextContent.length,
+      );
+      const clampedHead = Math.min(
+        view.state.selection.main.head,
+        nextContent.length,
+      );
       view.dispatch({
         changes: { from: 0, to: current.length, insert: nextContent },
+        selection: { anchor: clampedAnchor, head: clampedHead },
+        annotations: [
+          RemoteSyncAnnotation.of(true),
+          Transaction.addToHistory.of(false),
+        ],
       });
     },
   );

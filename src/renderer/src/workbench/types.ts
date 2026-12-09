@@ -48,6 +48,8 @@ export interface TabInstance {
 
 export interface EditorLocationTarget {
   docId: string;
+  /** Optional pane scope so split panes viewing the same document don't both jump. */
+  paneId?: string;
   /** 0-based line number */
   line: number;
   /** 0-based UTF-16 character offset */
@@ -57,6 +59,9 @@ export interface EditorLocationTarget {
 
 export interface EditorContext {
   tabId: string;
+  paneId: string;
+  /** True when this editor belongs to the currently focused pane (for scoping global hotkeys). */
+  isActivePane: () => boolean;
   doc: () => NoteDocument | undefined;
   workspace: WorkspaceState;
   /** Report status-bar items for this editor while active. */
@@ -69,6 +74,10 @@ export interface EditorContext {
   pendingLocation: () => EditorLocationTarget | null;
   /** Clear a consumed pending navigation target by sequence number. */
   clearPendingLocation: (seq: number) => void;
+  /** Retrieve cached ephemeral view state preserved across pane moves/splits. */
+  getViewState: <T>() => T | undefined;
+  /** Persist ephemeral view state for this tab across pane moves/splits. */
+  setViewState: <T>(state: T) => void;
 }
 
 /**
