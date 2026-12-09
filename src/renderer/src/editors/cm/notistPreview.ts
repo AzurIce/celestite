@@ -1002,11 +1002,14 @@ const notistLivePreviewTheme = EditorView.theme({
     border: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-chrome)",
     cursor: "pointer",
+    maxWidth: "100%",
+    overflowX: "auto",
   },
   ".cm-notist-inline-widget": {
     display: "inline-block",
     verticalAlign: "baseline",
     cursor: "pointer",
+    maxWidth: "100%",
   },
   ".cm-notist-block-widget table, .cm-notist-preview-tray-body table": {
     width: "100%",
@@ -1086,6 +1089,7 @@ const notistLivePreviewTheme = EditorView.theme({
     borderTop: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-canvas)",
     overflow: "hidden",
+    maxWidth: "100%",
   },
   ".cm-notist-preview-tray-stale": {
     opacity: "0.78",
@@ -1102,6 +1106,7 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-preview-tray-body": {
     padding: "12px 14px",
+    overflowX: "auto",
   },
   ".cm-notist-preview-tray-error": {
     fontFamily: "var(--font-mono)",

@@ -39,6 +39,18 @@ export function EditorHost(props: EditorHostProps) {
     return doc ? getDocPath(doc).split("/") : [];
   });
 
+  const parentSegments = createMemo(() => {
+    const segments = pathSegments();
+    return segments.length > 1 ? segments.slice(0, -1) : [];
+  });
+
+  const fileName = createMemo(() => {
+    const segments = pathSegments();
+    return segments.length > 0 ? segments[segments.length - 1] : "";
+  });
+
+  const fullPath = createMemo(() => pathSegments().join(" / "));
+
   const availableEditors = () =>
     props.tabs.getPaneAvailableEditors(props.paneId);
 
@@ -111,17 +123,32 @@ export function EditorHost(props: EditorHostProps) {
           return (
             <div class="editor-shell">
               <div class="editor-header">
-                <div class="editor-breadcrumb">
-                  <For each={pathSegments()}>
-                    {(segment, index) => (
-                      <>
-                        <Show when={index() > 0}>
-                          <span class="editor-breadcrumb-sep">/</span>
-                        </Show>
-                        <span>{segment}</span>
-                      </>
-                    )}
-                  </For>
+                <div class="editor-breadcrumb" title={fullPath()}>
+                  <Show when={parentSegments().length > 0}>
+                    <span class="editor-breadcrumb-parents">
+                      <bdi>
+                        <For each={parentSegments()}>
+                          {(segment, index) => (
+                            <>
+                              <Show when={index() > 0}>
+                                <span class="editor-breadcrumb-sep">/</span>
+                              </Show>
+                              <span>{segment}</span>
+                            </>
+                          )}
+                        </For>
+                      </bdi>
+                    </span>
+                    <span
+                      class="editor-breadcrumb-sep editor-breadcrumb-root-sep"
+                      aria-hidden="true"
+                    >
+                      /
+                    </span>
+                  </Show>
+                  <Show when={fileName()}>
+                    <span class="editor-breadcrumb-current">{fileName()}</span>
+                  </Show>
                 </div>
 
                 <Show when={availableEditors().length > 1}>

@@ -1,4 +1,5 @@
 import { HighlightStyle } from "@codemirror/language";
+import { Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 
@@ -35,152 +36,157 @@ export const celestiteHighlightStyle = HighlightStyle.define([
 /**
  * Shared CodeMirror 6 base theme bound directly to Celestite CSS tokens.
  * Automatically tracks System / Light / Dark without re-mounting the editor.
+ * Wrapped in `Prec.low` so it overrides CM6 built-in `baseTheme` (`Prec.lowest`)
+ * while allowing editor-profile themes (`markdownEditorTheme`, `codeEditorTheme`)
+ * to override defaults like padding, font size, line height, and active line.
  */
-export const celestiteBaseTheme = EditorView.theme({
-  "&": {
-    height: "100%",
-    backgroundColor: "var(--bg-canvas)",
-    color: "var(--text-primary)",
-    fontSize: "14px",
-  },
-  "&.cm-focused": {
-    outline: "none",
-  },
-  ".cm-scroller": {
-    overflow: "auto",
-    fontFamily: "inherit",
-    lineHeight: "1.7",
-  },
-  ".cm-content": {
-    caretColor: "var(--indicator)",
-    padding: "0",
-  },
-  ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--indicator)",
-    borderLeftWidth: "1.5px",
-  },
-  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
-    {
-      backgroundColor: "var(--bg-active)",
+export const celestiteBaseTheme = Prec.low(
+  EditorView.theme({
+    "&": {
+      height: "100%",
+      backgroundColor: "var(--bg-canvas)",
+      color: "var(--text-primary)",
+      fontSize: "14px",
     },
-  ".cm-selectionMatch": {
-    backgroundColor: "var(--bg-hover)",
-    outline: "1px solid var(--border)",
-    borderRadius: "2px",
-  },
-  ".cm-matchingBracket, .cm-nonmatchingBracket": {
-    backgroundColor: "var(--bg-active)",
-    outline: "1px solid var(--border-strong)",
-    borderRadius: "2px",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "var(--bg-hover)",
-  },
-  ".cm-gutters": {
-    backgroundColor: "var(--bg-canvas)",
-    color: "var(--text-muted)",
-    borderRight: "1px solid var(--border-subtle)",
-    userSelect: "none",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "var(--bg-hover)",
-    color: "var(--text-primary)",
-  },
-  ".cm-lineNumbers .cm-gutterElement": {
-    padding: "0 10px 0 12px",
-    minWidth: "36px",
-    fontFamily: "var(--font-mono)",
-    fontSize: "12px",
-    fontVariantNumeric: "tabular-nums",
-  },
-  ".cm-foldGutter .cm-gutterElement": {
-    padding: "0 4px",
-    color: "var(--text-muted)",
-    cursor: "pointer",
-  },
-  ".cm-foldPlaceholder": {
-    backgroundColor: "var(--bg-hover)",
-    border: "1px solid var(--border)",
-    color: "var(--text-muted)",
-    borderRadius: "3px",
-    padding: "0 4px",
-    margin: "0 2px",
-  },
-  /* Quiet Find & Replace panel (Ctrl/Cmd+F, Ctrl/Cmd+H) */
-  ".cm-panels": {
-    backgroundColor: "var(--bg-chrome)",
-    color: "var(--text-primary)",
-    borderColor: "var(--border)",
-    zIndex: "20",
-  },
-  ".cm-panels.cm-panels-top": {
-    borderBottom: "1px solid var(--border)",
-  },
-  ".cm-search": {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: "6px",
-    padding: "8px 12px",
-    fontSize: "12px",
-    fontFamily: "var(--font-ui)",
-  },
-  ".cm-search input, .cm-search button": {
-    fontFamily: "var(--font-ui)",
-    fontSize: "12px",
-    color: "var(--text-primary)",
-    borderRadius: "4px",
-  },
-  ".cm-search .cm-textfield": {
-    backgroundColor: "var(--bg-canvas)",
-    border: "1px solid var(--border)",
-    padding: "3px 8px",
-    outline: "none",
-  },
-  ".cm-search .cm-textfield:focus": {
-    borderColor: "var(--border-strong)",
-  },
-  ".cm-search .cm-button": {
-    backgroundImage: "none",
-    backgroundColor: "transparent",
-    border: "1px solid var(--border)",
-    padding: "3px 8px",
-    cursor: "pointer",
-  },
-  ".cm-search .cm-button:hover": {
-    backgroundColor: "var(--bg-hover)",
-  },
-  ".cm-search label": {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "4px",
-    color: "var(--text-secondary)",
-    fontSize: "12px",
-  },
-  ".cm-search button[name=close]": {
-    color: "var(--text-muted)",
-    backgroundColor: "transparent",
-    border: "none",
-    cursor: "pointer",
-    fontSize: "15px",
-    padding: "0 4px",
-  },
-  ".cm-searchMatch": {
-    backgroundColor: "var(--bg-active)",
-    outline: "1px solid var(--border-strong)",
-    borderRadius: "2px",
-  },
-  ".cm-searchMatch.cm-searchMatch-selected": {
-    backgroundColor: "var(--border-strong)",
-  },
-  ".cm-tooltip": {
-    backgroundColor: "var(--bg-elevated)",
-    border: "1px solid var(--border)",
-    borderRadius: "6px",
-    boxShadow: "var(--shadow-modal)",
-    color: "var(--text-primary)",
-  },
-});
+    "&.cm-focused": {
+      outline: "none",
+    },
+    ".cm-scroller": {
+      overflow: "auto",
+      fontFamily: "inherit",
+      lineHeight: "1.7",
+    },
+    ".cm-content": {
+      caretColor: "var(--indicator)",
+      padding: "0",
+    },
+    ".cm-cursor, .cm-dropCursor": {
+      borderLeftColor: "var(--indicator)",
+      borderLeftWidth: "1.5px",
+    },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
+      {
+        backgroundColor: "var(--bg-active)",
+      },
+    ".cm-selectionMatch": {
+      backgroundColor: "var(--bg-hover)",
+      outline: "1px solid var(--border)",
+      borderRadius: "2px",
+    },
+    ".cm-matchingBracket, .cm-nonmatchingBracket": {
+      backgroundColor: "var(--bg-active)",
+      outline: "1px solid var(--border-strong)",
+      borderRadius: "2px",
+    },
+    ".cm-activeLine": {
+      backgroundColor: "var(--bg-hover)",
+    },
+    ".cm-gutters": {
+      backgroundColor: "var(--bg-canvas)",
+      color: "var(--text-muted)",
+      borderRight: "1px solid var(--border-subtle)",
+      userSelect: "none",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor: "var(--bg-hover)",
+      color: "var(--text-primary)",
+    },
+    ".cm-lineNumbers .cm-gutterElement": {
+      padding: "0 10px 0 12px",
+      minWidth: "36px",
+      fontFamily: "var(--font-mono)",
+      fontSize: "12px",
+      fontVariantNumeric: "tabular-nums",
+    },
+    ".cm-foldGutter .cm-gutterElement": {
+      padding: "0 4px",
+      color: "var(--text-muted)",
+      cursor: "pointer",
+    },
+    ".cm-foldPlaceholder": {
+      backgroundColor: "var(--bg-hover)",
+      border: "1px solid var(--border)",
+      color: "var(--text-muted)",
+      borderRadius: "3px",
+      padding: "0 4px",
+      margin: "0 2px",
+    },
+    /* Quiet Find & Replace panel (Ctrl/Cmd+F, Ctrl/Cmd+H) */
+    ".cm-panels": {
+      backgroundColor: "var(--bg-chrome)",
+      color: "var(--text-primary)",
+      borderColor: "var(--border)",
+      zIndex: "20",
+    },
+    ".cm-panels.cm-panels-top": {
+      borderBottom: "1px solid var(--border)",
+    },
+    ".cm-search": {
+      display: "flex",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: "6px",
+      padding: "8px 12px",
+      fontSize: "12px",
+      fontFamily: "var(--font-ui)",
+    },
+    ".cm-search input, .cm-search button": {
+      fontFamily: "var(--font-ui)",
+      fontSize: "12px",
+      color: "var(--text-primary)",
+      borderRadius: "4px",
+    },
+    ".cm-search .cm-textfield": {
+      backgroundColor: "var(--bg-canvas)",
+      border: "1px solid var(--border)",
+      padding: "3px 8px",
+      outline: "none",
+    },
+    ".cm-search .cm-textfield:focus": {
+      borderColor: "var(--border-strong)",
+    },
+    ".cm-search .cm-button": {
+      backgroundImage: "none",
+      backgroundColor: "transparent",
+      border: "1px solid var(--border)",
+      padding: "3px 8px",
+      cursor: "pointer",
+    },
+    ".cm-search .cm-button:hover": {
+      backgroundColor: "var(--bg-hover)",
+    },
+    ".cm-search label": {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "4px",
+      color: "var(--text-secondary)",
+      fontSize: "12px",
+    },
+    ".cm-search button[name=close]": {
+      color: "var(--text-muted)",
+      backgroundColor: "transparent",
+      border: "none",
+      cursor: "pointer",
+      fontSize: "15px",
+      padding: "0 4px",
+    },
+    ".cm-searchMatch": {
+      backgroundColor: "var(--bg-active)",
+      outline: "1px solid var(--border-strong)",
+      borderRadius: "2px",
+    },
+    ".cm-searchMatch.cm-searchMatch-selected": {
+      backgroundColor: "var(--border-strong)",
+    },
+    ".cm-tooltip": {
+      backgroundColor: "var(--bg-elevated)",
+      border: "1px solid var(--border)",
+      borderRadius: "6px",
+      boxShadow: "var(--shadow-modal)",
+      color: "var(--text-primary)",
+    },
+  }),
+);
 
 /** Code / plain-text profile (VS Code ergonomics) */
 export const codeEditorTheme = EditorView.theme({
@@ -209,9 +215,11 @@ export const markdownEditorTheme = EditorView.theme({
   ".cm-content": {
     boxSizing: "border-box",
     width: "100%",
-    maxWidth: "var(--markdown-max-width, 720px)",
+    minWidth: "0",
+    maxWidth:
+      "calc(var(--markdown-max-width, 720px) + clamp(16px, 5cqi, 40px) * 2)",
     margin: "0 auto",
-    padding: "12px 40px 96px",
+    padding: "16px clamp(16px, 5cqi, 40px) 96px",
   },
   ".cm-line": {
     padding: "1px 0",
