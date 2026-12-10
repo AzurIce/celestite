@@ -14,6 +14,11 @@ interface ProblemsViewProps {
 
 type SeverityFilter = "all" | "errors" | "warnings";
 
+const AUTO_COLLAPSE_THRESHOLD = 60;
+const DEFAULT_EXPANDED_GROUPS = 5;
+const INITIAL_GROUPS_LIMIT = 40;
+const INITIAL_ITEMS_PER_GROUP = 35;
+
 function splitRelPath(relPath: string): { fileName: string; dir: string } {
   const idx = relPath.lastIndexOf("/");
   if (idx === -1) return { fileName: relPath, dir: "" };
@@ -35,9 +40,11 @@ export function ProblemsView(props: ProblemsViewProps) {
   const [severityFilter, setSeverityFilter] =
     createSignal<SeverityFilter>("all");
   const [query, setQuery] = createSignal("");
-  const [collapsedFiles, setCollapsedFiles] = createSignal<
+  const [collapsedOverrides, setCollapsedOverrides] = createSignal<
     Record<string, boolean>
   >({});
+  const [groupLimit, setGroupLimit] = createSignal(INITIAL_GROUPS_LIMIT);
+  const [itemLimits, setItemLimits] = createSignal<Record<string, number>>({});
 
   const allGroups = createMemo<WorkspaceDiagnosticGroup[]>(() =>
     lspClient.getWorkspaceDiagnostics(props.workspace.rootPath()),
@@ -92,10 +99,35 @@ export function ProblemsView(props: ProblemsViewProps) {
     return out;
   });
 
-  const toggleFileCollapsed = (relPath: string) => {
-    setCollapsedFiles((prev) => ({
+  const visibleGroups = createMemo(() =>
+    filteredGroups().slice(0, groupLimit()),
+  );
+
+  const isGroupCollapsed = (relPath: string, index: number): boolean => {
+    const override = collapsedOverrides()[relPath];
+    if (override !== undefined) return override;
+    if (query().trim()) return false;
+    return (
+      totals().total > AUTO_COLLAPSE_THRESHOLD &&
+      index >= DEFAULT_EXPANDED_GROUPS
+    );
+  };
+
+  const toggleFileCollapsed = (relPath: string, index: number) => {
+    const currentlyCollapsed = isGroupCollapsed(relPath, index);
+    setCollapsedOverrides((prev) => ({
       ...prev,
-      [relPath]: !prev[relPath],
+      [relPath]: !currentlyCollapsed,
+    }));
+  };
+
+  const showMoreInFile = (relPath: string, totalInFile: number) => {
+    setItemLimits((prev) => ({
+      ...prev,
+      [relPath]: Math.min(
+        totalInFile,
+        (prev[relPath] ?? INITIAL_ITEMS_PER_GROUP) + 60,
+      ),
     }));
   };
 
@@ -121,7 +153,10 @@ export function ProblemsView(props: ProblemsViewProps) {
           placeholder="Filter problems…"
           aria-label="Filter problems"
           value={query()}
-          onInput={(e) => setQuery(e.currentTarget.value)}
+          onInput={(e) => {
+            setQuery(e.currentTarget.value);
+            setGroupLimit(INITIAL_GROUPS_LIMIT);
+          }}
         />
         <div
           class="side-list-pills"
@@ -184,11 +219,17 @@ export function ProblemsView(props: ProblemsViewProps) {
               </div>
             }
           >
-            <For each={filteredGroups()}>
-              {(group) => {
+            <For each={visibleGroups()}>
+              {(group, idx) => {
                 const parts = () => splitRelPath(group.relPath);
-                const collapsed = () =>
-                  Boolean(collapsedFiles()[group.relPath]);
+                const collapsed = () => isGroupCollapsed(group.relPath, idx());
+                const limit = () =>
+                  itemLimits()[group.relPath] ?? INITIAL_ITEMS_PER_GROUP;
+                const shownDiagnostics = () =>
+                  group.diagnostics.slice(0, limit());
+                const remainingInFile = () =>
+                  group.diagnostics.length - shownDiagnostics().length;
+
                 return (
                   <div class="side-group">
                     <button
@@ -196,7 +237,7 @@ export function ProblemsView(props: ProblemsViewProps) {
                       class="side-group-header"
                       aria-expanded={collapsed() ? "false" : "true"}
                       title={group.relPath}
-                      onClick={() => toggleFileCollapsed(group.relPath)}
+                      onClick={() => toggleFileCollapsed(group.relPath, idx())}
                     >
                       <span class="side-group-chevron">
                         <Show
@@ -220,7 +261,7 @@ export function ProblemsView(props: ProblemsViewProps) {
 
                     <Show when={!collapsed()}>
                       <div class="side-group-items">
-                        <For each={group.diagnostics}>
+                        <For each={shownDiagnostics()}>
                           {(diag) => (
                             <button
                               type="button"
@@ -260,12 +301,38 @@ export function ProblemsView(props: ProblemsViewProps) {
                             </button>
                           )}
                         </For>
+                        <Show when={remainingInFile() > 0}>
+                          <button
+                            type="button"
+                            class="side-show-more-btn"
+                            onClick={() =>
+                              showMoreInFile(
+                                group.relPath,
+                                group.diagnostics.length,
+                              )
+                            }
+                          >
+                            Show {Math.min(60, remainingInFile())} more (
+                            {remainingInFile()} remaining)
+                          </button>
+                        </Show>
                       </div>
                     </Show>
                   </div>
                 );
               }}
             </For>
+
+            <Show when={filteredGroups().length > visibleGroups().length}>
+              <button
+                type="button"
+                class="side-show-more-btn is-root"
+                onClick={() => setGroupLimit((n) => n + 40)}
+              >
+                Show more files (
+                {filteredGroups().length - visibleGroups().length} remaining)
+              </button>
+            </Show>
           </Show>
         </Show>
       </div>

@@ -109,7 +109,7 @@ export function DockRail(props: DockRailProps) {
                       "is-active": isActive(),
                       "is-dragging": isDragging(),
                     }}
-                    title={`${v().title} (drag to move)`}
+                    title={v().title}
                     aria-label={v().title}
                     aria-pressed={isActive() ? "true" : "false"}
                     draggable="true"

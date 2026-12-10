@@ -109,11 +109,8 @@ export function ReferencesRailIcon(props: IconProps) {
       stroke-linecap="round"
       stroke-linejoin="round"
     >
-      <circle cx="5" cy="5" r="2" />
-      <circle cx="13" cy="5.5" r="2" />
-      <circle cx="13" cy="12.5" r="2" />
-      <path d="M7 5h4" />
-      <path d="M5 7v2.5a3 3 0 0 0 3 3h3" />
+      <path d="M7.6 10.4a3.1 3.1 0 0 0 4.38.12l2.15-2.15a3.1 3.1 0 0 0-4.38-4.38L8.5 5.22" />
+      <path d="M10.4 7.6a3.1 3.1 0 0 0-4.38-.12L3.87 9.63a3.1 3.1 0 1 0 4.38 4.38l1.23-1.23" />
     </svg>
   );
 }
