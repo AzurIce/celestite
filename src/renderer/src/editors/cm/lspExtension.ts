@@ -854,7 +854,7 @@ const lspTheme = EditorView.theme({
     color: "var(--text-primary)",
     fontSize: "11px",
     fontFamily: "var(--font-ui)",
-    cursor: "pointer",
+    cursor: "default",
   },
   ".cm-diagnosticAction:hover": {
     backgroundColor: "var(--bg-hover)",

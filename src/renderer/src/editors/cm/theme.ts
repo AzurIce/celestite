@@ -101,7 +101,7 @@ export const celestiteBaseTheme = Prec.low(
     ".cm-foldGutter .cm-gutterElement": {
       padding: "0 4px",
       color: "var(--text-muted)",
-      cursor: "pointer",
+      cursor: "default",
     },
     ".cm-foldPlaceholder": {
       backgroundColor: "var(--bg-hover)",
@@ -150,7 +150,7 @@ export const celestiteBaseTheme = Prec.low(
       backgroundColor: "transparent",
       border: "1px solid var(--border)",
       padding: "3px 8px",
-      cursor: "pointer",
+      cursor: "default",
     },
     ".cm-search .cm-button:hover": {
       backgroundColor: "var(--bg-hover)",
@@ -166,7 +166,7 @@ export const celestiteBaseTheme = Prec.low(
       color: "var(--text-muted)",
       backgroundColor: "transparent",
       border: "none",
-      cursor: "pointer",
+      cursor: "default",
       fontSize: "15px",
       padding: "0 4px",
     },

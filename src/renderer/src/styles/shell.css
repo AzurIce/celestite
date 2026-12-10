@@ -33,7 +33,7 @@ button {
   border: none;
   background: transparent;
   padding: 0;
-  cursor: pointer;
+  cursor: default;
 }
 
 button:focus-visible,
@@ -165,7 +165,7 @@ input:focus-visible,
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  cursor: pointer;
+  cursor: default;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
@@ -502,7 +502,7 @@ input:focus-visible,
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  cursor: default;
   transition: background-color var(--dur-fast) var(--ease);
 }
 
@@ -934,7 +934,7 @@ input:focus-visible,
   gap: 5px;
   font-size: 12px;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
@@ -1279,7 +1279,7 @@ input:focus-visible,
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
@@ -1710,7 +1710,7 @@ input:focus-visible,
   border-right: 1px solid var(--border-subtle);
   background: var(--bg-tab-inactive);
   color: var(--text-muted);
-  cursor: pointer;
+  cursor: default;
   -webkit-app-region: no-drag;
   transition:
     color var(--dur-fast) var(--ease),
@@ -2166,7 +2166,7 @@ input:focus-visible,
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -2236,7 +2236,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: default;
   outline: none;
 }
 
@@ -2322,7 +2322,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 11.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -2375,7 +2375,7 @@ input:focus-visible,
 }
 
 .pdf-outline-toggle {
-  cursor: pointer;
+  cursor: default;
 }
 
 .pdf-outline-toggle:hover {
@@ -2398,7 +2398,7 @@ input:focus-visible,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -2429,7 +2429,7 @@ input:focus-visible,
   border: none;
   border-radius: var(--radius-md);
   background: transparent;
-  cursor: pointer;
+  cursor: default;
   transition: background var(--dur-fast) var(--ease);
 }
 
@@ -3590,7 +3590,7 @@ input:focus-visible,
   color: var(--text-secondary);
   margin-right: 4px;
   user-select: none;
-  cursor: pointer;
+  cursor: default;
 }
 
 .lsp-server-strip {
@@ -3615,7 +3615,7 @@ input:focus-visible,
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-size: 11.5px;
-  cursor: pointer;
+  cursor: default;
   transition:
     background-color var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease);
@@ -3665,7 +3665,7 @@ input:focus-visible,
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
 }
 
 .lsp-inspector-toggle:hover {
@@ -4035,7 +4035,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 11.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -4061,7 +4061,7 @@ input:focus-visible,
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -4095,7 +4095,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease),
@@ -4119,7 +4119,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
@@ -4161,7 +4161,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 11.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
 }
 
 .eml-nested-back:hover {
@@ -4188,7 +4188,7 @@ input:focus-visible,
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: 12px;
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4252,7 +4252,7 @@ input:focus-visible,
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: 11.5px;
-  cursor: pointer;
+  cursor: default;
 }
 
 .eml-banner-dismiss:hover {
@@ -4376,7 +4376,7 @@ input:focus-visible,
   background: transparent;
   font-family: var(--font-ui);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   transition: background var(--dur-fast) var(--ease);
 }
 
@@ -4449,7 +4449,7 @@ input:focus-visible,
   font-family: var(--font-ui);
   font-size: 12px;
   line-height: 1.4;
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease);
@@ -4491,7 +4491,7 @@ input:focus-visible,
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: 11.5px;
-  cursor: pointer;
+  cursor: default;
 }
 
 .eml-address-more:hover {
@@ -4655,7 +4655,7 @@ input:focus-visible,
   color: var(--text-primary);
   font-family: var(--font-ui);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .eml-attachment-main:hover {
@@ -4709,7 +4709,7 @@ input:focus-visible,
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
-  cursor: pointer;
+  cursor: default;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
