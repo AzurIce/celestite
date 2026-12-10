@@ -21,6 +21,10 @@ import type {
   Utf16Range,
 } from "../../notist/types";
 import { isMermaidInfoString } from "./mermaidBlocks";
+import {
+  handleEditorLinkClick,
+  interceptLinkModifierMouseDown,
+} from "./linkNavigation";
 
 export interface NotistPreviewOptions {
   rootPath: string;
@@ -524,11 +528,20 @@ function buildDecorSet(
 
   const clamp = (n: number) => Math.max(0, Math.min(n, docLen));
 
-  const addMark = (from: number, to: number, cls: string) => {
+  const addMark = (
+    from: number,
+    to: number,
+    cls: string,
+    attributes?: Record<string, string>,
+  ) => {
     const f = clamp(from);
     const t = clamp(to);
     if (t <= f) return;
-    pending.push({ from: f, to: t, deco: Decoration.mark({ class: cls }) });
+    pending.push({
+      from: f,
+      to: t,
+      deco: Decoration.mark({ class: cls, attributes }),
+    });
   };
 
   const addLine = (pos: number, cls: string) => {
@@ -587,6 +600,7 @@ function buildDecorSet(
       }
       case "link": {
         const active = isRangeTouched(state, focused, from, to);
+        const attributes = { "data-celestite-link": d.kind.target };
         if (!active && d.content) {
           for (const m of d.markers) {
             addReplace(m.from, m.to, hideDeco);
@@ -597,9 +611,10 @@ function buildDecorSet(
             d.kind.wiki
               ? "cm-notist-link cm-notist-wikilink"
               : "cm-notist-link",
+            attributes,
           );
         } else {
-          addMark(from, to, "cm-notist-link-raw");
+          addMark(from, to, "cm-notist-link-raw", attributes);
         }
         break;
       }
@@ -1254,6 +1269,7 @@ export function createNotistLivePreviewExtension(
       private widgetTimer: number | null = null;
       private unsubscribeDep: (() => void) | null = null;
       private readonly onMouseDownCapture: (e: MouseEvent) => void;
+      private readonly onClickCapture: (e: MouseEvent) => void;
       private readonly onKeyDownCapture: (e: KeyboardEvent) => void;
       private readonly onWindowFocus: () => void;
 
@@ -1265,6 +1281,7 @@ export function createNotistLivePreviewExtension(
         // Capture the clicked line's viewport Y BEFORE CodeMirror moves the
         // selection and collapses an expanded block widget above it.
         this.onMouseDownCapture = (e: MouseEvent) => {
+          if (interceptLinkModifierMouseDown(e)) return;
           const target = e.target as HTMLElement | null;
           if (
             target?.closest(
@@ -1295,6 +1312,10 @@ export function createNotistLivePreviewExtension(
 
           const relTop = getRelTopForPos(this.view, clickPos);
           setPendingAnchor(clickPos, relTop);
+        };
+
+        this.onClickCapture = (e: MouseEvent) => {
+          handleEditorLinkClick(e, options.onNavigate);
         };
 
         this.onKeyDownCapture = (e: KeyboardEvent) => {
@@ -1332,6 +1353,7 @@ export function createNotistLivePreviewExtension(
         };
 
         view.dom.addEventListener("mousedown", this.onMouseDownCapture, true);
+        view.dom.addEventListener("click", this.onClickCapture, true);
         view.dom.addEventListener("keydown", this.onKeyDownCapture, true);
         window.addEventListener("focus", this.onWindowFocus);
 
@@ -1457,6 +1479,7 @@ export function createNotistLivePreviewExtension(
           this.onMouseDownCapture,
           true,
         );
+        this.view.dom.removeEventListener("click", this.onClickCapture, true);
         this.view.dom.removeEventListener(
           "keydown",
           this.onKeyDownCapture,

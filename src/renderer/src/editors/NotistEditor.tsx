@@ -11,6 +11,7 @@ import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
 import { createLspExtension } from "./cm/lspExtension";
+import { openEditorLink } from "./cm/linkNavigation";
 import { createMermaidPreviewExtension } from "./cm/mermaidPreview";
 import { createNotistLivePreviewExtension } from "./cm/notistPreview";
 import { markdownEditorTheme } from "./cm/theme";
@@ -103,9 +104,18 @@ export function NotistEditor(props: NotistEditorProps) {
         path,
         client,
         onNavigate: (target) => {
-          if (/^https?:\/\//i.test(target)) {
-            window.open(target, "_blank", "noopener,noreferrer");
-          }
+          void openEditorLink({
+            target,
+            docPath: path,
+            workspace: props.ctx.workspace,
+            openLocation: (relPath, line, character) =>
+              props.ctx.openLocation(relPath, line, character),
+            currentContent: loadedDoc()?.content,
+            onError: (message) => lspClient.flashStatusNotice(message),
+          }).catch((err) => {
+            console.error("Failed to open link:", target, err);
+            lspClient.flashStatusNotice("Failed to open link");
+          });
         },
       }),
     ];

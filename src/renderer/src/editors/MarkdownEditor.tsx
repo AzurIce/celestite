@@ -11,6 +11,8 @@ import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
 import { createLspExtension } from "./cm/lspExtension";
+import { openEditorLink } from "./cm/linkNavigation";
+import { createMarkdownLinkNavigationExtension } from "./cm/markdownLinkNavigation";
 import { createMarkdownLivePreviewExtension } from "./cm/markdownPreview";
 import { markdownEditorTheme } from "./cm/theme";
 
@@ -38,6 +40,21 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const doc = props.ctx.doc();
     return doc ? getDocPath(doc) : "";
   });
+
+  const navigateLink = (target: string) => {
+    void openEditorLink({
+      target,
+      docPath: docPath(),
+      workspace: props.ctx.workspace,
+      openLocation: (relPath, line, character) =>
+        props.ctx.openLocation(relPath, line, character),
+      currentContent: props.ctx.doc()?.content,
+      onError: (message) => lspClient.flashStatusNotice(message),
+    }).catch((err) => {
+      console.error("Failed to open link:", target, err);
+      lspClient.flashStatusNotice("Failed to open link");
+    });
+  };
 
   const lspServer = createMemo(
     () => {
@@ -92,6 +109,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const size = tabSize();
     return [
       ...baseMarkdownExtensions,
+      createMarkdownLinkNavigationExtension(navigateLink),
       ...lspExtensions(),
       EditorState.tabSize.of(size),
       indentUnit.of(" ".repeat(size)),
