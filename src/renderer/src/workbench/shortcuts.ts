@@ -47,6 +47,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     defaultBinding: DEFAULT_SHORTCUTS.switchEditorView,
   },
   {
+    id: "goToSymbol",
+    label: "Go to symbol in workspace",
+    description: "Search headings, functions, and symbols across the vault",
+    defaultBinding: DEFAULT_SHORTCUTS.goToSymbol,
+  },
+  {
     id: "openFolder",
     label: "Open folder",
     description: "Open a local workspace folder",

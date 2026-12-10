@@ -1,11 +1,13 @@
 import {
   FilesRailIcon,
+  OutlineRailIcon,
   ProblemsRailIcon,
   ReferencesRailIcon,
 } from "../components/Icons";
 import { getLspClient } from "../lsp/client";
 import type { WorkbenchViewDefinition } from "../workbench/types";
 import { FileExplorerView } from "./FileExplorerView";
+import { OutlineView } from "./OutlineView";
 import { ProblemsView } from "./ProblemsView";
 import { ReferencesView } from "./ReferencesView";
 
@@ -41,6 +43,13 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
       return null;
     },
     render: (ctx) => <ProblemsView workspace={ctx.workspace} tabs={ctx.tabs} />,
+  },
+  {
+    id: "outline",
+    title: "Outline",
+    defaultSide: "right",
+    icon: () => <OutlineRailIcon size={16} />,
+    render: (ctx) => <OutlineView workspace={ctx.workspace} tabs={ctx.tabs} />,
   },
   {
     id: "references",

@@ -180,7 +180,7 @@ function extractStandardCapabilities(
       "signatureHelp",
       "signatureHelp",
       "textDocument/signatureHelp",
-      false,
+      true,
       triggers || undefined,
     );
   }
@@ -204,7 +204,7 @@ function extractStandardCapabilities(
     );
   }
   if (caps.referencesProvider) {
-    push("references", "references", "textDocument/references", false);
+    push("references", "references", "textDocument/references", true);
   }
   if (caps.documentHighlightProvider) {
     push(
@@ -215,7 +215,7 @@ function extractStandardCapabilities(
     );
   }
   if (caps.codeActionProvider) {
-    push("codeAction", "codeAction", "textDocument/codeAction", false);
+    push("codeAction", "codeAction", "textDocument/codeAction", true);
   }
   if (caps.codeLensProvider) {
     push("codeLens", "codeLens", "textDocument/codeLens", false);
@@ -242,7 +242,7 @@ function extractStandardCapabilities(
       "rename",
       "rename",
       "textDocument/rename",
-      false,
+      true,
       prepare ? "prepare" : undefined,
     );
   }
@@ -268,12 +268,12 @@ function extractStandardCapabilities(
       "semanticTokens",
       "semanticTokens",
       "textDocument/semanticTokens",
-      false,
+      Boolean(caps.semanticTokensProvider.full),
       modes.length > 0 ? modes.join("/") : undefined,
     );
   }
   if (caps.workspaceSymbolProvider) {
-    push("workspaceSymbol", "workspaceSymbol", "workspace/symbol", false);
+    push("workspaceSymbol", "workspaceSymbol", "workspace/symbol", true);
   }
   if (caps.workspace && typeof caps.workspace === "object") {
     const wf = (

@@ -19,6 +19,7 @@ import { LspLogModal } from "./workbench/LspLogModal";
 import { SettingsModal, type SettingsSection } from "./workbench/SettingsModal";
 import { matchShortcutAction } from "./workbench/shortcuts";
 import { StatusBar } from "./workbench/StatusBar";
+import { SymbolPickerModal } from "./workbench/SymbolPickerModal";
 import { collectPersistedTabPaths, createTabManager } from "./workbench/tabs";
 import { UnsavedDialog } from "./workbench/UnsavedDialog";
 import { VaultRailSection } from "./workbench/VaultRail";
@@ -40,6 +41,7 @@ export default function App() {
     createSignal<SettingsSection>("appearance");
   const [lspLogServerId, setLspLogServerId] = createSignal<string | null>(null);
   const [lspLogOpen, setLspLogOpen] = createSignal(false);
+  const [symbolPickerOpen, setSymbolPickerOpen] = createSignal(false);
   const openSettings = (section: SettingsSection = "appearance") => {
     setSettingsSection(section);
     setSettingsOpen(true);
@@ -459,6 +461,13 @@ export default function App() {
           e.stopPropagation();
           tabs.cycleActiveTabEditor();
           break;
+        case "goToSymbol":
+          e.preventDefault();
+          e.stopPropagation();
+          if (workspace.rootPath()) {
+            setSymbolPickerOpen((open) => !open);
+          }
+          break;
       }
     };
 
@@ -576,6 +585,14 @@ export default function App() {
           initialServerId={lspLogServerId()}
           onOpenSettings={() => openSettings("lsp")}
           onClose={() => setLspLogOpen(false)}
+        />
+      </Show>
+
+      <Show when={symbolPickerOpen()}>
+        <SymbolPickerModal
+          workspace={workspace}
+          tabs={tabs}
+          onClose={() => setSymbolPickerOpen(false)}
         />
       </Show>
 

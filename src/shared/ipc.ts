@@ -53,7 +53,8 @@ export type ShortcutActionId =
   | "openFolder"
   | "openSettings"
   | "toggleSidebar"
-  | "switchEditorView";
+  | "switchEditorView"
+  | "goToSymbol";
 
 export type ShortcutMap = Record<ShortcutActionId, string>;
 
@@ -65,6 +66,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   openSettings: "Mod+,",
   toggleSidebar: "Mod+B",
   switchEditorView: "Mod+E",
+  goToSymbol: "Mod+T",
 };
 
 export interface VaultScope {
