@@ -305,6 +305,7 @@ export function createWorkspaceState() {
     createSignal<ScopeViewMode>("pills");
   const [scopeTreeCollapsed, setScopeTreeCollapsed] =
     createSignal<boolean>(false);
+  const [dirLoadTick, setDirLoadTick] = createSignal(0);
 
   let docSeq = 1;
   const loadedFolders = new Set<string>();
@@ -583,6 +584,19 @@ export function createWorkspaceState() {
     }
   };
 
+  const isFolderLoading = (folderPath: string): boolean => {
+    dirLoadTick();
+    const normalized = normalizeScopePath(folderPath);
+    if (!normalized) return inflightDirLoads.has("");
+    const parts = normalized.split("/");
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      if (inflightDirLoads.has(acc)) return true;
+    }
+    return false;
+  };
+
   const loadFolder = async (
     folderPath: string,
     force = false,
@@ -604,10 +618,14 @@ export function createWorkspaceState() {
         console.error("Failed to list folder:", folderPath, err);
       })
       .finally(() => {
-        inflightDirLoads.delete(folderPath);
+        if (inflightDirLoads.get(folderPath) === task) {
+          inflightDirLoads.delete(folderPath);
+          setDirLoadTick((n) => n + 1);
+        }
       });
 
     inflightDirLoads.set(folderPath, task);
+    setDirLoadTick((n) => n + 1);
     return task;
   };
 
@@ -617,6 +635,7 @@ export function createWorkspaceState() {
     inflightFileLoads.clear();
     loadedFolders.clear();
     loadedFolders.add("");
+    setDirLoadTick((n) => n + 1);
 
     const rootFolders: string[] = [];
     const rootDocs: NoteDocument[] = [];
@@ -750,6 +769,7 @@ export function createWorkspaceState() {
     inflightDirLoads.clear();
     inflightFileLoads.clear();
     loadedFolders.clear();
+    setDirLoadTick((n) => n + 1);
     await window.celestite.closeWorkspace();
     setRootPath(null);
     setWorkspaceName("");
@@ -1621,6 +1641,7 @@ export function createWorkspaceState() {
     getWatchedDirPaths,
     refreshFromDisk,
     refreshGitStatus,
+    isFolderLoading,
     loadFolder,
     ensureDocumentByPath,
     ensureDocumentLoaded,

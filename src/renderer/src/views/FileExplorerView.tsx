@@ -893,6 +893,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             when={
               baseFolder() !== "" &&
               props.workspace.scopedFileTree().length === 0 &&
+              !props.workspace.isFolderLoading(baseFolder()) &&
               inlineCreate() === null
             }
           >

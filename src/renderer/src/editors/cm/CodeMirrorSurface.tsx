@@ -94,6 +94,9 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
 
   onSettled(() => {
     if (!hostEl) return;
+    // Capture docId on mount so async callbacks and unmount cleanup never read a
+    // stale <Show> accessor when the backing document is removed (e.g. vault switch or delete).
+    const mountedDocId = props.docId;
 
     const updateListenerExt = EditorView.updateListener.of((update) => {
       if (update.docChanged) {
@@ -105,7 +108,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
         if (!isRemoteSync) {
           version += 1;
           props.onChange({
-            docId: props.docId,
+            docId: mountedDocId,
             version,
             content: update.state.doc.toString(),
             changes: update.changes,
@@ -121,7 +124,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     const canRestoreSnapshot =
       cached &&
       cached.kind === "codemirror" &&
-      cached.docId === props.docId &&
+      cached.docId === mountedDocId &&
       cached.state.doc.toString() === props.content;
 
     if (canRestoreSnapshot) {
@@ -169,7 +172,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     // Apply incremental edits from sibling split panes viewing the same document
     const unsubscribeRemote = props.subscribeRemoteChanges?.((event) => {
       if (!view) return;
-      if (event.docId !== props.docId) return;
+      if (event.docId !== mountedDocId) return;
       if (props.tabId && event.sourceTabId === props.tabId) return;
 
       const currentDoc = view.state.doc;
@@ -208,7 +211,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       if (view && props.setViewState) {
         props.setViewState<CmViewSnapshot>({
           kind: "codemirror",
-          docId: props.docId,
+          docId: mountedDocId,
           state: view.state,
           featureCompartment,
           listenerCompartment,
