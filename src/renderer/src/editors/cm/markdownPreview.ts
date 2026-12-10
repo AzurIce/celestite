@@ -8,6 +8,8 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { getMermaidBlockStartOffsets } from "./mermaidBlocks";
+import { createMermaidPreviewExtension } from "./mermaidPreview";
 
 interface PendingDeco {
   from: number;
@@ -107,6 +109,7 @@ function isLineTouched(view: EditorView, pos: number): boolean {
 function buildMarkdownDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const doc = state.doc;
+  const mermaidStarts = getMermaidBlockStartOffsets(doc);
   const pending: PendingDeco[] = [];
 
   const addMark = (from: number, to: number, cls: string) => {
@@ -306,6 +309,10 @@ function buildMarkdownDecorations(view: EditorView): DecorationSet {
         // Fenced code block (``` ... ```)
         if (name === "FencedCode") {
           const startLine = doc.lineAt(node.from).number;
+          if (mermaidStarts.has(doc.line(startLine).from)) {
+            // Closed Mermaid blocks are styled and rendered by `mermaidPreview`.
+            return false;
+          }
           const endLine = doc.lineAt(node.to).number;
           for (let ln = startLine; ln <= endLine; ln++) {
             const lineObj = doc.line(ln);
@@ -520,5 +527,9 @@ const markdownLivePreviewTheme = EditorView.theme({
 });
 
 export function createMarkdownLivePreviewExtension(): Extension {
-  return [markdownLivePreviewPlugin, markdownLivePreviewTheme];
+  return [
+    markdownLivePreviewPlugin,
+    markdownLivePreviewTheme,
+    createMermaidPreviewExtension(),
+  ];
 }

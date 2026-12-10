@@ -20,6 +20,7 @@ import type {
   PreviewWidgetItem,
   Utf16Range,
 } from "../../notist/types";
+import { isMermaidInfoString } from "./mermaidBlocks";
 
 export interface NotistPreviewOptions {
   rootPath: string;
@@ -655,6 +656,10 @@ function buildDecorSet(
         break;
       }
       case "code-block": {
+        if (isMermaidInfoString(d.kind.lang) && d.kind.close_fence !== null) {
+          // Closed Mermaid fenced blocks are rendered by `mermaidPreview`.
+          break;
+        }
         const startLine = doc.lineAt(from).number;
         const endLine = doc.lineAt(to).number;
         for (let ln = startLine; ln <= endLine; ln++) {

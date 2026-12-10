@@ -10,8 +10,11 @@ import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
 import { createLspExtension } from "./cm/lspExtension";
+import { createMermaidPreviewExtension } from "./cm/mermaidPreview";
 import { createNotistLivePreviewExtension } from "./cm/notistPreview";
 import { markdownEditorTheme } from "./cm/theme";
+
+const baseNotistMermaidExtension = createMermaidPreviewExtension();
 
 interface NotistEditorProps {
   ctx: EditorContext;
@@ -97,6 +100,7 @@ export function NotistEditor(props: NotistEditorProps) {
     return [
       ...lspExtensions(),
       ...previewExtensions(),
+      baseNotistMermaidExtension,
       EditorView.lineWrapping,
       markdownEditorTheme,
       EditorState.tabSize.of(size),
