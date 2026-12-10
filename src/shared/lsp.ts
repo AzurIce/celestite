@@ -103,6 +103,90 @@ export interface LspSymbolInformation {
 export type LspDocumentSymbolResult =
   LspDocumentSymbol[] | LspSymbolInformation[] | null;
 
+export interface LspProgressValue {
+  kind: "begin" | "report" | "end";
+  title?: string;
+  message?: string;
+  percentage?: number;
+  cancellable?: boolean;
+}
+
+export interface LspProgressParams {
+  token: string | number;
+  value: LspProgressValue;
+}
+
+export interface LspTextDocumentEdit {
+  textDocument: {
+    uri: string;
+    version?: number | null;
+  };
+  edits: LspTextEdit[];
+}
+
+export interface LspWorkspaceEdit {
+  changes?: Record<string, LspTextEdit[]>;
+  documentChanges?: (LspTextDocumentEdit | Record<string, unknown>)[];
+}
+
+export interface LspCommand {
+  title: string;
+  command: string;
+  arguments?: unknown[];
+}
+
+export interface LspCodeAction {
+  title: string;
+  kind?: string;
+  diagnostics?: LspDiagnostic[];
+  isPreferred?: boolean;
+  disabled?: { reason: string };
+  edit?: LspWorkspaceEdit;
+  command?: LspCommand;
+}
+
+export type LspCodeActionOrCommand = LspCodeAction | LspCommand;
+
+export type LspPrepareRenameResult =
+  | LspRange
+  | { range: LspRange; placeholder: string }
+  | { defaultBehavior: boolean }
+  | null;
+
+export interface LspParameterInformation {
+  label: string | [number, number];
+  documentation?: string | LspMarkupContent;
+}
+
+export interface LspSignatureInformation {
+  label: string;
+  documentation?: string | LspMarkupContent;
+  parameters?: LspParameterInformation[];
+  activeParameter?: number;
+}
+
+export interface LspSignatureHelp {
+  signatures: LspSignatureInformation[];
+  activeSignature?: number;
+  activeParameter?: number;
+}
+
+export interface LspSemanticTokensLegend {
+  tokenTypes: string[];
+  tokenModifiers: string[];
+}
+
+export interface LspSemanticTokensOptions {
+  legend: LspSemanticTokensLegend;
+  range?: boolean | Record<string, unknown>;
+  full?: boolean | { delta?: boolean };
+}
+
+export interface LspSemanticTokens {
+  resultId?: string;
+  data: number[];
+}
+
 export type LspTextDocumentSyncKind = 0 | 1 | 2;
 
 export interface LspTextDocumentSyncOptions {
@@ -116,6 +200,20 @@ export interface LspCompletionOptions {
   resolveProvider?: boolean;
 }
 
+export interface LspSignatureHelpOptions {
+  triggerCharacters?: string[];
+  retriggerCharacters?: string[];
+}
+
+export interface LspRenameOptions {
+  prepareProvider?: boolean;
+}
+
+export interface LspCodeActionOptions {
+  codeActionKinds?: string[];
+  resolveProvider?: boolean;
+}
+
 export interface LspServerInfo {
   name: string;
   version?: string;
@@ -126,7 +224,7 @@ export interface LspServerCapabilities {
   textDocumentSync?: LspTextDocumentSyncKind | LspTextDocumentSyncOptions;
   hoverProvider?: boolean | Record<string, unknown>;
   completionProvider?: LspCompletionOptions;
-  signatureHelpProvider?: Record<string, unknown>;
+  signatureHelpProvider?: LspSignatureHelpOptions;
   declarationProvider?: boolean | Record<string, unknown>;
   definitionProvider?: boolean | Record<string, unknown>;
   typeDefinitionProvider?: boolean | Record<string, unknown>;
@@ -134,15 +232,15 @@ export interface LspServerCapabilities {
   referencesProvider?: boolean | Record<string, unknown>;
   documentHighlightProvider?: boolean | Record<string, unknown>;
   documentSymbolProvider?: boolean | Record<string, unknown>;
-  codeActionProvider?: boolean | Record<string, unknown>;
+  codeActionProvider?: boolean | LspCodeActionOptions;
   codeLensProvider?: boolean | Record<string, unknown>;
   documentLinkProvider?: boolean | Record<string, unknown>;
   documentFormattingProvider?: boolean | Record<string, unknown>;
   documentRangeFormattingProvider?: boolean | Record<string, unknown>;
-  renameProvider?: boolean | Record<string, unknown>;
+  renameProvider?: boolean | LspRenameOptions;
   foldingRangeProvider?: boolean | Record<string, unknown>;
   selectionRangeProvider?: boolean | Record<string, unknown>;
-  semanticTokensProvider?: Record<string, unknown>;
+  semanticTokensProvider?: LspSemanticTokensOptions;
   inlayHintProvider?: boolean | Record<string, unknown>;
   diagnosticProvider?: boolean | Record<string, unknown>;
   workspaceSymbolProvider?: boolean | Record<string, unknown>;

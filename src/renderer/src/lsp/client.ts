@@ -5,22 +5,64 @@ import {
   getLspLanguageId,
   resolveLspServerConfigs,
   resolveLspTextSyncKind,
+  type LspCodeActionOrCommand,
   type LspCompletionResult,
   type LspDefinitionResult,
   type LspDiagnostic,
   type LspDocumentSymbolResult,
   type LspHover,
+  type LspLocation,
   type LspLogEntry,
   type LspPosition,
+  type LspPrepareRenameResult,
+  type LspProgressParams,
   type LspPublishDiagnosticsParams,
   type LspRange,
+  type LspSemanticTokens,
   type LspServerConfig,
   type LspServerStatus,
+  type LspSignatureHelp,
+  type LspSymbolInformation,
+  type LspWorkspaceEdit,
 } from "@shared/lsp";
 
 export interface LspTextChange {
   range?: LspRange;
   text: string;
+}
+
+export interface LspWorkProgress {
+  serverId: string;
+  token: string;
+  title: string;
+  message?: string;
+  percentage?: number;
+}
+
+export interface WorkspaceDiagnosticGroup {
+  uri: string;
+  relPath: string;
+  diagnostics: LspDiagnostic[];
+  errors: number;
+  warnings: number;
+}
+
+export interface PathDiagnosticSummary {
+  errors: number;
+  warnings: number;
+}
+
+export interface LspReferenceItem {
+  uri: string;
+  relPath: string;
+  range: LspRange;
+}
+
+export interface LspReferencesState {
+  symbolLabel: string;
+  sourceRelPath: string;
+  loading: boolean;
+  items: LspReferenceItem[];
 }
 
 interface TrackedOpenDoc {
@@ -110,9 +152,18 @@ export class LspClient {
     Record<string, LspDiagnostic[]>
   >({});
   private readonly logsSignal = createSignal<LspLogEntry[]>([]);
+  private readonly progressSignal = createSignal<
+    Record<string, LspWorkProgress>
+  >({});
+  private readonly referencesSignal = createSignal<LspReferencesState | null>(
+    null,
+  );
+  private readonly statusNoticeSignal = createSignal<string | null>(null);
 
   private readonly openDocs = new Map<string, TrackedOpenDoc>();
   private readonly diagListeners = new Map<string, Set<DiagnosticsListener>>();
+  private readonly diagOwners = new Map<string, string>();
+  private statusNoticeTimer: number | null = null;
   private statusCache: Record<string, LspServerStatus> = {};
   private statusEpoch = 0;
   private initializedIpc = false;
@@ -129,6 +180,48 @@ export class LspClient {
     return this.logsSignal[0];
   }
 
+  get activeProgress(): () => Record<string, LspWorkProgress> {
+    return this.progressSignal[0];
+  }
+
+  get referencesState(): () => LspReferencesState | null {
+    return this.referencesSignal[0];
+  }
+
+  get statusNotice(): () => string | null {
+    return this.statusNoticeSignal[0];
+  }
+
+  flashStatusNotice(message: string, durationMs = 2600): void {
+    if (this.statusNoticeTimer !== null) {
+      window.clearTimeout(this.statusNoticeTimer);
+    }
+    this.statusNoticeSignal[1](message);
+    this.statusNoticeTimer = window.setTimeout(() => {
+      this.statusNoticeTimer = null;
+      this.statusNoticeSignal[1](null);
+    }, durationMs);
+  }
+
+  setReferencesState(state: LspReferencesState | null): void {
+    this.referencesSignal[1](state);
+  }
+
+  private clearProgressForServer(serverId: string): void {
+    this.progressSignal[1]((prev) => {
+      let changed = false;
+      const next: Record<string, LspWorkProgress> = {};
+      for (const [k, item] of Object.entries(prev)) {
+        if (item.serverId === serverId) {
+          changed = true;
+        } else {
+          next[k] = item;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
+
   private applyServerStatus(status: LspServerStatus): void {
     const prevState = this.statusCache[status.serverId]?.state;
     this.statusEpoch += 1;
@@ -143,24 +236,31 @@ export class LspClient {
       this.replayOpenDocsForServer(status.serverId);
     }
 
-    // If a server stopped/errored, mark its open docs unsynced & clear stale diagnostics
+    // If a server stopped/errored, mark its open docs unsynced & clear stale diagnostics/progress
     if (status.state !== "ready" && prevState === "ready") {
-      const affectedUris: string[] = [];
+      this.clearProgressForServer(status.serverId);
+      const affectedSet = new Set<string>();
       for (const doc of this.openDocs.values()) {
         if (doc.serverId === status.serverId) {
           doc.syncedReady = false;
-          affectedUris.push(doc.uri);
+          affectedSet.add(doc.uri);
         }
       }
-      if (affectedUris.length > 0) {
+      for (const [uri, owner] of Array.from(this.diagOwners.entries())) {
+        if (owner === status.serverId) {
+          affectedSet.add(uri);
+          this.diagOwners.delete(uri);
+        }
+      }
+      if (affectedSet.size > 0) {
         this.diagnosticsSignal[1]((prev) => {
           const next = { ...prev };
-          for (const uri of affectedUris) {
+          for (const uri of affectedSet) {
             delete next[uri];
           }
           return next;
         });
-        for (const uri of affectedUris) {
+        for (const uri of affectedSet) {
           this.notifyDiagListeners(uri, []);
         }
       }
@@ -174,6 +274,7 @@ export class LspClient {
 
     const [, setDiagnostics] = this.diagnosticsSignal;
     const [, setLogs] = this.logsSignal;
+    const [, setProgress] = this.progressSignal;
 
     window.celestite.lsp.onStatusChanged((status) => {
       this.applyServerStatus(status);
@@ -186,11 +287,66 @@ export class LspClient {
         const list = Array.isArray(params.diagnostics)
           ? params.diagnostics
           : [];
-        setDiagnostics((prev) => ({
-          ...prev,
-          [params.uri]: list,
-        }));
+        if (list.length > 0) {
+          this.diagOwners.set(params.uri, event.serverId);
+        } else {
+          this.diagOwners.delete(params.uri);
+        }
+        setDiagnostics((prev) => {
+          if (list.length === 0 && !(params.uri in prev)) return prev;
+          const next = { ...prev };
+          if (list.length === 0) {
+            delete next[params.uri];
+          } else {
+            next[params.uri] = list;
+          }
+          return next;
+        });
         this.notifyDiagListeners(params.uri, list);
+      } else if (event.method === "$/progress") {
+        const params = event.params as LspProgressParams | undefined;
+        if (
+          !params ||
+          (typeof params.token !== "string" &&
+            typeof params.token !== "number") ||
+          !params.value
+        ) {
+          return;
+        }
+        const key = `${event.serverId}::${String(params.token)}`;
+        const val = params.value;
+        if (val.kind === "end") {
+          setProgress((prev) => {
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        } else if (val.kind === "begin") {
+          setProgress((prev) => ({
+            ...prev,
+            [key]: {
+              serverId: event.serverId,
+              token: String(params.token),
+              title: val.title || event.serverId,
+              message: val.message,
+              percentage: val.percentage,
+            },
+          }));
+        } else if (val.kind === "report") {
+          setProgress((prev) => {
+            const existing = prev[key];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [key]: {
+                ...existing,
+                message: val.message ?? existing.message,
+                percentage: val.percentage ?? existing.percentage,
+              },
+            };
+          });
+        }
       }
     });
 
@@ -252,11 +408,139 @@ export class LspClient {
 
   resetWorkspace(): void {
     this.openDocs.clear();
+    this.diagOwners.clear();
     this.diagnosticsSignal[1]({});
+    this.progressSignal[1]({});
+    this.referencesSignal[1](null);
     for (const [uri] of this.diagListeners) {
       this.notifyDiagListeners(uri, []);
     }
     void this.refreshStatuses();
+  }
+
+  async ensureStarted(serverId: string): Promise<LspServerStatus | undefined> {
+    this.init();
+    if (!window.celestite?.lsp) return undefined;
+    try {
+      const status = await window.celestite.lsp.ensureStarted(serverId);
+      if (status) {
+        this.applyServerStatus(status);
+      }
+      return status;
+    } catch {
+      return undefined;
+    }
+  }
+
+  getWorkspaceDiagnostics(rootPath: string | null): WorkspaceDiagnosticGroup[] {
+    if (!rootPath) return [];
+    const byUri = this.diagnosticsSignal[0]();
+    const groups: WorkspaceDiagnosticGroup[] = [];
+    for (const [uri, diagnostics] of Object.entries(byUri)) {
+      if (!diagnostics || diagnostics.length === 0) continue;
+      const relPath = fileUriToRelPath(rootPath, uri);
+      if (!relPath) continue;
+      let errors = 0;
+      let warnings = 0;
+      for (const d of diagnostics) {
+        const sev = d.severity ?? 1;
+        if (sev === 1) errors += 1;
+        else if (sev === 2) warnings += 1;
+      }
+      groups.push({
+        uri,
+        relPath,
+        diagnostics: [...diagnostics].sort((a, b) => {
+          const sa = a.severity ?? 1;
+          const sb = b.severity ?? 1;
+          if (sa !== sb) return sa - sb;
+          if (a.range.start.line !== b.range.start.line) {
+            return a.range.start.line - b.range.start.line;
+          }
+          return a.range.start.character - b.range.start.character;
+        }),
+        errors,
+        warnings,
+      });
+    }
+    groups.sort((a, b) => {
+      if (a.errors > 0 !== b.errors > 0) return a.errors > 0 ? -1 : 1;
+      if (a.warnings > 0 !== b.warnings > 0) return a.warnings > 0 ? -1 : 1;
+      return a.relPath.localeCompare(b.relPath);
+    });
+    return groups;
+  }
+
+  getDiagnosticSummaryMap(
+    rootPath: string | null,
+  ): Map<string, PathDiagnosticSummary> {
+    const map = new Map<string, PathDiagnosticSummary>();
+    if (!rootPath) return map;
+    const byUri = this.diagnosticsSignal[0]();
+
+    const addCounts = (path: string, errors: number, warnings: number) => {
+      if (errors === 0 && warnings === 0) return;
+      const prev = map.get(path);
+      if (prev) {
+        prev.errors += errors;
+        prev.warnings += warnings;
+      } else {
+        map.set(path, { errors, warnings });
+      }
+    };
+
+    for (const [uri, list] of Object.entries(byUri)) {
+      if (!list || list.length === 0) continue;
+      const relPath = fileUriToRelPath(rootPath, uri);
+      if (!relPath) continue;
+      let errors = 0;
+      let warnings = 0;
+      for (const d of list) {
+        const sev = d.severity ?? 1;
+        if (sev === 1) errors += 1;
+        else if (sev === 2) warnings += 1;
+      }
+      if (errors === 0 && warnings === 0) continue;
+      addCounts(relPath, errors, warnings);
+
+      // Propagate counts up to ancestor directories for FileTree badges
+      const parts = relPath.split("/");
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        addCounts(acc, errors, warnings);
+      }
+    }
+    return map;
+  }
+
+  getTotalDiagnosticCounts(rootPath: string | null): {
+    errors: number;
+    warnings: number;
+    files: number;
+  } {
+    if (!rootPath) return { errors: 0, warnings: 0, files: 0 };
+    const byUri = this.diagnosticsSignal[0]();
+    let errors = 0;
+    let warnings = 0;
+    let files = 0;
+    for (const [uri, list] of Object.entries(byUri)) {
+      if (!list || list.length === 0) continue;
+      if (!fileUriToRelPath(rootPath, uri)) continue;
+      let fileHasIssue = false;
+      for (const d of list) {
+        const sev = d.severity ?? 1;
+        if (sev === 1) {
+          errors += 1;
+          fileHasIssue = true;
+        } else if (sev === 2) {
+          warnings += 1;
+          fileHasIssue = true;
+        }
+      }
+      if (fileHasIssue) files += 1;
+    }
+    return { errors, warnings, files };
   }
 
   getStatus(serverId: string): LspServerStatus | undefined {
@@ -601,6 +885,194 @@ export class LspClient {
       return (res as LspDocumentSymbolResult) ?? null;
     } catch {
       return null;
+    }
+  }
+
+  async references(
+    serverId: string,
+    uri: string,
+    position: LspPosition,
+    includeDeclaration = true,
+  ): Promise<LspLocation[]> {
+    const status = this.getStatus(serverId);
+    if (status?.state !== "ready" || !status.capabilities?.referencesProvider) {
+      return [];
+    }
+    try {
+      const res = await window.celestite?.lsp.request(
+        serverId,
+        "textDocument/references",
+        {
+          textDocument: { uri },
+          position,
+          context: { includeDeclaration },
+        },
+      );
+      return Array.isArray(res) ? (res as LspLocation[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async workspaceSymbols(
+    serverId: string,
+    query: string,
+  ): Promise<LspSymbolInformation[]> {
+    const status = this.getStatus(serverId);
+    if (
+      status?.state !== "ready" ||
+      !status.capabilities?.workspaceSymbolProvider
+    ) {
+      return [];
+    }
+    try {
+      const res = await window.celestite?.lsp.request(
+        serverId,
+        "workspace/symbol",
+        { query },
+      );
+      return Array.isArray(res) ? (res as LspSymbolInformation[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async signatureHelp(
+    serverId: string,
+    uri: string,
+    position: LspPosition,
+    triggerCharacter?: string,
+    isRetrigger = false,
+  ): Promise<LspSignatureHelp | null> {
+    const status = this.getStatus(serverId);
+    if (
+      status?.state !== "ready" ||
+      !status.capabilities?.signatureHelpProvider
+    ) {
+      return null;
+    }
+    try {
+      const res = await window.celestite?.lsp.request(
+        serverId,
+        "textDocument/signatureHelp",
+        {
+          textDocument: { uri },
+          position,
+          context: triggerCharacter
+            ? { triggerKind: 2, triggerCharacter, isRetrigger }
+            : { triggerKind: 1, isRetrigger },
+        },
+      );
+      return (res as LspSignatureHelp | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async semanticTokensFull(
+    serverId: string,
+    uri: string,
+  ): Promise<LspSemanticTokens | null> {
+    const status = this.getStatus(serverId);
+    if (
+      status?.state !== "ready" ||
+      !status.capabilities?.semanticTokensProvider?.full
+    ) {
+      return null;
+    }
+    try {
+      const res = await window.celestite?.lsp.request(
+        serverId,
+        "textDocument/semanticTokens/full",
+        {
+          textDocument: { uri },
+        },
+      );
+      if (
+        res &&
+        typeof res === "object" &&
+        Array.isArray((res as LspSemanticTokens).data)
+      ) {
+        return res as LspSemanticTokens;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async prepareRename(
+    serverId: string,
+    uri: string,
+    position: LspPosition,
+  ): Promise<LspPrepareRenameResult> {
+    const status = this.getStatus(serverId);
+    const renameCap = status?.capabilities?.renameProvider;
+    const hasPrepare =
+      typeof renameCap === "object" && Boolean(renameCap?.prepareProvider);
+    if (status?.state !== "ready" || !hasPrepare) {
+      return null;
+    }
+    try {
+      const res = await window.celestite?.lsp.request(
+        serverId,
+        "textDocument/prepareRename",
+        {
+          textDocument: { uri },
+          position,
+        },
+      );
+      return (res as LspPrepareRenameResult) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async rename(
+    serverId: string,
+    uri: string,
+    position: LspPosition,
+    newName: string,
+  ): Promise<LspWorkspaceEdit | null> {
+    const status = this.getStatus(serverId);
+    if (status?.state !== "ready" || !status.capabilities?.renameProvider) {
+      return null;
+    }
+    const res = await window.celestite?.lsp.request(
+      serverId,
+      "textDocument/rename",
+      {
+        textDocument: { uri },
+        position,
+        newName,
+      },
+    );
+    return (res as LspWorkspaceEdit | null) ?? null;
+  }
+
+  async codeActions(
+    serverId: string,
+    uri: string,
+    range: LspRange,
+    diagnostics: LspDiagnostic[],
+  ): Promise<LspCodeActionOrCommand[]> {
+    const status = this.getStatus(serverId);
+    if (status?.state !== "ready" || !status.capabilities?.codeActionProvider) {
+      return [];
+    }
+    try {
+      const res = await window.celestite?.lsp.request(
+        serverId,
+        "textDocument/codeAction",
+        {
+          textDocument: { uri },
+          range,
+          context: { diagnostics },
+        },
+      );
+      return Array.isArray(res) ? (res as LspCodeActionOrCommand[]) : [];
+    } catch {
+      return [];
     }
   }
 

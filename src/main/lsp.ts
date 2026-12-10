@@ -467,6 +467,7 @@ const FORWARDED_NOTIFICATIONS = new Set([
   "textDocument/publishDiagnostics",
   "window/showMessage",
   "window/logMessage",
+  "$/progress",
 ]);
 
 function sameConfigForProcess(a: LspServerConfig, b: LspServerConfig): boolean {
@@ -567,12 +568,20 @@ function summarizeRpcParams(
 ): string {
   if (!params || typeof params !== "object") return method;
   const rec = params as Record<string, unknown>;
+  if (method === "workspace/symbol") {
+    const query = typeof rec.query === "string" ? rec.query : "";
+    return `${method} "${query}"`;
+  }
   const td = rec.textDocument as { uri?: string; version?: number } | undefined;
   const pos = rec.position as { line?: number; character?: number } | undefined;
   const rawUri = td?.uri ?? (typeof rec.uri === "string" ? rec.uri : undefined);
   const target = rawUri ? summarizeUri(rawUri, rootPath) : "";
   if (target && pos && typeof pos.line === "number") {
-    return `${method} ${target}:${pos.line + 1}:${(pos.character ?? 0) + 1}`;
+    const suffix =
+      method === "textDocument/rename" && typeof rec.newName === "string"
+        ? ` -> "${rec.newName}"`
+        : "";
+    return `${method} ${target}:${pos.line + 1}:${(pos.character ?? 0) + 1}${suffix}`;
   }
   if (target) {
     return td?.version !== undefined
@@ -597,8 +606,35 @@ function summarizeRpcResult(method: string, result: unknown): string {
     if (Array.isArray(result)) return `${result.length} target(s)`;
     return "1 target";
   }
+  if (method === "textDocument/references") {
+    return `${Array.isArray(result) ? result.length : 0} refs`;
+  }
   if (method === "textDocument/documentSymbol") {
     return `${Array.isArray(result) ? result.length : 0} symbols`;
+  }
+  if (method === "workspace/symbol") {
+    return `${Array.isArray(result) ? result.length : 0} symbols`;
+  }
+  if (method === "textDocument/signatureHelp") {
+    const sigs = (result as { signatures?: unknown[] })?.signatures;
+    return `${Array.isArray(sigs) ? sigs.length : 0} sig(s)`;
+  }
+  if (method === "textDocument/codeAction") {
+    return `${Array.isArray(result) ? result.length : 0} actions`;
+  }
+  if (method === "textDocument/prepareRename") {
+    const placeholder = (result as { placeholder?: string })?.placeholder;
+    return placeholder ? `ok ("${placeholder}")` : "ok";
+  }
+  if (method === "textDocument/rename") {
+    const changes = (result as { changes?: Record<string, unknown[]> })
+      ?.changes;
+    const files = changes ? Object.keys(changes).length : 0;
+    return `${files} file(s)`;
+  }
+  if (method === "textDocument/semanticTokens/full") {
+    const data = (result as { data?: unknown[] })?.data;
+    return `${Array.isArray(data) ? Math.floor(data.length / 5) : 0} tokens`;
   }
   if (method === "notist/evalWidgets") {
     const rec = result as { widgets?: unknown[]; components?: unknown[] };
@@ -1079,9 +1115,15 @@ export class LspManager {
               general: {
                 positionEncodings: ["utf-16"],
               },
+              window: {
+                workDoneProgress: true,
+              },
               workspace: {
                 workspaceFolders: true,
                 configuration: true,
+                symbol: {
+                  dynamicRegistration: false,
+                },
                 didChangeWatchedFiles: {
                   dynamicRegistration: false,
                 },
@@ -1107,13 +1149,78 @@ export class LspManager {
                     insertReplaceSupport: true,
                   },
                 },
+                signatureHelp: {
+                  dynamicRegistration: false,
+                  signatureInformation: {
+                    documentationFormat: ["markdown", "plaintext"],
+                    parameterInformation: {
+                      labelOffsetSupport: true,
+                    },
+                    activeParameterSupport: true,
+                  },
+                },
                 definition: {
                   dynamicRegistration: false,
                   linkSupport: true,
                 },
+                references: {
+                  dynamicRegistration: false,
+                },
                 documentSymbol: {
                   dynamicRegistration: false,
                   hierarchicalDocumentSymbolSupport: true,
+                },
+                codeAction: {
+                  dynamicRegistration: false,
+                  codeActionLiteralSupport: {
+                    codeActionKind: {
+                      valueSet: ["quickfix", "refactor", "source"],
+                    },
+                  },
+                  isPreferredSupport: true,
+                },
+                rename: {
+                  dynamicRegistration: false,
+                  prepareSupport: true,
+                },
+                semanticTokens: {
+                  dynamicRegistration: false,
+                  requests: {
+                    full: true,
+                    range: false,
+                  },
+                  tokenTypes: [
+                    "namespace",
+                    "type",
+                    "class",
+                    "enum",
+                    "interface",
+                    "struct",
+                    "typeParameter",
+                    "parameter",
+                    "variable",
+                    "property",
+                    "enumMember",
+                    "function",
+                    "method",
+                    "macro",
+                    "keyword",
+                    "modifier",
+                    "comment",
+                    "string",
+                    "number",
+                    "regexp",
+                    "operator",
+                  ],
+                  tokenModifiers: [
+                    "declaration",
+                    "definition",
+                    "readonly",
+                    "static",
+                    "deprecated",
+                    "defaultLibrary",
+                  ],
+                  formats: ["relative"],
                 },
                 publishDiagnostics: {
                   relatedInformation: true,
@@ -1215,7 +1322,10 @@ export class LspManager {
     const startedAt = Date.now();
     try {
       const result = await entry.process.request(method, params);
-      if (method !== "notist/editorDecor") {
+      if (
+        method !== "notist/editorDecor" &&
+        method !== "textDocument/semanticTokens/full"
+      ) {
         this.log(
           serverId,
           "rpc",
