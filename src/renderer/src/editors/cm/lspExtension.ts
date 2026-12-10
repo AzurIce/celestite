@@ -11,11 +11,16 @@ import {
 } from "@codemirror/lint";
 import {
   EditorState,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
   type ChangeSet,
   type Extension,
   type Text,
 } from "@codemirror/state";
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
   hoverTooltip,
   keymap,
@@ -24,6 +29,8 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type {
+  LspCodeAction,
+  LspCodeActionOrCommand,
   LspCompletionItem,
   LspDefinitionResult,
   LspDiagnostic,
@@ -33,6 +40,7 @@ import type {
   LspPosition,
   LspRange,
   LspServerConfig,
+  LspWorkspaceEdit,
 } from "@shared/lsp";
 import {
   fileUriToRelPath,
@@ -41,6 +49,10 @@ import {
   type LspClient,
   type LspTextChange,
 } from "../../lsp/client";
+import {
+  decodeSemanticTokens,
+  semanticTokenToClassName,
+} from "../../lsp/semanticTokens";
 import { RemoteSyncAnnotation } from "./extensions";
 
 export interface LspExtensionOptions {
@@ -49,6 +61,10 @@ export interface LspExtensionOptions {
   server: LspServerConfig;
   client?: LspClient;
   onOpenLocation?: (relPath: string, line: number, character: number) => void;
+  onApplyWorkspaceEdit?: (
+    edit: LspWorkspaceEdit,
+    label?: string,
+  ) => Promise<void> | void;
 }
 
 const IS_MAC =
@@ -122,6 +138,7 @@ function mapDiagnosticSeverity(
 function toCmDiagnostics(
   doc: Text,
   lspDiagnostics: readonly LspDiagnostic[],
+  onQuickFix?: (view: EditorView, from: number, to: number) => void,
 ): CmDiagnostic[] {
   const result: CmDiagnostic[] = [];
   for (const diag of lspDiagnostics) {
@@ -133,9 +150,150 @@ function toCmDiagnostics(
       severity: mapDiagnosticSeverity(diag.severity),
       source: diag.source,
       message: diag.message,
+      ...(onQuickFix
+        ? {
+            actions: [
+              {
+                name: "Quick Fix…",
+                apply(view, f, t) {
+                  onQuickFix(view, f, t);
+                },
+              },
+            ],
+          }
+        : {}),
     });
   }
   return result;
+}
+
+function isExecutableCodeAction(
+  item: LspCodeActionOrCommand,
+): item is LspCodeAction {
+  if (!item || typeof item !== "object") return false;
+  const act = item as LspCodeAction;
+  return Boolean(act.edit && !act.disabled);
+}
+
+function openQuickFixMenu(
+  view: EditorView,
+  anchorPos: number,
+  actions: readonly LspCodeAction[],
+  onSelect: (action: LspCodeAction) => void,
+): () => void {
+  const coords =
+    view.coordsAtPos(anchorPos) ?? view.dom.getBoundingClientRect();
+  const menu = document.createElement("div");
+  menu.className = "cm-lsp-action-menu";
+  menu.setAttribute("role", "menu");
+  menu.tabIndex = -1;
+
+  let activeIdx = 0;
+  const buttons: HTMLButtonElement[] = [];
+
+  const updateActive = () => {
+    buttons.forEach((btn, i) => {
+      btn.classList.toggle("is-active", i === activeIdx);
+    });
+  };
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    menu.remove();
+    window.removeEventListener("mousedown", onOutsideDown, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("blur", close);
+    view.focus();
+  };
+
+  const pick = (idx: number) => {
+    const action = actions[idx];
+    close();
+    if (action) onSelect(action);
+  };
+
+  actions.forEach((action, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cm-lsp-action-item";
+    btn.setAttribute("role", "menuitem");
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "cm-lsp-action-title";
+    titleSpan.textContent = action.title;
+    btn.appendChild(titleSpan);
+
+    if (action.isPreferred) {
+      const badge = document.createElement("span");
+      badge.className = "cm-lsp-action-badge";
+      badge.textContent = "Preferred";
+      btn.appendChild(badge);
+    }
+
+    btn.addEventListener("mouseenter", () => {
+      activeIdx = idx;
+      updateActive();
+    });
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      pick(idx);
+    });
+
+    buttons.push(btn);
+    menu.appendChild(btn);
+  });
+
+  updateActive();
+  document.body.appendChild(menu);
+
+  // Position cleanly within viewport bounds
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(
+    8,
+    Math.min(coords.left, window.innerWidth - rect.width - 8),
+  );
+  const belowTop = coords.bottom + 4;
+  const top =
+    belowTop + rect.height <= window.innerHeight - 8
+      ? belowTop
+      : Math.max(8, coords.top - rect.height - 4);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  const onOutsideDown = (e: MouseEvent) => {
+    if (!menu.contains(e.target as Node | null)) {
+      close();
+    }
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      activeIdx = (activeIdx + 1) % actions.length;
+      updateActive();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      activeIdx = (activeIdx - 1 + actions.length) % actions.length;
+      updateActive();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      pick(activeIdx);
+    }
+  };
+
+  window.addEventListener("mousedown", onOutsideDown, true);
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("blur", close);
+
+  return close;
 }
 
 const COMPLETION_KIND_MAP: Record<number, string> = {
@@ -466,6 +624,63 @@ const lspTheme = EditorView.theme({
   "&.cm-lsp-mod-down .cm-content": {
     cursor: "pointer",
   },
+  ".cm-diagnosticAction": {
+    marginLeft: "8px",
+    padding: "1px 6px",
+    borderRadius: "4px",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--bg-chrome)",
+    color: "var(--text-primary)",
+    fontSize: "11px",
+    fontFamily: "var(--font-ui)",
+    cursor: "pointer",
+  },
+  ".cm-diagnosticAction:hover": {
+    backgroundColor: "var(--bg-hover)",
+    borderColor: "var(--border-strong)",
+  },
+  /* Quiet LSP Semantic Tokens */
+  ".cm-sem-keyword, .cm-sem-modifier": {
+    color: "var(--syn-keyword)",
+    fontWeight: "500",
+  },
+  ".cm-sem-function, .cm-sem-method, .cm-sem-macro": {
+    color: "var(--syn-function)",
+  },
+  ".cm-sem-function.cm-sem-mod-declaration, .cm-sem-method.cm-sem-mod-declaration":
+    {
+      fontWeight: "600",
+    },
+  ".cm-sem-type, .cm-sem-class, .cm-sem-struct, .cm-sem-interface, .cm-sem-enum, .cm-sem-typeParameter":
+    {
+      color: "var(--syn-type)",
+    },
+  ".cm-sem-namespace": {
+    color: "var(--syn-namespace)",
+  },
+  ".cm-sem-parameter": {
+    color: "var(--syn-parameter)",
+  },
+  ".cm-sem-property, .cm-sem-enumMember": {
+    color: "var(--text-primary)",
+  },
+  ".cm-sem-string, .cm-sem-regexp": {
+    color: "var(--syn-string)",
+  },
+  ".cm-sem-number": {
+    color: "var(--syn-number)",
+  },
+  ".cm-sem-comment": {
+    color: "var(--syn-comment)",
+    fontStyle: "italic",
+  },
+  ".cm-sem-operator": {
+    color: "var(--syn-operator)",
+  },
+  ".cm-sem-mod-deprecated": {
+    textDecoration: "line-through",
+    opacity: "0.7",
+  },
 });
 
 export function createLspExtension(options: LspExtensionOptions): Extension {
@@ -476,6 +691,80 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
   let pendingFullTimer: number | null = null;
   let inflightChange: Promise<void> = Promise.resolve();
   let flushPendingFull: (() => Promise<void>) | null = null;
+  let closeActiveOverlay: (() => void) | null = null;
+  let triggerSemanticTokensRefresh: (() => void) | null = null;
+
+  const setSemanticTokensEffect = StateEffect.define<DecorationSet>();
+  const semanticTokensField = StateField.define<DecorationSet>({
+    create: () => Decoration.none,
+    update(prev, tr) {
+      let next = tr.docChanged ? prev.map(tr.changes) : prev;
+      for (const effect of tr.effects) {
+        if (effect.is(setSemanticTokensEffect)) {
+          next = effect.value;
+        }
+      }
+      return next;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+
+  const runCodeActionsAt = async (
+    view: EditorView,
+    fromOffset: number,
+    toOffset: number,
+  ): Promise<boolean> => {
+    const status = client.getStatus(serverId);
+    if (status?.state !== "ready" || !status.capabilities?.codeActionProvider) {
+      return false;
+    }
+
+    await flushPendingFull?.();
+    await client.awaitDocumentSynced(serverId, uri);
+
+    const doc = view.state.doc;
+    const range: LspRange = {
+      start: offsetToLspPosition(doc, fromOffset),
+      end: offsetToLspPosition(doc, Math.max(fromOffset, toOffset)),
+    };
+
+    const overlapping = client.getDiagnostics(uri).filter((d) => {
+      const r = lspRangeToOffsets(doc, d.range);
+      return r.from <= toOffset && r.to >= fromOffset;
+    });
+
+    const rawActions = await client.codeActions(
+      serverId,
+      uri,
+      range,
+      overlapping,
+    );
+    const executable = rawActions
+      .filter(isExecutableCodeAction)
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.isPreferred)) - Number(Boolean(a.isPreferred)),
+      );
+
+    if (executable.length === 0) {
+      client.flashStatusNotice("No quick fixes available");
+      return false;
+    }
+
+    closeActiveOverlay?.();
+    closeActiveOverlay = openQuickFixMenu(
+      view,
+      fromOffset,
+      executable,
+      (action) => {
+        closeActiveOverlay = null;
+        if (action.edit) {
+          void options.onApplyWorkspaceEdit?.(action.edit, action.title);
+        }
+      },
+    );
+    return true;
+  };
 
   const syncPlugin = ViewPlugin.fromClass(
     class {
@@ -513,17 +802,33 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
             if (this.destroyed || this.pendingDiags === null) return;
             const latest = this.pendingDiags;
             this.pendingDiags = null;
-            const mapped = toCmDiagnostics(this.view.state.doc, latest);
+            const hasQuickFix =
+              Boolean(options.onApplyWorkspaceEdit) &&
+              Boolean(
+                client.getStatus(serverId)?.capabilities?.codeActionProvider,
+              );
+            const mapped = toCmDiagnostics(
+              this.view.state.doc,
+              latest,
+              hasQuickFix
+                ? (v, f, t) => {
+                    void runCodeActionsAt(v, f, t);
+                  }
+                : undefined,
+            );
             this.view.dispatch(setDiagnostics(this.view.state, mapped));
           });
         };
 
-        void client.openDocument(
-          options.server,
-          options.rootPath,
-          options.relPath,
-          () => this.view.state.doc.toString(),
-        );
+        void client
+          .openDocument(options.server, options.rootPath, options.relPath, () =>
+            this.view.state.doc.toString(),
+          )
+          .then(() => {
+            if (!this.destroyed) {
+              triggerSemanticTokensRefresh?.();
+            }
+          });
 
         this.unsubDiag = client.subscribeDiagnostics(uri, scheduleDiagnostics);
       }
@@ -579,9 +884,102 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
           pendingFullTimer = null;
         }
         flushPendingFull = null;
+        closeActiveOverlay?.();
+        closeActiveOverlay = null;
         this.unsubDiag?.();
         this.unsubDiag = null;
         client.closeDocument(serverId, uri);
+      }
+    },
+  );
+
+  const semanticTokensPlugin = ViewPlugin.fromClass(
+    class {
+      private destroyed = false;
+      private version = 0;
+      private timer: number | null = null;
+
+      constructor(private readonly view: EditorView) {
+        triggerSemanticTokensRefresh = () => {
+          if (!this.destroyed) {
+            this.schedule(0);
+          }
+        };
+        this.schedule(0);
+      }
+
+      update(update: ViewUpdate) {
+        if (!update.docChanged) return;
+        this.version += 1;
+        this.schedule(120);
+      }
+
+      private schedule(delayMs: number) {
+        if (this.timer !== null) {
+          window.clearTimeout(this.timer);
+        }
+        const reqVersion = this.version;
+        this.timer = window.setTimeout(() => {
+          this.timer = null;
+          void this.fetch(reqVersion);
+        }, delayMs);
+      }
+
+      private async fetch(reqVersion: number) {
+        if (this.destroyed) return;
+        const status = client.getStatus(serverId);
+        const legend = status?.capabilities?.semanticTokensProvider?.legend;
+        if (
+          status?.state !== "ready" ||
+          !status.capabilities?.semanticTokensProvider?.full ||
+          !legend
+        ) {
+          return;
+        }
+
+        await flushPendingFull?.();
+        await client.awaitDocumentSynced(serverId, uri);
+        if (this.destroyed || reqVersion !== this.version) return;
+
+        const res = await client.semanticTokensFull(serverId, uri);
+        if (this.destroyed || reqVersion !== this.version || !res) return;
+
+        const decoded = decodeSemanticTokens(res.data, legend);
+        const doc = this.view.state.doc;
+        const ranges: { from: number; to: number; cls: string }[] = [];
+
+        for (const tok of decoded) {
+          const lineNum = tok.line + 1;
+          if (lineNum < 1 || lineNum > doc.lines) continue;
+          const line = doc.line(lineNum);
+          const from = Math.min(line.to, line.from + tok.startChar);
+          const to = Math.min(line.to, from + tok.length);
+          if (to <= from) continue;
+          const cls = semanticTokenToClassName(tok);
+          if (!cls) continue;
+          ranges.push({ from, to, cls });
+        }
+
+        ranges.sort((a, b) =>
+          a.from !== b.from ? a.from - b.from : a.to - b.to,
+        );
+        const builder = new RangeSetBuilder<Decoration>();
+        for (const item of ranges) {
+          builder.add(item.from, item.to, Decoration.mark({ class: item.cls }));
+        }
+
+        this.view.dispatch({
+          effects: setSemanticTokensEffect.of(builder.finish()),
+        });
+      }
+
+      destroy() {
+        this.destroyed = true;
+        triggerSemanticTokensRefresh = null;
+        if (this.timer !== null) {
+          window.clearTimeout(this.timer);
+          this.timer = null;
+        }
       }
     },
   );
@@ -655,11 +1053,32 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     const items = Array.isArray(result) ? result : result.items;
     if (!items || items.length === 0) return null;
 
-    const from = word ? word.from : context.pos;
+    // Honor server-provided `textEdit.range.start` (e.g. `#import "../mod` or `#anchor`)
+    // so path and anchor completions filter smoothly across `/` and `.` characters.
+    let editFrom: number | null = null;
+    const firstEdit = items[0]?.textEdit;
+    if (firstEdit) {
+      const targetRange =
+        "range" in firstEdit ? firstEdit.range : firstEdit.replace;
+      const startOffset = lspPositionToOffset(
+        context.state.doc,
+        targetRange.start,
+      );
+      if (startOffset <= context.pos) {
+        editFrom = startOffset;
+      }
+    }
+
+    const isPathOrAnchor =
+      matchedTrigger === "/" ||
+      matchedTrigger === "#" ||
+      items.some((item) => item.kind === 17 || item.kind === 18);
+
+    const from = editFrom ?? (word ? word.from : context.pos);
     return {
       from,
       options: items.map(toCmCompletion),
-      validFor: /^[\w$-]*$/,
+      validFor: isPathOrAnchor ? /^[\w./$-]*$/ : /^[\w$-]*$/,
     };
   };
 
@@ -756,11 +1175,28 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
         return true;
       },
     },
+    {
+      key: "Mod-.",
+      run(view) {
+        const status = client.getStatus(serverId);
+        if (
+          status?.state !== "ready" ||
+          !status.capabilities?.codeActionProvider
+        ) {
+          return false;
+        }
+        const sel = view.state.selection.main;
+        void runCodeActionsAt(view, sel.from, sel.to);
+        return true;
+      },
+    },
   ]);
 
   return [
     linter(null),
+    semanticTokensField,
     syncPlugin,
+    semanticTokensPlugin,
     hoverExt,
     EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
     definitionHandlers,

@@ -5258,3 +5258,57 @@ input:focus-visible,
   font-size: 10px;
   color: var(--text-muted);
 }
+
+/* ── LSP Floating Quick Fix Menu ────────────────────────────────────── */
+
+.cm-lsp-action-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 220px;
+  max-width: 440px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  outline: none;
+}
+
+.cm-lsp-action-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.cm-lsp-action-item:hover,
+.cm-lsp-action-item.is-active {
+  background: var(--bg-selected);
+}
+
+.cm-lsp-action-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-lsp-action-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+  color: var(--text-muted);
+  font-size: 10px;
+}

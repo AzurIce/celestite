@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { createEffect, createMemo, onSettled, Show } from "solid-js";
 import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
+import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getNotistClient } from "../notist/client";
 import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
@@ -66,6 +67,20 @@ export function NotistEditor(props: NotistEditorProps) {
         client: lspClient,
         onOpenLocation: (targetRelPath, line, character) => {
           props.ctx.openLocation(targetRelPath, line, character);
+        },
+        onApplyWorkspaceEdit: async (edit, label) => {
+          const res = await applyWorkspaceEdit(
+            edit,
+            props.ctx.workspace.rootPath(),
+            props.ctx.workspace,
+          );
+          if (res.filesChanged > 0) {
+            lspClient.flashStatusNotice(
+              label
+                ? `${label} (${res.filesChanged} file${res.filesChanged > 1 ? "s" : ""})`
+                : `Updated ${res.filesChanged} file${res.filesChanged > 1 ? "s" : ""}`,
+            );
+          }
         },
       }),
     ];

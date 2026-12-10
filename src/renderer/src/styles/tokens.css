@@ -32,6 +32,17 @@
   --git-modified: #9a6715;
   --git-conflict: #b83737;
 
+  /* Quiet semantic syntax tokens (paper & graphite harmonious) */
+  --syn-keyword: #6d3b8e;
+  --syn-function: #1f5c8a;
+  --syn-type: #2a6f68;
+  --syn-string: #2d7a47;
+  --syn-number: #9a5b13;
+  --syn-namespace: #5a527a;
+  --syn-parameter: #7a4b2a;
+  --syn-comment: #8a8a93;
+  --syn-operator: #6b6b76;
+
   /* Shadows — neutral and minimal, only for floating modal */
   --shadow-modal:
     0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
@@ -90,6 +101,16 @@
   --git-added: #6cc288;
   --git-modified: #d8a64f;
   --git-conflict: #e06c6c;
+
+  --syn-keyword: #c39be3;
+  --syn-function: #7ab3df;
+  --syn-type: #6cc2b4;
+  --syn-string: #7dc993;
+  --syn-number: #d8a665;
+  --syn-namespace: #a79fd1;
+  --syn-parameter: #d49f77;
+  --syn-comment: #6e6e78;
+  --syn-operator: #9a9aa4;
 
   --shadow-modal:
     0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
