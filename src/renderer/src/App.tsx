@@ -520,6 +520,7 @@ export default function App() {
             tabs={tabs}
             workspace={workspace}
             onRequestCloseTabs={requestCloseTabs}
+            onOpenReferencesView={() => layout.openView("references")}
           />
         </div>
 

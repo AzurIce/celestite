@@ -1,8 +1,13 @@
-import { FilesRailIcon, ProblemsRailIcon } from "../components/Icons";
+import {
+  FilesRailIcon,
+  ProblemsRailIcon,
+  ReferencesRailIcon,
+} from "../components/Icons";
 import { getLspClient } from "../lsp/client";
 import type { WorkbenchViewDefinition } from "../workbench/types";
 import { FileExplorerView } from "./FileExplorerView";
 import { ProblemsView } from "./ProblemsView";
+import { ReferencesView } from "./ReferencesView";
 
 /**
  * Central registry of workbench dock views.
@@ -36,5 +41,14 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
       return null;
     },
     render: (ctx) => <ProblemsView workspace={ctx.workspace} tabs={ctx.tabs} />,
+  },
+  {
+    id: "references",
+    title: "References",
+    defaultSide: "right",
+    icon: () => <ReferencesRailIcon size={16} />,
+    render: (ctx) => (
+      <ReferencesView workspace={ctx.workspace} tabs={ctx.tabs} />
+    ),
   },
 ];

@@ -69,6 +69,9 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
         onOpenLocation: (targetRelPath, line, character) => {
           props.ctx.openLocation(targetRelPath, line, character);
         },
+        onShowReferences: () => {
+          props.ctx.openReferencesView?.();
+        },
         onApplyWorkspaceEdit: async (edit, label) => {
           const res = await applyWorkspaceEdit(
             edit,

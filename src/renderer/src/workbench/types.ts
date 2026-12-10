@@ -76,6 +76,8 @@ export interface EditorContext {
   registerSaveHandler: (handler: (() => void) | null) => void;
   /** Open a file within the current Vault and navigate to a 0-based line/character. */
   openLocation: (relPath: string, line: number, character: number) => void;
+  /** Reveal the References / Backlinks dock view. */
+  openReferencesView?: () => void;
   /** Pending cursor navigation target if any. */
   pendingLocation: () => EditorLocationTarget | null;
   /** Clear a consumed pending navigation target by sequence number. */

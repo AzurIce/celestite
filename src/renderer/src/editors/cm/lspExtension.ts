@@ -24,6 +24,7 @@ import {
   EditorView,
   hoverTooltip,
   keymap,
+  showTooltip,
   ViewPlugin,
   type Tooltip,
   type ViewUpdate,
@@ -38,8 +39,10 @@ import type {
   LspLocation,
   LspLocationLink,
   LspPosition,
+  LspPrepareRenameResult,
   LspRange,
   LspServerConfig,
+  LspSignatureHelp,
   LspWorkspaceEdit,
 } from "@shared/lsp";
 import {
@@ -65,6 +68,7 @@ export interface LspExtensionOptions {
     edit: LspWorkspaceEdit,
     label?: string,
   ) => Promise<void> | void;
+  onShowReferences?: () => void;
 }
 
 const IS_MAC =
@@ -294,6 +298,223 @@ function openQuickFixMenu(
   window.addEventListener("blur", close);
 
   return close;
+}
+
+function extractWordAtOffset(
+  doc: Text,
+  offset: number,
+): {
+  from: number;
+  to: number;
+  text: string;
+} {
+  const line = doc.lineAt(Math.max(0, Math.min(offset, doc.length)));
+  const rel = offset - line.from;
+  const text = line.text;
+  let start = rel;
+  let end = rel;
+  const isIdent = (ch: string) => /[\w$-]/.test(ch);
+  while (start > 0 && isIdent(text[start - 1])) start -= 1;
+  while (end < text.length && isIdent(text[end])) end += 1;
+  return {
+    from: line.from + start,
+    to: line.from + end,
+    text: text.slice(start, end),
+  };
+}
+
+function resolvePrepareRename(
+  doc: Text,
+  offset: number,
+  prepared: LspPrepareRenameResult,
+): { anchorPos: number; placeholder: string } | null {
+  if (!prepared) return null;
+  if ("placeholder" in prepared && typeof prepared.placeholder === "string") {
+    const r = lspRangeToOffsets(doc, prepared.range);
+    return { anchorPos: r.from, placeholder: prepared.placeholder };
+  }
+  if ("start" in prepared && "end" in prepared) {
+    const r = lspRangeToOffsets(doc, prepared);
+    return { anchorPos: r.from, placeholder: doc.sliceString(r.from, r.to) };
+  }
+  if ("defaultBehavior" in prepared && prepared.defaultBehavior) {
+    const w = extractWordAtOffset(doc, offset);
+    return w.text ? { anchorPos: w.from, placeholder: w.text } : null;
+  }
+  return null;
+}
+
+function openRenamePopover(
+  view: EditorView,
+  anchorPos: number,
+  initialValue: string,
+  onSubmit: (newName: string) => Promise<string | null>,
+): () => void {
+  const coords =
+    view.coordsAtPos(anchorPos) ?? view.dom.getBoundingClientRect();
+  const box = document.createElement("div");
+  box.className = "cm-lsp-rename-popover";
+
+  const row = document.createElement("div");
+  row.className = "cm-lsp-rename-row";
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "cm-lsp-rename-input";
+  input.value = initialValue;
+  input.setAttribute("aria-label", "Rename symbol");
+
+  const hint = document.createElement("span");
+  hint.className = "cm-lsp-rename-hint";
+  hint.textContent = "Enter";
+
+  row.appendChild(input);
+  row.appendChild(hint);
+  box.appendChild(row);
+
+  const errorEl = document.createElement("div");
+  errorEl.className = "cm-lsp-rename-error";
+  errorEl.hidden = true;
+  box.appendChild(errorEl);
+
+  let closed = false;
+  let submitting = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    box.remove();
+    window.removeEventListener("mousedown", onOutsideDown, true);
+    window.removeEventListener("blur", close);
+    view.focus();
+  };
+
+  const commit = async () => {
+    if (submitting || closed) return;
+    const next = input.value.trim();
+    if (!next || next === initialValue) {
+      close();
+      return;
+    }
+    submitting = true;
+    input.disabled = true;
+    errorEl.hidden = true;
+    const errMsg = await onSubmit(next);
+    if (closed) return;
+    submitting = false;
+    input.disabled = false;
+    if (errMsg) {
+      errorEl.textContent = errMsg;
+      errorEl.hidden = false;
+      input.focus();
+      input.select();
+    } else {
+      close();
+    }
+  };
+
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      void commit();
+    }
+  });
+  input.addEventListener("input", () => {
+    if (!errorEl.hidden) errorEl.hidden = true;
+  });
+
+  const onOutsideDown = (e: MouseEvent) => {
+    if (!box.contains(e.target as Node | null)) {
+      close();
+    }
+  };
+
+  document.body.appendChild(box);
+  const rect = box.getBoundingClientRect();
+  const left = Math.max(
+    8,
+    Math.min(coords.left, window.innerWidth - rect.width - 8),
+  );
+  const belowTop = coords.bottom + 4;
+  const top =
+    belowTop + rect.height <= window.innerHeight - 8
+      ? belowTop
+      : Math.max(8, coords.top - rect.height - 4);
+  box.style.left = `${left}px`;
+  box.style.top = `${top}px`;
+
+  window.addEventListener("mousedown", onOutsideDown, true);
+  window.addEventListener("blur", close);
+
+  queueMicrotask(() => {
+    if (!closed) {
+      input.focus();
+      input.select();
+    }
+  });
+
+  return close;
+}
+
+function renderSignatureHelpDom(help: LspSignatureHelp): HTMLElement {
+  const dom = document.createElement("div");
+  dom.className = "cm-lsp-signature";
+
+  const sigIdx = Math.max(
+    0,
+    Math.min(help.activeSignature ?? 0, help.signatures.length - 1),
+  );
+  const sig = help.signatures[sigIdx];
+  if (!sig) return dom;
+
+  const header = document.createElement("div");
+  header.className = "cm-lsp-signature-label";
+
+  const activeParamIdx = sig.activeParameter ?? help.activeParameter ?? 0;
+  const activeParam = sig.parameters?.[activeParamIdx];
+
+  let hiStart = -1;
+  let hiEnd = -1;
+  if (activeParam) {
+    if (Array.isArray(activeParam.label)) {
+      [hiStart, hiEnd] = activeParam.label;
+    } else if (typeof activeParam.label === "string" && activeParam.label) {
+      const idx = sig.label.indexOf(activeParam.label);
+      if (idx !== -1) {
+        hiStart = idx;
+        hiEnd = idx + activeParam.label.length;
+      }
+    }
+  }
+
+  if (hiStart >= 0 && hiEnd > hiStart && hiEnd <= sig.label.length) {
+    header.appendChild(document.createTextNode(sig.label.slice(0, hiStart)));
+    const activeEl = document.createElement("strong");
+    activeEl.className = "cm-lsp-signature-active";
+    activeEl.textContent = sig.label.slice(hiStart, hiEnd);
+    header.appendChild(activeEl);
+    header.appendChild(document.createTextNode(sig.label.slice(hiEnd)));
+  } else {
+    header.textContent = sig.label;
+  }
+
+  dom.appendChild(header);
+
+  const paramDoc = extractDocText(activeParam?.documentation);
+  const sigDoc = extractDocText(sig.documentation);
+  const docText = paramDoc || sigDoc;
+  if (docText) {
+    const docEl = document.createElement("div");
+    docEl.className = "cm-lsp-signature-doc";
+    renderSafeMarkdown(docEl, docText);
+    dom.appendChild(docEl);
+  }
+
+  return dom;
 }
 
 const COMPLETION_KIND_MAP: Record<number, string> = {
@@ -1116,6 +1337,233 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     return true;
   };
 
+  const setSignatureHelpEffect = StateEffect.define<{
+    pos: number;
+    help: LspSignatureHelp;
+  } | null>();
+
+  const signatureHelpField = StateField.define<{
+    pos: number;
+    help: LspSignatureHelp;
+  } | null>({
+    create: () => null,
+    update(prev, tr) {
+      let next = prev;
+      if (next && tr.docChanged) {
+        next = { pos: tr.changes.mapPos(next.pos), help: next.help };
+      }
+      for (const effect of tr.effects) {
+        if (effect.is(setSignatureHelpEffect)) {
+          next = effect.value;
+        }
+      }
+      return next;
+    },
+    provide: (f) =>
+      showTooltip.from(f, (val): Tooltip | null => {
+        if (!val || val.help.signatures.length === 0) return null;
+        return {
+          pos: val.pos,
+          above: true,
+          strictSide: false,
+          create() {
+            return { dom: renderSignatureHelpDom(val.help) };
+          },
+        };
+      }),
+  });
+
+  let sigReqSeq = 0;
+  const requestSignatureHelp = async (
+    view: EditorView,
+    triggerCharacter?: string,
+    isRetrigger = false,
+  ) => {
+    const status = client.getStatus(serverId);
+    if (
+      status?.state !== "ready" ||
+      !status.capabilities?.signatureHelpProvider
+    ) {
+      return;
+    }
+    const seq = ++sigReqSeq;
+    await flushPendingFull?.();
+    await client.awaitDocumentSynced(serverId, uri);
+    if (seq !== sigReqSeq) return;
+
+    const pos = view.state.selection.main.head;
+    const lspPos = offsetToLspPosition(view.state.doc, pos);
+    const help = await client.signatureHelp(
+      serverId,
+      uri,
+      lspPos,
+      triggerCharacter,
+      isRetrigger,
+    );
+    if (seq !== sigReqSeq) return;
+    if (!help || !help.signatures || help.signatures.length === 0) {
+      if (view.state.field(signatureHelpField)) {
+        view.dispatch({ effects: setSignatureHelpEffect.of(null) });
+      }
+      return;
+    }
+    view.dispatch({ effects: setSignatureHelpEffect.of({ pos, help }) });
+  };
+
+  const signatureHelpPlugin = ViewPlugin.fromClass(
+    class {
+      update(update: ViewUpdate) {
+        const active = update.state.field(signatureHelpField);
+        if (update.docChanged) {
+          const status = client.getStatus(serverId);
+          const triggers =
+            status?.capabilities?.signatureHelpProvider?.triggerCharacters ??
+            [];
+          const retriggers =
+            status?.capabilities?.signatureHelpProvider?.retriggerCharacters ??
+            [];
+          const head = update.state.selection.main.head;
+          const charBefore =
+            head > 0 ? update.state.doc.sliceString(head - 1, head) : "";
+
+          if (charBefore === ")") {
+            if (active) {
+              update.view.dispatch({
+                effects: setSignatureHelpEffect.of(null),
+              });
+            }
+            return;
+          }
+          if (triggers.includes(charBefore)) {
+            void requestSignatureHelp(update.view, charBefore, Boolean(active));
+            return;
+          }
+          if (active && retriggers.includes(charBefore)) {
+            void requestSignatureHelp(update.view, charBefore, true);
+            return;
+          }
+          if (active) {
+            void requestSignatureHelp(update.view, undefined, true);
+          }
+          return;
+        }
+
+        if (active && update.selectionSet) {
+          void requestSignatureHelp(update.view, undefined, true);
+        }
+      }
+    },
+  );
+
+  const runRename = async (
+    view: EditorView,
+    offset: number,
+  ): Promise<boolean> => {
+    const status = client.getStatus(serverId);
+    const renameCap = status?.capabilities?.renameProvider;
+    if (status?.state !== "ready" || !renameCap) return false;
+
+    await flushPendingFull?.();
+    await client.awaitDocumentSynced(serverId, uri);
+
+    const doc = view.state.doc;
+    const lspPos = offsetToLspPosition(doc, offset);
+    let anchorPos = offset;
+    let placeholder = extractWordAtOffset(doc, offset).text;
+
+    const hasPrepare =
+      typeof renameCap === "object" && Boolean(renameCap.prepareProvider);
+    if (hasPrepare) {
+      const prepared = await client.prepareRename(serverId, uri, lspPos);
+      const resolved = resolvePrepareRename(doc, offset, prepared);
+      if (!resolved) {
+        client.flashStatusNotice("Cannot rename this symbol");
+        return false;
+      }
+      anchorPos = resolved.anchorPos;
+      placeholder = resolved.placeholder;
+    } else if (!placeholder) {
+      client.flashStatusNotice("Cannot rename at cursor");
+      return false;
+    }
+
+    closeActiveOverlay?.();
+    closeActiveOverlay = openRenamePopover(
+      view,
+      anchorPos,
+      placeholder,
+      async (newName) => {
+        try {
+          const edit = await client.rename(serverId, uri, lspPos, newName);
+          if (!edit) {
+            return "No edits returned by language server";
+          }
+          await options.onApplyWorkspaceEdit?.(
+            edit,
+            `Renamed "${placeholder}" → "${newName}"`,
+          );
+          closeActiveOverlay = null;
+          return null;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Strip JSON-RPC prefix for cleaner inline error
+          return msg.replace(
+            /^LSP textDocument\/rename failed \([^)]+\):\s*/,
+            "",
+          );
+        }
+      },
+    );
+    return true;
+  };
+
+  const runFindReferences = async (
+    view: EditorView,
+    offset: number,
+  ): Promise<boolean> => {
+    const status = client.getStatus(serverId);
+    if (status?.state !== "ready" || !status.capabilities?.referencesProvider) {
+      return false;
+    }
+
+    await flushPendingFull?.();
+    await client.awaitDocumentSynced(serverId, uri);
+
+    const doc = view.state.doc;
+    const symbolLabel =
+      extractWordAtOffset(doc, offset).text || options.relPath;
+    const lspPos = offsetToLspPosition(doc, offset);
+
+    client.setReferencesState({
+      symbolLabel,
+      sourceRelPath: options.relPath,
+      loading: true,
+      items: [],
+    });
+    options.onShowReferences?.();
+
+    const locations = await client.references(serverId, uri, lspPos, true);
+    const items = locations
+      .map((loc) => {
+        const rel = fileUriToRelPath(options.rootPath, loc.uri);
+        if (rel === null) return null;
+        return {
+          uri: loc.uri,
+          relPath: rel,
+          range: loc.range,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    client.setReferencesState({
+      symbolLabel,
+      sourceRelPath: options.relPath,
+      loading: false,
+      items,
+    });
+    return true;
+  };
+
   const definitionHandlers = EditorView.domEventHandlers({
     mousedown(event, view) {
       const modPressed = IS_MAC ? event.metaKey : event.ctrlKey;
@@ -1155,6 +1603,9 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     },
     blur(_event, view) {
       view.dom.classList.remove("cm-lsp-mod-down");
+      if (view.state.field(signatureHelpField)) {
+        view.dispatch({ effects: setSignatureHelpEffect.of(null) });
+      }
       return false;
     },
   });
@@ -1176,6 +1627,31 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
       },
     },
     {
+      key: "Shift-F12",
+      run(view) {
+        const status = client.getStatus(serverId);
+        if (
+          status?.state !== "ready" ||
+          !status.capabilities?.referencesProvider
+        ) {
+          return false;
+        }
+        void runFindReferences(view, view.state.selection.main.head);
+        return true;
+      },
+    },
+    {
+      key: "F2",
+      run(view) {
+        const status = client.getStatus(serverId);
+        if (status?.state !== "ready" || !status.capabilities?.renameProvider) {
+          return false;
+        }
+        void runRename(view, view.state.selection.main.head);
+        return true;
+      },
+    },
+    {
       key: "Mod-.",
       run(view) {
         const status = client.getStatus(serverId);
@@ -1190,13 +1666,39 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
         return true;
       },
     },
+    {
+      key: "Mod-Shift-Space",
+      run(view) {
+        const status = client.getStatus(serverId);
+        if (
+          status?.state !== "ready" ||
+          !status.capabilities?.signatureHelpProvider
+        ) {
+          return false;
+        }
+        void requestSignatureHelp(view, undefined, false);
+        return true;
+      },
+    },
+    {
+      key: "Escape",
+      run(view) {
+        if (view.state.field(signatureHelpField)) {
+          view.dispatch({ effects: setSignatureHelpEffect.of(null) });
+          return true;
+        }
+        return false;
+      },
+    },
   ]);
 
   return [
     linter(null),
     semanticTokensField,
+    signatureHelpField,
     syncPlugin,
     semanticTokensPlugin,
+    signatureHelpPlugin,
     hoverExt,
     EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
     definitionHandlers,

@@ -15,6 +15,7 @@ interface EditorGridProps {
   tabs: TabManager;
   workspace: WorkspaceState;
   onRequestCloseTabs: (tabIds: string[], afterClose: () => void) => void;
+  onOpenReferencesView?: () => void;
 }
 
 const ROOT_DROP_POSITIONS: readonly RootDropPosition[] = [
@@ -203,6 +204,7 @@ export function EditorGrid(props: EditorGridProps) {
                 paneId={paneId}
                 tabs={props.tabs}
                 workspace={props.workspace}
+                onOpenReferencesView={props.onOpenReferencesView}
               />
             </section>
           );

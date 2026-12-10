@@ -13,6 +13,7 @@ interface EditorHostProps {
   paneId: string;
   tabs: TabManager;
   workspace: WorkspaceState;
+  onOpenReferencesView?: () => void;
 }
 
 interface ActiveEditorMount {
@@ -107,6 +108,7 @@ export function EditorHost(props: EditorHostProps) {
             openLocation: (relPath, line, character) => {
               props.tabs.openLocation(relPath, line, character, props.paneId);
             },
+            openReferencesView: props.onOpenReferencesView,
             pendingLocation: () => {
               const pending = props.tabs.pendingLocation();
               if (!pending) return null;
