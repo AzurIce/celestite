@@ -11,6 +11,11 @@ export interface WorkbenchViewContext {
   side: DockSide;
 }
 
+export interface WorkbenchViewBadge {
+  count: number;
+  tone?: "error" | "warn" | "neutral";
+}
+
 /**
  * Self-contained workbench dock view contribution (sidebar/ribbon widgets).
  */
@@ -19,6 +24,7 @@ export interface WorkbenchViewDefinition {
   title: string;
   defaultSide: DockSide;
   icon: () => JSX.Element;
+  badge?: (workspace: WorkspaceState) => WorkbenchViewBadge | null;
   render: (ctx: WorkbenchViewContext) => JSX.Element;
 }
 

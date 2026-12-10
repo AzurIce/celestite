@@ -34,7 +34,7 @@ export function createWorkbenchLayout(
     right: {
       viewIds: initialRight,
       activeViewId: initialRight[0] ?? null,
-      open: initialRight.length > 0,
+      open: false,
       width: DEFAULT_DOCK_WIDTH,
     },
   });
@@ -83,6 +83,17 @@ export function createWorkbenchLayout(
         target.activeViewId = viewId;
         target.open = true;
       }
+    });
+  };
+
+  /** Opens whichever dock currently owns `viewId` and activates it without toggling shut. */
+  const openView = (viewId: string) => {
+    const side = findViewSide(viewId);
+    if (!side) return;
+    setDocks((draft) => {
+      const target = draft[side];
+      target.activeViewId = viewId;
+      target.open = true;
     });
   };
 
@@ -223,6 +234,7 @@ export function createWorkbenchLayout(
     toggleDock,
     togglePrimaryDock,
     selectView,
+    openView,
     setDockWidth,
     moveView,
     draggingViewId,

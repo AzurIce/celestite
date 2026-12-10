@@ -1,6 +1,8 @@
-import { FilesRailIcon } from "../components/Icons";
+import { FilesRailIcon, ProblemsRailIcon } from "../components/Icons";
+import { getLspClient } from "../lsp/client";
 import type { WorkbenchViewDefinition } from "../workbench/types";
 import { FileExplorerView } from "./FileExplorerView";
+import { ProblemsView } from "./ProblemsView";
 
 /**
  * Central registry of workbench dock views.
@@ -15,5 +17,24 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
     render: (ctx) => (
       <FileExplorerView workspace={ctx.workspace} tabs={ctx.tabs} />
     ),
+  },
+  {
+    id: "problems",
+    title: "Problems",
+    defaultSide: "left",
+    icon: () => <ProblemsRailIcon size={16} />,
+    badge: (workspace) => {
+      const counts = getLspClient().getTotalDiagnosticCounts(
+        workspace.rootPath(),
+      );
+      if (counts.errors > 0) {
+        return { count: counts.errors, tone: "error" };
+      }
+      if (counts.warnings > 0) {
+        return { count: counts.warnings, tone: "warn" };
+      }
+      return null;
+    },
+    render: (ctx) => <ProblemsView workspace={ctx.workspace} tabs={ctx.tabs} />,
   },
 ];

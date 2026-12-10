@@ -1,5 +1,6 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { GitFileStatus } from "@shared/ipc";
+import type { PathDiagnosticSummary } from "../lsp/client";
 import { isDocDirty } from "../store/workspace";
 import type {
   InlineCreateState,
@@ -147,6 +148,7 @@ interface FileTreeProps {
   draggedPaths: ReadonlySet<string>;
   dropTarget: string | null;
   getGitStatus: (path: string) => GitFileStatus | undefined;
+  getDiagnosticSummary?: (path: string) => PathDiagnosticSummary | undefined;
   parentPath?: string;
   depth?: number;
   onClickNode: (node: TreeNode, e: MouseEvent) => void;
@@ -201,6 +203,7 @@ export function FileTree(props: FileTreeProps) {
             const isSelected = () => props.selectedPaths.has(node.path);
             const isDragging = () => props.draggedPaths.has(node.path);
             const git = () => props.getGitStatus(node.path);
+            const diag = () => props.getDiagnosticSummary?.(node.path);
 
             return (
               <div
@@ -281,6 +284,20 @@ export function FileTree(props: FileTreeProps) {
                       onCancel={props.onCancelRename}
                     />
                   </Show>
+                  <Show when={!isRenaming() && diag()}>
+                    {(d) => (
+                      <span
+                        class={{
+                          "tree-diag-badge": true,
+                          "is-error": d().errors > 0,
+                          "is-warn": d().errors === 0 && d().warnings > 0,
+                        }}
+                        title={`${d().errors} error(s), ${d().warnings} warning(s)`}
+                      >
+                        {d().errors > 0 ? d().errors : d().warnings}
+                      </span>
+                    )}
+                  </Show>
                 </div>
 
                 <Show when={isExpanded()}>
@@ -301,6 +318,7 @@ export function FileTree(props: FileTreeProps) {
                       draggedPaths={props.draggedPaths}
                       dropTarget={props.dropTarget}
                       getGitStatus={props.getGitStatus}
+                      getDiagnosticSummary={props.getDiagnosticSummary}
                       parentPath={node.path}
                       depth={depth() + 1}
                       onClickNode={props.onClickNode}
@@ -334,6 +352,7 @@ export function FileTree(props: FileTreeProps) {
             return d ? isDocDirty(d) : false;
           };
           const git = () => props.getGitStatus(node.path);
+          const diag = () => props.getDiagnosticSummary?.(node.path);
 
           return (
             <div
@@ -398,6 +417,20 @@ export function FileTree(props: FileTreeProps) {
                   }
                   onCancel={props.onCancelRename}
                 />
+              </Show>
+              <Show when={!isRenaming() && diag()}>
+                {(d) => (
+                  <span
+                    class={{
+                      "tree-diag-badge": true,
+                      "is-error": d().errors > 0,
+                      "is-warn": d().errors === 0 && d().warnings > 0,
+                    }}
+                    title={`${d().errors} error(s), ${d().warnings} warning(s)`}
+                  >
+                    {d().errors > 0 ? d().errors : d().warnings}
+                  </span>
+                )}
               </Show>
               <Show when={dirty() && !isRenaming()}>
                 <span class="tree-dirty" title="Unsaved changes" />

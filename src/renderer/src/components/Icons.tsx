@@ -57,6 +57,67 @@ export function FilesRailIcon(props: IconProps) {
   );
 }
 
+export function ProblemsRailIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 17}
+      height={props.size ?? 17}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="9" cy="9" r="6.25" />
+      <path d="M9 5.75v3.75" />
+      <circle cx="9" cy="12.35" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function OutlineRailIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 17}
+      height={props.size ?? 17}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.5 4.75h11" />
+      <path d="M6.25 9h8.25" />
+      <path d="M6.25 13.25h6.5" />
+      <circle cx="3.75" cy="9" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="3.75" cy="13.25" r="0.7" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function ReferencesRailIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 17}
+      height={props.size ?? 17}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="5" cy="5" r="2" />
+      <circle cx="13" cy="5.5" r="2" />
+      <circle cx="13" cy="12.5" r="2" />
+      <path d="M7 5h4" />
+      <path d="M5 7v2.5a3 3 0 0 0 3 3h3" />
+    </svg>
+  );
+}
+
 export function FilePlusIcon(props: IconProps) {
   return (
     <svg

@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SidebarLeftIcon, SidebarRightIcon } from "../components/Icons";
+import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
 import { withShortcutHint } from "./shortcuts";
 import type { DockSide } from "./types";
@@ -8,6 +9,7 @@ import type { DockSide } from "./types";
 interface DockRailProps {
   side: DockSide;
   layout: WorkbenchLayout;
+  workspace?: WorkspaceState;
   toggleShortcut?: string;
   footer?: JSX.Element;
 }
@@ -138,6 +140,21 @@ export function DockRail(props: DockRailProps) {
                     onDragEnd={() => props.layout.endDragView()}
                   >
                     {v().icon()}
+                    <Show
+                      when={props.workspace && v().badge?.(props.workspace)}
+                    >
+                      {(badge) => (
+                        <span
+                          class={{
+                            "dock-rail-badge": true,
+                            "is-error": badge().tone === "error",
+                            "is-warn": badge().tone === "warn",
+                          }}
+                        >
+                          {badge().count > 99 ? "99+" : badge().count}
+                        </span>
+                      )}
+                    </Show>
                   </button>
                 )}
               </Show>

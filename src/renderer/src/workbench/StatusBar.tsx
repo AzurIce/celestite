@@ -11,6 +11,7 @@ import type { TabManager } from "./tabs";
 interface StatusBarProps {
   tabs: TabManager;
   workspace: WorkspaceState;
+  onOpenProblems?: () => void;
   onOpenLspLogs?: (serverId: string | null) => void;
   onOpenLspSettings?: () => void;
 }
@@ -58,6 +59,10 @@ export function StatusBar(props: StatusBarProps) {
     };
   });
 
+  const vaultDiagnostics = createMemo(() =>
+    lspClient.getTotalDiagnosticCounts(props.workspace.rootPath()),
+  );
+
   const activeDiagnostics = createMemo(() => {
     const rootPath = props.workspace.rootPath();
     const relPath = activeRelPath();
@@ -75,6 +80,25 @@ export function StatusBar(props: StatusBarProps) {
       firstMessage: list[0]?.message ?? "",
     };
   });
+
+  const activeProgressItem = createMemo(() => {
+    const list = Object.values(lspClient.activeProgress());
+    return list.length > 0 ? list[0] : null;
+  });
+
+  const diagTooltip = () => {
+    const v = vaultDiagnostics();
+    const a = activeDiagnostics();
+    const parts = [
+      `Vault: ${v.errors} error(s), ${v.warnings} warning(s) across ${v.files} file(s)`,
+    ];
+    if (a.errors > 0 || a.warnings > 0) {
+      parts.push(`Current file: ${a.errors}E, ${a.warnings}W`);
+      if (a.firstMessage) parts.push(a.firstMessage);
+    }
+    parts.push("Click to open Problems");
+    return parts.join(" · ");
+  };
 
   const themeLabel = () => {
     const mode = props.workspace.themeMode();
@@ -115,24 +139,26 @@ export function StatusBar(props: StatusBarProps) {
 
         <Show
           when={
-            activeDiagnostics().errors > 0 || activeDiagnostics().warnings > 0
+            vaultDiagnostics().errors > 0 || vaultDiagnostics().warnings > 0
           }
         >
-          <span
-            class="status-diag"
-            title={activeDiagnostics().firstMessage || "Diagnostics"}
+          <button
+            type="button"
+            class="status-btn status-diag"
+            title={diagTooltip()}
+            onClick={() => props.onOpenProblems?.()}
           >
-            <Show when={activeDiagnostics().errors > 0}>
+            <Show when={vaultDiagnostics().errors > 0}>
               <span class="status-diag-error">
-                {activeDiagnostics().errors}E
+                {vaultDiagnostics().errors}E
               </span>
             </Show>
-            <Show when={activeDiagnostics().warnings > 0}>
+            <Show when={vaultDiagnostics().warnings > 0}>
               <span class="status-diag-warn">
-                {activeDiagnostics().warnings}W
+                {vaultDiagnostics().warnings}W
               </span>
             </Show>
-          </span>
+          </button>
         </Show>
 
         <Show when={activeLsp()}>
@@ -191,6 +217,31 @@ export function StatusBar(props: StatusBarProps) {
               </button>
             );
           }}
+        </Show>
+
+        <Show when={activeProgressItem()}>
+          {(prog) => (
+            <span
+              class="status-item status-progress"
+              title={`${prog().serverId}: ${prog().title}${prog().message ? ` — ${prog().message}` : ""}`}
+            >
+              <span class="lsp-status-dot is-starting" />
+              <span>
+                {prog().title}
+                <Show when={prog().message}> · {prog().message}</Show>
+                <Show when={prog().percentage !== undefined}>
+                  {" "}
+                  {Math.round(prog().percentage!)}%
+                </Show>
+              </span>
+            </span>
+          )}
+        </Show>
+
+        <Show when={lspClient.statusNotice()}>
+          {(notice) => (
+            <span class="status-item status-notice">{notice()}</span>
+          )}
         </Show>
       </div>
 

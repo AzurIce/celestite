@@ -7,6 +7,7 @@ import {
   FolderPlusIcon,
 } from "../components/Icons";
 import { ScopeBar } from "../components/ScopeBar";
+import { getLspClient } from "../lsp/client";
 import {
   getDocPath,
   getParentFolder,
@@ -54,8 +55,13 @@ function nodeToDragPayload(node: TreeNode): DragPayload {
 }
 
 export function FileExplorerView(props: FileExplorerViewProps) {
+  const lspClient = getLspClient();
   const [selectedFolder, setSelectedFolder] = createSignal(
     props.workspace.activeScopePath(),
+  );
+
+  const diagnosticSummaryMap = createMemo(() =>
+    lspClient.getDiagnosticSummaryMap(props.workspace.rootPath()),
   );
   const [selectedPaths, setSelectedPaths] = createSignal<Set<string>>(
     new Set(),
@@ -860,6 +866,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             dropTarget={dropTarget()}
             parentPath={baseFolder()}
             getGitStatus={(path) => props.workspace.getGitStatus(path)}
+            getDiagnosticSummary={(path) => diagnosticSummaryMap().get(path)}
             onClickNode={handleClickNode}
             onPinFile={(docId, folder) => {
               const doc = props.workspace.getDocument(docId);

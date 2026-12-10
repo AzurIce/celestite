@@ -320,6 +320,15 @@ export default function App() {
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
 
+        // Warm-start `notist` LSP on vault open (if enabled) so full-vault diagnostics
+        // and workspace/symbol are ready immediately without waiting to open a file.
+        const notistServer = getLspClient()
+          .getAllServers(workspace.settings())
+          .find((s) => s.id === "notist");
+        if (notistServer?.enabled) {
+          void getLspClient().ensureStarted("notist");
+        }
+
         const tabFolders = collectPersistedTabPaths(sessionState)
           .map((p) => getParentFolder(p))
           .filter(Boolean);
@@ -482,6 +491,7 @@ export default function App() {
         <DockRail
           side="left"
           layout={layout}
+          workspace={workspace}
           toggleShortcut={workspace.settings().shortcuts.toggleSidebar}
           footer={
             <VaultRailSection
@@ -527,6 +537,7 @@ export default function App() {
           <DockRail
             side="right"
             layout={layout}
+            workspace={workspace}
             toggleShortcut={
               !hasLeftViews()
                 ? workspace.settings().shortcuts.toggleSidebar
@@ -541,6 +552,7 @@ export default function App() {
       <StatusBar
         tabs={tabs}
         workspace={workspace}
+        onOpenProblems={() => layout.openView("problems")}
         onOpenLspLogs={(serverId) => openLspLogs(serverId)}
         onOpenLspSettings={() => openSettings("lsp")}
       />
