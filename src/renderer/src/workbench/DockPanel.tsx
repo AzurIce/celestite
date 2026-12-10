@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
 import type { TabManager } from "./tabs";
@@ -100,80 +100,6 @@ export function DockPanel(props: DockPanelProps) {
                 />
               </Show>
             </div>
-
-            <Show when={slot().viewIds.length > 1}>
-              <div
-                class="dock-view-tabs"
-                role="tablist"
-                aria-label={`${props.side} dock views`}
-              >
-                <For each={slot().viewIds}>
-                  {(viewId, index) => {
-                    const v = () => props.layout.getView(viewId);
-                    const isActive = () => slot().activeViewId === viewId;
-                    const isDragging = () =>
-                      props.layout.draggingViewId() === viewId;
-                    return (
-                      <Show when={v()}>
-                        {(def) => (
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={isActive() ? "true" : "false"}
-                            class={{
-                              "dock-view-tab": true,
-                              "is-active": isActive(),
-                              "is-dragging": isDragging(),
-                            }}
-                            title={`${def().title} (drag to move)`}
-                            draggable="true"
-                            onClick={() =>
-                              props.layout.selectView(props.side, viewId)
-                            }
-                            onDragStart={(e) => {
-                              e.stopPropagation();
-                              e.dataTransfer?.setData(VIEW_DRAG_MIME, viewId);
-                              e.dataTransfer?.setData("text/plain", viewId);
-                              if (e.dataTransfer) {
-                                e.dataTransfer.effectAllowed = "move";
-                              }
-                              props.layout.startDragView(viewId);
-                            }}
-                            onDragOver={(e) => {
-                              if (!props.layout.draggingViewId()) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (e.dataTransfer) {
-                                e.dataTransfer.dropEffect = "move";
-                              }
-                              props.layout.setDropSide(props.side);
-                            }}
-                            onDrop={(e) => {
-                              const dragged =
-                                props.layout.draggingViewId() ||
-                                e.dataTransfer?.getData(VIEW_DRAG_MIME) ||
-                                null;
-                              if (!dragged) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              props.layout.moveView(
-                                dragged,
-                                props.side,
-                                index(),
-                              );
-                              props.layout.endDragView();
-                            }}
-                            onDragEnd={() => props.layout.endDragView()}
-                          >
-                            {def().icon()}
-                          </button>
-                        )}
-                      </Show>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
 
             <div class="dock-panel-body">
               {view().render({
