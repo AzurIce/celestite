@@ -8,6 +8,10 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    notist = {
+      url = "github:AzurIce/notist";
+      inputs.flake-utils.follows = "flake-utils";
+    };
   };
 
   outputs =
@@ -15,6 +19,7 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
+      notist,
       ...
     }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
@@ -44,6 +49,7 @@
             bun
             nodejs
             electron
+            notist.packages.${system}.notist
           ];
 
           env = {
