@@ -1,0 +1,31 @@
+{
+  "theme": "system",
+  "editorFontSize": 15,
+  "markdownMaxWidth": 720,
+  "tabSize": 2,
+  "wordWrap": false,
+  "autoSave": "off",
+  "autoSaveDelayMs": 1000,
+  "showHiddenFiles": true,
+  "showGitStatus": true,
+  "shortcuts": {
+    "save": "Mod+S",
+    "saveAll": "Mod+Shift+S",
+    "closeTab": "Mod+W",
+    "openFolder": "Mod+O",
+    "openSettings": "Mod+,",
+    "toggleSidebar": "Mod+B",
+    "switchEditorView": "Mod+E",
+    "goToSymbol": "Mod+T"
+  },
+  "scopes": [
+    {
+      "id": "scope:docs:mxhtfyhk",
+      "name": "docs",
+      "path": "docs"
+    }
+  ],
+  "notistComponentsDir": "",
+  "lspUseDirenv": true,
+  "lspServers": {}
+}
