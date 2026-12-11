@@ -1347,6 +1347,27 @@ export class WorkspaceService {
     return resolveInsideRoot(this.requireRoot(), relPath);
   }
 
+  async openExternal(relPath: string): Promise<void> {
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath, true);
+    const errMsg = await shell.openPath(abs);
+    if (errMsg) {
+      throw new Error(errMsg);
+    }
+  }
+
+  async revealInFileManager(relPath: string): Promise<void> {
+    const root = this.requireRoot();
+    const abs = await resolveInsideRoot(root, relPath, true);
+    if (abs === root) {
+      const errMsg = await shell.openPath(abs);
+      if (errMsg) {
+        throw new Error(errMsg);
+      }
+      return;
+    }
+    shell.showItemInFolder(abs);
+  }
+
   async readFileContent(relPath: string): Promise<string> {
     const abs = await resolveInsideRoot(this.requireRoot(), relPath);
     return readFile(abs, "utf8");
@@ -1482,6 +1503,13 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   );
   ipcMain.handle(IPC_CHANNELS.FS_DELETE_ENTRY, (_event, relPath: string) =>
     service.deleteEntry(relPath),
+  );
+  ipcMain.handle(IPC_CHANNELS.FS_OPEN_EXTERNAL, (_event, relPath: string) =>
+    service.openExternal(relPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FS_REVEAL_IN_FILE_MANAGER,
+    (_event, relPath: string) => service.revealInFileManager(relPath),
   );
 }
 

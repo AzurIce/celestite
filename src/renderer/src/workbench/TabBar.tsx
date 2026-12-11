@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { CloseIcon, SplitRightIcon } from "../components/Icons";
-import type { WorkspaceState } from "../store/workspace";
+import { getDocPath, type WorkspaceState } from "../store/workspace";
+import { createFilePathMenuItems } from "./fileActions";
 import { formatShortcut, withShortcutHint } from "./shortcuts";
 import { TAB_DRAG_MIME, type TabManager } from "./tabs";
 
@@ -169,6 +170,17 @@ export function TabBar(props: TabBarProps) {
       });
     }
 
+    const targetDoc = props.workspace.getDocument(target.target.docId);
+    const targetRelPath = targetDoc ? getDocPath(targetDoc) : "";
+    const filePathItems = targetRelPath
+      ? createFilePathMenuItems({
+          rootPath: props.workspace.rootPath(),
+          relPath: targetRelPath,
+          kind: "file",
+          separatorBefore: true,
+        })
+      : [];
+
     items.push(
       {
         id: "split-right",
@@ -181,6 +193,7 @@ export function TabBar(props: TabBarProps) {
         label: "Split down",
         onSelect: () => props.tabs.splitTab(props.paneId, target.id, "bottom"),
       },
+      ...filePathItems,
       {
         id: "close",
         label: "Close",

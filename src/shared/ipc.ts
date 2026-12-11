@@ -29,6 +29,8 @@ export const IPC_CHANNELS = {
   FS_CREATE_FOLDER: "fs:create-folder",
   FS_RENAME_ENTRY: "fs:rename-entry",
   FS_DELETE_ENTRY: "fs:delete-entry",
+  FS_OPEN_EXTERNAL: "fs:open-external",
+  FS_REVEAL_IN_FILE_MANAGER: "fs:reveal-in-file-manager",
   LSP_LIST_STATUS: "lsp:list-status",
   LSP_ENSURE_STARTED: "lsp:ensure-started",
   LSP_REQUEST: "lsp:request",
@@ -271,6 +273,8 @@ export interface CelestiteApi {
   createFolder: (relPath: string) => Promise<void>;
   renameEntry: (oldRelPath: string, newRelPath: string) => Promise<void>;
   deleteEntry: (relPath: string) => Promise<void>;
+  openExternal: (relPath: string) => Promise<void>;
+  revealInFileManager: (relPath: string) => Promise<void>;
   lsp: {
     listStatus: () => Promise<LspServerStatus[]>;
     ensureStarted: (serverId: string) => Promise<LspServerStatus>;

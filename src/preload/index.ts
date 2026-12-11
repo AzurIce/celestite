@@ -63,6 +63,10 @@ const api: CelestiteApi = {
     ipcRenderer.invoke(IPC_CHANNELS.FS_RENAME_ENTRY, oldRelPath, newRelPath),
   deleteEntry: (relPath) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_DELETE_ENTRY, relPath),
+  openExternal: (relPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_OPEN_EXTERNAL, relPath),
+  revealInFileManager: (relPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_REVEAL_IN_FILE_MANAGER, relPath),
   lsp: {
     listStatus: () => ipcRenderer.invoke(IPC_CHANNELS.LSP_LIST_STATUS),
     ensureStarted: (serverId) =>

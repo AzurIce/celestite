@@ -8,6 +8,10 @@ export const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 
+export const IS_WINDOWS =
+  typeof navigator !== "undefined" &&
+  /Win/i.test(navigator.platform || navigator.userAgent);
+
 export interface ShortcutDefinition {
   id: ShortcutActionId;
   label: string;

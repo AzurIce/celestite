@@ -23,6 +23,13 @@ import type {
   TreeNode,
 } from "../types";
 import { DockViewHeader } from "../workbench/DockViewHeader";
+import {
+  copyTextToClipboard,
+  createFilePathMenuItems,
+  joinAbsolutePath,
+  REVEAL_IN_FILE_MANAGER_LABEL,
+  revealEntryInFileManager,
+} from "../workbench/fileActions";
 import { IS_MAC } from "../workbench/shortcuts";
 import type { TabManager } from "../workbench/tabs";
 
@@ -567,6 +574,8 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     if (!menu) return [];
     const { target } = menu;
 
+    const rootPath = props.workspace.rootPath();
+
     if (target.kind === "selection") {
       const fileNodes = target.items.filter(
         (item): item is TreeFile => item.kind === "file",
@@ -586,11 +595,33 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           },
         });
       }
+      if (rootPath) {
+        items.push({
+          id: "copy-selected-paths",
+          label: "Copy Path",
+          separatorBefore: fileNodes.length > 0,
+          onSelect: () =>
+            void copyTextToClipboard(
+              target.items
+                .map((item) => joinAbsolutePath(rootPath, item.path))
+                .join("\n"),
+            ),
+        });
+      }
+      items.push({
+        id: "copy-selected-rel-paths",
+        label: "Copy Relative Path",
+        separatorBefore: !rootPath && fileNodes.length > 0,
+        onSelect: () =>
+          void copyTextToClipboard(
+            target.items.map((item) => item.path).join("\n"),
+          ),
+      });
       items.push({
         id: "delete-selected",
         label: `Delete ${target.items.length} items`,
         shortcut: IS_MAC ? "⌘⌫" : "Del",
-        separatorBefore: fileNodes.length > 0,
+        separatorBefore: true,
         onSelect: () => void deleteNodes(target.items),
       });
       return items;
@@ -598,6 +629,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
 
     if (target.kind === "file") {
       const doc = props.workspace.getDocument(target.docId);
+      const relPath = doc ? getDocPath(doc) : "";
       const availableEditors = doc ? props.tabs.getAvailableEditors(doc) : [];
       const alternateItems: ContextMenuItem[] =
         availableEditors.length > 1
@@ -611,6 +643,15 @@ export function FileExplorerView(props: FileExplorerViewProps) {
                 }),
             }))
           : [];
+
+      const pathItems = relPath
+        ? createFilePathMenuItems({
+            rootPath,
+            relPath,
+            kind: "file",
+            separatorBefore: true,
+          })
+        : [];
 
       return [
         {
@@ -630,6 +671,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           label: "New folder",
           onSelect: () => startCreate("folder", target.folder),
         },
+        ...pathItems,
         {
           id: "rename",
           label: "Rename",
@@ -684,6 +726,13 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             },
           ];
 
+      const folderPathItems = createFilePathMenuItems({
+        rootPath,
+        relPath: target.path,
+        kind: "folder",
+        separatorBefore: true,
+      });
+
       return [
         {
           id: "new-file",
@@ -696,6 +745,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           onSelect: () => startCreate("folder", target.path),
         },
         ...scopeItems,
+        ...folderPathItems,
         {
           id: "rename",
           label: "Rename",
@@ -735,6 +785,22 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         label: "New folder",
         onSelect: () => startCreate("folder", base),
       },
+      {
+        id: "reveal-root",
+        label: REVEAL_IN_FILE_MANAGER_LABEL,
+        separatorBefore: true,
+        onSelect: () => revealEntryInFileManager(base),
+      },
+      ...(rootPath
+        ? [
+            {
+              id: "copy-root-path",
+              label: "Copy Path",
+              onSelect: () =>
+                void copyTextToClipboard(joinAbsolutePath(rootPath, base)),
+            },
+          ]
+        : []),
       {
         id: "collapse-all",
         label: "Collapse all",
