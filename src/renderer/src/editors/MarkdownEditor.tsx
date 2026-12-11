@@ -22,7 +22,6 @@ interface MarkdownEditorProps {
 
 const baseMarkdownExtensions = [
   markdown({ base: markdownLanguage }),
-  createMarkdownLivePreviewExtension(),
   EditorView.lineWrapping,
   markdownEditorTheme,
 ];
@@ -103,6 +102,17 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     ];
   });
 
+  const previewExtension = createMemo(() =>
+    createMarkdownLivePreviewExtension({
+      docPath: docPath(),
+      onNavigate: (target) => {
+        if (/^https?:\/\//i.test(target)) {
+          window.open(target, "_blank", "noopener,noreferrer");
+        }
+      },
+    }),
+  );
+
   const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
 
   const extensions = createMemo(() => {
@@ -110,6 +120,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     return [
       ...baseMarkdownExtensions,
       createMarkdownLinkNavigationExtension(navigateLink),
+      previewExtension(),
       ...lspExtensions(),
       EditorState.tabSize.of(size),
       indentUnit.of(" ".repeat(size)),

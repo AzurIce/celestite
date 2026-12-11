@@ -19,12 +19,14 @@ import type {
   EditorDecor,
   PreviewWidgetItem,
   Utf16Range,
+  WidgetSlotKind,
 } from "../../notist/types";
 import { isMermaidInfoString } from "./mermaidBlocks";
 import {
   handleEditorLinkClick,
   interceptLinkModifierMouseDown,
 } from "./linkNavigation";
+import { createTablePreviewExtension } from "./tablePreview";
 
 export interface NotistPreviewOptions {
   rootPath: string;
@@ -47,6 +49,7 @@ interface DecorFieldState {
 
 interface TrackedWidget {
   slotId: number;
+  kind: WidgetSlotKind;
   from: number;
   to: number;
   isBlock: boolean;
@@ -143,7 +146,7 @@ function getActiveBlockSlots(
   const docLen = state.doc.length;
   const active: number[] = [];
   for (const w of widgets) {
-    if (!w.isBlock) continue;
+    if (!w.isBlock || w.kind === "table") continue;
     const from = Math.max(0, Math.min(w.from, docLen));
     const to = Math.max(from, Math.min(w.to, docLen));
     if (to <= from) continue;
@@ -757,6 +760,9 @@ function buildWidgetDecorSet(
   const pending: PendingDeco[] = [];
 
   for (const w of widgets) {
+    // GFM Pipe Tables are rendered & edited in-place by `tablePreview`
+    // (direct-manipulation structural control with `</>` source escape hatch).
+    if (w.kind === "table") continue;
     const from = Math.max(0, Math.min(w.from, docLen));
     const to = Math.max(from, Math.min(w.to, docLen));
     if (to <= from) continue;
@@ -1043,8 +1049,17 @@ const notistLivePreviewTheme = EditorView.theme({
       padding: "6px 10px",
     },
   ".cm-notist-block-widget img, .cm-notist-preview-tray-body img": {
+    display: "block",
     maxWidth: "100%",
+    height: "auto",
     borderRadius: "6px",
+  },
+  ".cm-notist-inline-widget img": {
+    display: "block",
+    maxWidth: "100%",
+    height: "auto",
+    borderRadius: "6px",
+    margin: "6px 0",
   },
   ".cm-notist-block-widget aside.callout, .cm-notist-preview-tray-body aside.callout":
     {
@@ -1210,6 +1225,7 @@ export function createNotistLivePreviewExtension(
             const old = prevBySlot.get(w.slotId);
             return {
               slotId: w.slotId,
+              kind: w.kind,
               from: w.from,
               to: w.to,
               isBlock: w.isBlock,
@@ -1285,7 +1301,7 @@ export function createNotistLivePreviewExtension(
           const target = e.target as HTMLElement | null;
           if (
             target?.closest(
-              ".cm-notist-block-widget, .cm-notist-widget-error-block, .cm-notist-preview-tray",
+              ".cm-notist-block-widget, .cm-notist-widget-error-block, .cm-notist-preview-tray, .cm-md-table-card, .cm-md-table-source-header, .cm-md-table-source-tray",
             )
           ) {
             return;
@@ -1506,12 +1522,31 @@ export function createNotistLivePreviewExtension(
     },
   });
 
+  const tablePreviewExtension = createTablePreviewExtension({
+    docPath: options.path,
+    onNavigate: options.onNavigate,
+    extraDeps: [widgetField],
+    getRenderedTableHtml: (state, from, to) => {
+      const widgets = state.field(widgetField).widgets;
+      const match = widgets.find(
+        (w) =>
+          w.kind === "table" &&
+          !w.stale &&
+          w.html !== null &&
+          w.from <= to &&
+          w.to >= from,
+      );
+      return match?.html ?? null;
+    },
+  });
+
   return [
     focusField,
     decorField,
     decorProvider,
     widgetField,
     widgetProvider,
+    tablePreviewExtension,
     focusHandlers,
     coordinatorPlugin,
     notistLivePreviewTheme,

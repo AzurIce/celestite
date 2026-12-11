@@ -10,12 +10,63 @@ import {
 } from "@codemirror/view";
 import { getMermaidBlockStartOffsets } from "./mermaidBlocks";
 import { createMermaidPreviewExtension } from "./mermaidPreview";
+import { extractMarkdownImages } from "./tableModel";
+import {
+  createMarkdownImageElement,
+  createTablePreviewExtension,
+} from "./tablePreview";
+
+export interface MarkdownLivePreviewOptions {
+  docPath?: string;
+  onNavigate?: (target: string) => void;
+}
 
 interface PendingDeco {
   from: number;
   to: number;
   deco: Decoration;
   isReplace?: boolean;
+}
+
+class MarkdownImageWidget extends WidgetType {
+  constructor(
+    private readonly rawSrc: string,
+    private readonly alt: string,
+    private readonly title: string | null,
+    private readonly docPath: string,
+  ) {
+    super();
+  }
+
+  eq(other: MarkdownImageWidget): boolean {
+    return (
+      this.rawSrc === other.rawSrc &&
+      this.alt === other.alt &&
+      this.title === other.title &&
+      this.docPath === other.docPath
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const el = createMarkdownImageElement(
+      this.rawSrc,
+      this.alt,
+      this.title,
+      this.docPath,
+      "cm-md-image",
+    );
+    el.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const pos = view.posAtDOM(el);
+      view.dispatch({ selection: { anchor: pos } });
+      view.focus();
+    });
+    return el;
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return event.type !== "mousedown";
+  }
 }
 
 class BulletWidget extends WidgetType {
@@ -106,7 +157,10 @@ function isLineTouched(view: EditorView, pos: number): boolean {
   return isRangeTouched(view, line.from, line.to);
 }
 
-function buildMarkdownDecorations(view: EditorView): DecorationSet {
+function buildMarkdownDecorations(
+  view: EditorView,
+  docPath: string,
+): DecorationSet {
   const { state } = view;
   const doc = state.doc;
   const mermaidStarts = getMermaidBlockStartOffsets(doc);
@@ -137,6 +191,11 @@ function buildMarkdownDecorations(view: EditorView): DecorationSet {
       to,
       enter(node) {
         const name = node.name;
+
+        // GFM Pipe Tables are rendered & edited by `tablePreview`.
+        if (name === "Table") {
+          return false;
+        }
 
         // ATX Headings (# .. ######)
         if (name.startsWith("ATXHeading")) {
@@ -204,6 +263,30 @@ function buildMarkdownDecorations(view: EditorView): DecorationSet {
             else addMark(m.from, m.to, "cm-md-syntax");
           }
           return;
+        }
+
+        // Markdown image (![alt](url))
+        if (name === "Image") {
+          const active = isRangeTouched(view, node.from, node.to);
+          const raw = doc.sliceString(node.from, node.to);
+          const parsed = extractMarkdownImages(raw)[0];
+          if (!active && parsed) {
+            addReplace(
+              node.from,
+              node.to,
+              Decoration.replace({
+                widget: new MarkdownImageWidget(
+                  parsed.src,
+                  parsed.alt,
+                  parsed.title,
+                  docPath,
+                ),
+              }),
+            );
+          } else {
+            addMark(node.from, node.to, "cm-md-link-raw");
+          }
+          return false;
         }
 
         // Markdown link ([label](url))
@@ -351,47 +434,49 @@ function buildMarkdownDecorations(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
-const markdownLivePreviewPlugin = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-    private lastActive: boolean;
-    private destroyed = false;
-    private readonly onWindowFocus: () => void;
+function createMarkdownLivePreviewPlugin(docPath: string) {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      private lastActive: boolean;
+      private destroyed = false;
+      private readonly onWindowFocus: () => void;
 
-    constructor(private readonly view: EditorView) {
-      this.lastActive = isEditorActive(view);
-      this.decorations = buildMarkdownDecorations(view);
-      this.onWindowFocus = () => {
-        queueMicrotask(() => {
-          if (this.destroyed) return;
-          if (this.lastActive && !isEditorActive(this.view)) {
-            this.view.dispatch({});
-          }
-        });
-      };
-      window.addEventListener("focus", this.onWindowFocus);
-    }
-    update(update: ViewUpdate) {
-      const active = isEditorActive(update.view);
-      if (
-        update.docChanged ||
-        update.viewportChanged ||
-        update.selectionSet ||
-        active !== this.lastActive
-      ) {
-        this.lastActive = active;
-        this.decorations = buildMarkdownDecorations(update.view);
+      constructor(private readonly view: EditorView) {
+        this.lastActive = isEditorActive(view);
+        this.decorations = buildMarkdownDecorations(view, docPath);
+        this.onWindowFocus = () => {
+          queueMicrotask(() => {
+            if (this.destroyed) return;
+            if (this.lastActive && !isEditorActive(this.view)) {
+              this.view.dispatch({});
+            }
+          });
+        };
+        window.addEventListener("focus", this.onWindowFocus);
       }
-    }
-    destroy() {
-      this.destroyed = true;
-      window.removeEventListener("focus", this.onWindowFocus);
-    }
-  },
-  {
-    decorations: (v) => v.decorations,
-  },
-);
+      update(update: ViewUpdate) {
+        const active = isEditorActive(update.view);
+        if (
+          update.docChanged ||
+          update.viewportChanged ||
+          update.selectionSet ||
+          active !== this.lastActive
+        ) {
+          this.lastActive = active;
+          this.decorations = buildMarkdownDecorations(update.view, docPath);
+        }
+      }
+      destroy() {
+        this.destroyed = true;
+        window.removeEventListener("focus", this.onWindowFocus);
+      }
+    },
+    {
+      decorations: (v) => v.decorations,
+    },
+  );
+}
 
 const markdownLivePreviewTheme = EditorView.theme({
   ".cm-md-heading": {
@@ -524,12 +609,27 @@ const markdownLivePreviewTheme = EditorView.theme({
     borderBottomRightRadius: "6px",
     paddingBottom: "8px !important",
   },
+  ".cm-md-image": {
+    display: "block",
+    maxWidth: "100%",
+    height: "auto",
+    borderRadius: "6px",
+    margin: "6px 0",
+    cursor: "pointer",
+  },
 });
 
-export function createMarkdownLivePreviewExtension(): Extension {
+export function createMarkdownLivePreviewExtension(
+  options: MarkdownLivePreviewOptions = {},
+): Extension {
+  const docPath = options.docPath ?? "";
   return [
-    markdownLivePreviewPlugin,
+    createMarkdownLivePreviewPlugin(docPath),
     markdownLivePreviewTheme,
+    createTablePreviewExtension({
+      docPath,
+      onNavigate: options.onNavigate,
+    }),
     createMermaidPreviewExtension(),
   ];
 }
