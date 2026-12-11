@@ -1302,6 +1302,9 @@ const tablePreviewTheme = EditorView.theme({
     borderRadius: "8px",
     border: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-canvas)",
+    whiteSpace: "normal",
+    wordBreak: "normal",
+    overflowWrap: "normal",
     transition: "border-color 120ms ease",
   },
   ".cm-md-table-card:hover, .cm-md-table-card.is-editing": {
@@ -1514,6 +1517,9 @@ const tablePreviewTheme = EditorView.theme({
     borderTop: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-canvas)",
     overflow: "hidden",
+    whiteSpace: "normal",
+    wordBreak: "normal",
+    overflowWrap: "normal",
   },
   ".cm-md-table-source-tray-header": {
     fontSize: "11px",

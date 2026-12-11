@@ -2,6 +2,7 @@ import {
   type ChangeDesc,
   type EditorState,
   type Extension,
+  Prec,
   RangeSetBuilder,
   StateEffect,
   StateField,
@@ -10,6 +11,7 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  keymap,
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
@@ -225,9 +227,48 @@ class HorizontalRuleWidget extends WidgetType {
   }
 }
 
+const NOTIST_CODE_ICON_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/><line x1="9" y1="3" x2="7" y2="13"/></svg>`;
+
+const INTERACTIVE_ELEMENT_SELECTOR =
+  "a, button, input, select, textarea, summary, label, [role='button'], [data-interactive]";
+
+/**
+ * Checks `event.composedPath()` so interactive elements inside Web Component
+ * Shadow DOMs (where `event.target` is retargeted to the host element) are
+ * detected accurately.
+ */
+function eventTargetsInteractiveControl(e: Event): boolean {
+  const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+  if (path.length > 0) {
+    for (const node of path) {
+      if (node instanceof Element) {
+        if (node.matches(INTERACTIVE_ELEMENT_SELECTOR)) return true;
+      }
+    }
+    return false;
+  }
+  const target = e.target as Element | null;
+  return Boolean(target?.closest?.(INTERACTIVE_ELEMENT_SELECTOR));
+}
+
+function findNotistHrefInEvent(e: Event): string | null {
+  const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+  for (const node of path) {
+    if (node instanceof HTMLAnchorElement) {
+      const target = node.getAttribute("data-notist-href");
+      if (target) return target;
+    }
+  }
+  const fallback = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>(
+    "a[data-notist-href]",
+  );
+  return fallback?.getAttribute("data-notist-href") ?? null;
+}
+
 class NotistHtmlWidget extends WidgetType {
   constructor(
     private readonly slotId: number,
+    private readonly kind: WidgetSlotKind,
     private readonly html: string,
     private readonly isBlock: boolean,
     private readonly heightCache: Map<number, number>,
@@ -235,6 +276,10 @@ class NotistHtmlWidget extends WidgetType {
     private readonly onNavigate?: (target: string) => void,
   ) {
     super();
+  }
+
+  private get isInteractiveBlock(): boolean {
+    return this.isBlock && this.kind === "notist-block-expr";
   }
 
   get estimatedHeight(): number {
@@ -247,6 +292,7 @@ class NotistHtmlWidget extends WidgetType {
     // Keep DOM & Web Component instances alive whenever rendered HTML is unchanged.
     return (
       this.slotId === other.slotId &&
+      this.kind === other.kind &&
       this.html === other.html &&
       this.isBlock === other.isBlock
     );
@@ -254,37 +300,8 @@ class NotistHtmlWidget extends WidgetType {
 
   toDOM(view: EditorView): HTMLElement {
     const el = document.createElement(this.isBlock ? "div" : "span");
-    el.className = this.isBlock
-      ? "cm-notist-block-widget"
-      : "cm-notist-inline-widget";
-    el.innerHTML = this.html;
 
-    if (this.isBlock) {
-      attachWidgetHeightCache(el, el, this.slotId, this.heightCache);
-    }
-
-    el.addEventListener("click", (e) => {
-      const link = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>(
-        "a[data-notist-href]",
-      );
-      if (link) {
-        e.preventDefault();
-        e.stopPropagation();
-        const target = link.getAttribute("data-notist-href");
-        if (target) this.onNavigate?.(target);
-      }
-    });
-
-    el.addEventListener("mousedown", (e) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target?.closest(
-          "a, button, input, select, textarea, summary, [data-interactive]",
-        )
-      ) {
-        return;
-      }
-      e.preventDefault();
+    const enterSourceMode = () => {
       const pos = view.posAtDOM(el);
       if (this.isBlock) {
         const relTop =
@@ -298,7 +315,80 @@ class NotistHtmlWidget extends WidgetType {
         scrollIntoView: false,
       });
       view.contentDOM.focus({ preventScroll: true });
-    });
+    };
+
+    if (this.isBlock) {
+      el.className = this.isInteractiveBlock
+        ? "cm-notist-block-widget cm-notist-block-interactive"
+        : "cm-notist-block-widget";
+
+      const toolbar = document.createElement("div");
+      toolbar.className = "cm-notist-block-toolbar";
+
+      const sourceBtn = document.createElement("button");
+      sourceBtn.type = "button";
+      sourceBtn.className = "cm-notist-block-action";
+      sourceBtn.title = "Edit Notist source";
+      sourceBtn.innerHTML = NOTIST_CODE_ICON_SVG;
+      sourceBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      sourceBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        enterSourceMode();
+      });
+      toolbar.appendChild(sourceBtn);
+      el.appendChild(toolbar);
+
+      const body = document.createElement("div");
+      body.className = "cm-notist-block-body";
+      body.innerHTML = this.html;
+      el.appendChild(body);
+
+      attachWidgetHeightCache(el, body, this.slotId, this.heightCache);
+
+      body.addEventListener("click", (e) => {
+        const target = findNotistHrefInEvent(e);
+        if (target) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.onNavigate?.(target);
+        }
+      });
+
+      // Block-level Notist expressions (`#fn(...)`, Web Components) leave body
+      // pointer events untouched so users can click, drag, and select text
+      // freely; source editing is entered via the top-right `</>` button or
+      // keyboard arrow navigation. Static blocks (e.g. MathBlock) still open
+      // on direct click as well.
+      if (!this.isInteractiveBlock) {
+        body.addEventListener("mousedown", (e) => {
+          if (eventTargetsInteractiveControl(e)) return;
+          e.preventDefault();
+          enterSourceMode();
+        });
+      }
+    } else {
+      el.className = "cm-notist-inline-widget";
+      el.innerHTML = this.html;
+
+      el.addEventListener("click", (e) => {
+        const target = findNotistHrefInEvent(e);
+        if (target) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.onNavigate?.(target);
+        }
+      });
+
+      el.addEventListener("mousedown", (e) => {
+        if (eventTargetsInteractiveControl(e)) return;
+        e.preventDefault();
+        enterSourceMode();
+      });
+    }
 
     return el;
   }
@@ -309,6 +399,9 @@ class NotistHtmlWidget extends WidgetType {
   }
 
   ignoreEvent(event: Event): boolean {
+    if (this.isInteractiveBlock) {
+      return true;
+    }
     return event.type !== "mousedown";
   }
 }
@@ -367,6 +460,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
     private readonly error: string | null,
     private readonly stale: boolean,
     private readonly heightCache: Map<number, number>,
+    private readonly onExitSource?: (view: EditorView) => void,
     private readonly onNavigate?: (target: string) => void,
   ) {
     super();
@@ -386,7 +480,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
     );
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const tray = document.createElement("div");
     tray.className = this.stale
       ? "cm-notist-preview-tray cm-notist-preview-tray-stale"
@@ -394,9 +488,31 @@ class NotistLivePreviewTrayWidget extends WidgetType {
 
     const header = document.createElement("div");
     header.className = "cm-notist-preview-tray-header";
-    header.textContent = this.stale
+
+    const title = document.createElement("span");
+    title.textContent = this.stale
       ? "Live Preview · updating…"
       : "Live Preview";
+    header.appendChild(title);
+
+    if (this.onExitSource) {
+      const doneBtn = document.createElement("button");
+      doneBtn.type = "button";
+      doneBtn.className = "cm-notist-preview-tray-done";
+      doneBtn.textContent = "Done";
+      doneBtn.title = "Finish editing source (Esc)";
+      doneBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      doneBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onExitSource?.(view);
+      });
+      header.appendChild(doneBtn);
+    }
+
     tray.appendChild(header);
 
     if (this.error) {
@@ -412,14 +528,11 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       body.innerHTML = this.html;
       attachWidgetHeightCache(tray, body, this.slotId, this.heightCache);
       body.addEventListener("click", (e) => {
-        const link = (
-          e.target as HTMLElement | null
-        )?.closest<HTMLAnchorElement>("a[data-notist-href]");
-        if (link) {
+        const target = findNotistHrefInEvent(e);
+        if (target) {
           e.preventDefault();
           e.stopPropagation();
-          const target = link.getAttribute("data-notist-href");
-          if (target) this.onNavigate?.(target);
+          this.onNavigate?.(target);
         }
       });
       tray.appendChild(body);
@@ -752,6 +865,7 @@ function buildWidgetDecorSet(
   widgets: TrackedWidget[],
   heightCache: Map<number, number>,
   onBeforeEnterBlock: (pos: number, relTop: number) => void,
+  onExitBlockSource: (view: EditorView) => void,
   onNavigate?: (target: string) => void,
 ): DecorationSet {
   const doc = state.doc;
@@ -778,6 +892,7 @@ function buildWidgetDecorSet(
           deco: Decoration.replace({
             widget: new NotistHtmlWidget(
               w.slotId,
+              w.kind,
               w.html,
               w.isBlock,
               heightCache,
@@ -837,6 +952,7 @@ function buildWidgetDecorSet(
               w.error,
               w.stale,
               heightCache,
+              onExitBlockSource,
               onNavigate,
             ),
             block: true,
@@ -1023,20 +1139,84 @@ const notistLivePreviewTheme = EditorView.theme({
     padding: "0 4px",
   },
   ".cm-notist-block-widget": {
-    margin: "8px 0",
-    padding: "10px 14px",
+    position: "relative",
+    margin: "10px 0",
     borderRadius: "8px",
     border: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-chrome)",
     cursor: "pointer",
     maxWidth: "100%",
+    whiteSpace: "normal",
+    wordBreak: "normal",
+    overflowWrap: "normal",
+    transition: "border-color 120ms ease, outline-color 120ms ease",
+  },
+  ".cm-notist-block-widget:hover": {
+    borderColor: "var(--border)",
+  },
+  ".cm-notist-block-interactive": {
+    border: "none",
+    backgroundColor: "transparent",
+    cursor: "default",
+    outline: "1px solid transparent",
+    outlineOffset: "4px",
+  },
+  ".cm-notist-block-interactive:hover, .cm-notist-block-interactive:focus-within":
+    {
+      outlineColor: "var(--border-subtle)",
+    },
+  ".cm-notist-block-body": {
+    padding: "10px 14px",
     overflowX: "auto",
+  },
+  ".cm-notist-block-interactive > .cm-notist-block-body": {
+    padding: "0",
+  },
+  ".cm-notist-block-toolbar": {
+    position: "absolute",
+    top: "-13px",
+    right: "10px",
+    zIndex: "5",
+    display: "flex",
+    alignItems: "center",
+    gap: "2px",
+    padding: "2px 4px",
+    borderRadius: "6px",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--bg-elevated, var(--bg-canvas))",
+    boxShadow: "0 2px 8px rgba(0, 0, 0, 0.06)",
+    opacity: "0",
+    pointerEvents: "none",
+    transition: "opacity 120ms ease",
+  },
+  ".cm-notist-block-widget:hover .cm-notist-block-toolbar, .cm-notist-block-widget:focus-within .cm-notist-block-toolbar":
+    {
+      opacity: "1",
+      pointerEvents: "auto",
+    },
+  ".cm-notist-block-action": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "3px 5px",
+    borderRadius: "4px",
+    border: "1px solid transparent",
+    backgroundColor: "transparent",
+    color: "var(--text-secondary)",
+    cursor: "pointer",
+  },
+  ".cm-notist-block-action:hover": {
+    backgroundColor: "var(--bg-hover)",
+    color: "var(--text-primary)",
   },
   ".cm-notist-inline-widget": {
     display: "inline-block",
     verticalAlign: "baseline",
     cursor: "pointer",
     maxWidth: "100%",
+    whiteSpace: "normal",
+    wordBreak: "normal",
+    overflowWrap: "normal",
   },
   ".cm-notist-block-widget table, .cm-notist-preview-tray-body table": {
     width: "100%",
@@ -1126,11 +1306,18 @@ const notistLivePreviewTheme = EditorView.theme({
     backgroundColor: "var(--bg-canvas)",
     overflow: "hidden",
     maxWidth: "100%",
+    whiteSpace: "normal",
+    wordBreak: "normal",
+    overflowWrap: "normal",
   },
   ".cm-notist-preview-tray-stale": {
     opacity: "0.78",
   },
   ".cm-notist-preview-tray-header": {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
     fontSize: "11px",
     fontFamily: "var(--font-ui)",
     fontWeight: "500",
@@ -1139,6 +1326,20 @@ const notistLivePreviewTheme = EditorView.theme({
     backgroundColor: "var(--bg-chrome)",
     padding: "4px 14px",
     borderBottom: "1px solid var(--border-subtle)",
+  },
+  ".cm-notist-preview-tray-done": {
+    padding: "1px 7px",
+    borderRadius: "4px",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--bg-canvas)",
+    color: "var(--text-primary)",
+    fontFamily: "var(--font-ui)",
+    fontSize: "11px",
+    lineHeight: "1.4",
+    cursor: "pointer",
+  },
+  ".cm-notist-preview-tray-done:hover": {
+    backgroundColor: "var(--bg-hover)",
   },
   ".cm-notist-preview-tray-body": {
     padding: "12px 14px",
@@ -1242,6 +1443,41 @@ export function createNotistLivePreviewExtension(
     },
   });
 
+  const exitActiveBlockSource = (view: EditorView): boolean => {
+    const widgets = view.state.field(widgetField).widgets;
+    const activeSlots = getActiveBlockSlots(view.state, widgets);
+    if (activeSlots.length === 0) return false;
+
+    const firstActive = widgets.find(
+      (w) => w.isBlock && activeSlots.includes(w.slotId),
+    );
+    if (!firstActive) return false;
+
+    const doc = view.state.doc;
+    const docLen = doc.length;
+    const from = Math.max(0, Math.min(firstActive.from, docLen));
+    const to = Math.max(from, Math.min(firstActive.to, docLen));
+    setPendingAnchor(from, getRelTopForPos(view, from));
+
+    const startLine = doc.lineAt(from).number;
+    const endLine = doc.lineAt(to > from ? to - 1 : from).number;
+
+    if (endLine < doc.lines) {
+      view.dispatch({
+        selection: { anchor: doc.line(endLine + 1).from },
+        scrollIntoView: false,
+      });
+    } else if (startLine > 1) {
+      view.dispatch({
+        selection: { anchor: doc.line(startLine - 1).to },
+        scrollIntoView: false,
+      });
+    } else {
+      view.dispatch({ effects: setFocusEffect.of(false) });
+    }
+    return true;
+  };
+
   const widgetProvider = EditorView.decorations.compute(
     [widgetField, focusField, "selection", "doc"],
     (state) =>
@@ -1250,8 +1486,18 @@ export function createNotistLivePreviewExtension(
         state.field(widgetField).widgets,
         heightCache,
         setPendingAnchor,
+        exitActiveBlockSource,
         options.onNavigate,
       ),
+  );
+
+  const blockExitKeymap = Prec.high(
+    keymap.of([
+      {
+        key: "Escape",
+        run: (view) => exitActiveBlockSource(view),
+      },
+    ]),
   );
 
   const isWindowBlurForView = (view: EditorView): boolean =>
@@ -1546,6 +1792,7 @@ export function createNotistLivePreviewExtension(
     decorProvider,
     widgetField,
     widgetProvider,
+    blockExitKeymap,
     tablePreviewExtension,
     focusHandlers,
     coordinatorPlugin,
