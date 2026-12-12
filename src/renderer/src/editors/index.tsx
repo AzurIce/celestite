@@ -1,5 +1,6 @@
 import { getFileExtension } from "../store/workspace";
 import type { EditorProviderDefinition } from "../workbench/types";
+import { CsvEditor } from "./CsvEditor";
 import { EmlViewer } from "./EmlViewer";
 import { ImageViewer } from "./ImageViewer";
 import { MarkdownEditor } from "./MarkdownEditor";
@@ -25,6 +26,8 @@ const VIDEO_EXTENSIONS = ["mp4", "m4v", "webm", "ogv", "mov", "mkv"] as const;
 const PDF_EXTENSIONS = ["pdf"] as const;
 
 const EML_EXTENSIONS = ["eml"] as const;
+
+const CSV_EXTENSIONS = ["csv", "tsv"] as const;
 
 /**
  * Binary media extensions excluded from the plain-text fallback.
@@ -95,6 +98,13 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     loadsText: false,
     extensions: EML_EXTENSIONS,
     render: (ctx) => <EmlViewer ctx={ctx} />,
+  },
+  {
+    id: "csv",
+    label: "Table",
+    role: "default",
+    extensions: CSV_EXTENSIONS,
+    render: (ctx) => <CsvEditor ctx={ctx} />,
   },
   {
     id: "plain-text",

@@ -179,6 +179,24 @@ export function FileMailIcon(props: FileIconProps) {
   );
 }
 
+export function FileTableIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.5" />
+      <path d="M2.25 6.25h11.5M2.25 9.75h11.5M6.5 2.75v10.5" />
+    </svg>
+  );
+}
+
 type IconRenderer = () => JSX.Element;
 
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
@@ -186,6 +204,8 @@ const EXTENSION_ICONS: Record<string, IconRenderer> = {
   markdown: () => <FileMarkdownIcon />,
   pdf: () => <FilePdfIcon />,
   eml: () => <FileMailIcon />,
+  csv: () => <FileTableIcon />,
+  tsv: () => <FileTableIcon />,
   txt: () => <FileTextIcon />,
   log: () => <FileTextIcon />,
   ts: () => <FileCodeIcon />,
