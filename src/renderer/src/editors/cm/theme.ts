@@ -64,10 +64,13 @@ export const celestiteBaseTheme = Prec.low(
       borderLeftColor: "var(--indicator)",
       borderLeftWidth: "1.5px",
     },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection":
       {
-        backgroundColor: "var(--bg-active)",
+        backgroundColor: "var(--bg-selected)",
       },
+    ".cm-selectionBackground": {
+      backgroundColor: "var(--bg-active)",
+    },
     ".cm-selectionMatch": {
       backgroundColor: "var(--bg-hover)",
       outline: "1px solid var(--border)",
@@ -211,15 +214,16 @@ export const markdownEditorTheme = EditorView.theme({
   },
   ".cm-scroller": {
     lineHeight: "1.75",
+    boxSizing: "border-box",
+    padding: "0 clamp(16px, 5cqi, 40px)",
   },
   ".cm-content": {
     boxSizing: "border-box",
     width: "100%",
     minWidth: "0",
-    maxWidth:
-      "calc(var(--markdown-max-width, 720px) + clamp(16px, 5cqi, 40px) * 2)",
+    maxWidth: "var(--markdown-max-width, 720px)",
     margin: "0 auto",
-    padding: "16px clamp(16px, 5cqi, 40px) 96px",
+    padding: "16px 0 96px",
   },
   ".cm-line": {
     padding: "1px 0",

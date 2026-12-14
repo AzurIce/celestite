@@ -1108,7 +1108,7 @@ const notistLivePreviewTheme = EditorView.theme({
     margin: "12px 0",
   },
   ".cm-notist-codeblock": {
-    backgroundColor: "var(--bg-chrome)",
+    backgroundColor: "var(--bg-code-surface, var(--bg-chrome))",
     fontFamily: "var(--font-mono)",
     fontSize: "13px",
     lineHeight: "1.6",
@@ -1264,7 +1264,7 @@ const notistLivePreviewTheme = EditorView.theme({
     padding: "1px 6px",
   },
   ".cm-notist-widget-source": {
-    backgroundColor: "var(--bg-chrome)",
+    backgroundColor: "var(--bg-code-surface, var(--bg-chrome))",
     fontFamily: "var(--font-mono)",
     fontSize: "var(--code-font-size, 13px)",
     lineHeight: "1.6",

@@ -1466,7 +1466,7 @@ const tablePreviewTheme = EditorView.theme({
     fontFamily: "var(--font-mono)",
     fontSize: "12px",
   },
-  /* Source mode card for tables (non-wrapping + horizontal scroll) */
+  /* Source mode card for tables (normal document-flow wrapped lines) */
   ".cm-md-table-source-header": {
     display: "flex",
     alignItems: "center",
@@ -1492,7 +1492,7 @@ const tablePreviewTheme = EditorView.theme({
     gap: "4px",
   },
   ".cm-md-table-source": {
-    backgroundColor: "var(--bg-chrome)",
+    backgroundColor: "var(--bg-code-surface, var(--bg-chrome))",
     fontFamily: "var(--font-mono)",
     fontSize: "var(--code-font-size, 13px)",
     lineHeight: "1.6",
@@ -1501,8 +1501,6 @@ const tablePreviewTheme = EditorView.theme({
     borderRight: "1px solid var(--border)",
     paddingLeft: "14px !important",
     paddingRight: "14px !important",
-    whiteSpace: "pre !important",
-    overflowX: "auto",
   },
   ".cm-md-table-source-start": {
     paddingTop: "8px !important",

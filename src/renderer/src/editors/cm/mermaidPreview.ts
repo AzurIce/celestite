@@ -513,7 +513,7 @@ const mermaidPreviewTheme = EditorView.theme({
     lineHeight: "1.5",
   },
   ".cm-md-mermaid-source": {
-    backgroundColor: "var(--bg-chrome)",
+    backgroundColor: "var(--bg-code-surface, var(--bg-chrome))",
     fontFamily: "var(--font-mono)",
     fontSize: "var(--code-font-size, 13px)",
     lineHeight: "1.6",

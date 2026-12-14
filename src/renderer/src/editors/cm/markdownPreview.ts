@@ -592,7 +592,7 @@ const markdownLivePreviewTheme = EditorView.theme({
     margin: "12px 0",
   },
   ".cm-md-codeblock": {
-    backgroundColor: "var(--bg-chrome)",
+    backgroundColor: "var(--bg-code-surface, var(--bg-chrome))",
     fontFamily: "var(--font-mono)",
     fontSize: "13px",
     lineHeight: "1.6",

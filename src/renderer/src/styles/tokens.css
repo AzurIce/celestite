@@ -4,6 +4,7 @@
   /* Paper & graphite neutral ramp — deliberately achromatic */
   --bg-canvas: #ffffff;
   --bg-chrome: #f7f7f6;
+  --bg-code-surface: rgba(24, 24, 27, 0.034);
   --bg-elevated: #ffffff;
   --bg-hover: rgba(24, 24, 27, 0.045);
   --bg-active: rgba(24, 24, 27, 0.075);
@@ -78,6 +79,7 @@
 
   --bg-canvas: #161617;
   --bg-chrome: #121213;
+  --bg-code-surface: rgba(0, 0, 0, 0.18);
   --bg-elevated: #1c1c1e;
   --bg-hover: rgba(255, 255, 255, 0.05);
   --bg-active: rgba(255, 255, 255, 0.09);
