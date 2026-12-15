@@ -229,6 +229,12 @@ input:focus-visible,
   width: 0;
 }
 
+body.is-vault-rail-dragging,
+body.is-vault-rail-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+
 .vault-rail-slot {
   position: relative;
   display: flex;
@@ -243,10 +249,11 @@ input:focus-visible,
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  width: 26px;
+  width: 28px;
   height: 2px;
-  border-radius: 1px;
+  border-radius: 999px;
   background: var(--indicator);
+  box-shadow: 0 0 0 1px var(--bg-chrome);
   pointer-events: none;
   z-index: 4;
 }
@@ -257,6 +264,19 @@ input:focus-visible,
 
 .vault-rail-slot.is-drop-after::after {
   bottom: -4px;
+}
+
+.vault-folder-members .vault-rail-slot.is-drop-before::before,
+.vault-folder-members .vault-rail-slot.is-drop-after::after {
+  width: 22px;
+}
+
+.vault-folder-members .vault-rail-slot.is-drop-before::before {
+  top: -3.5px;
+}
+
+.vault-folder-members .vault-rail-slot.is-drop-after::after {
+  bottom: -3.5px;
 }
 
 .vault-rail-btn {
@@ -271,15 +291,17 @@ input:focus-visible,
   color: var(--vault-fg);
   background: var(--vault-bg);
   border: 1px solid var(--vault-border);
+  touch-action: none;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
 }
 
-.vault-rail-btn:hover {
+.vault-rail-list:not(.is-dragging-active) .vault-rail-btn:hover {
   color: var(--vault-fg-active);
   background: var(--vault-bg-hover);
   border-color: var(--vault-border-hover);
@@ -305,13 +327,45 @@ input:focus-visible,
 .vault-rail-btn.is-dragging,
 .vault-folder-collapsed.is-dragging,
 .vault-folder-capsule.is-dragging {
-  opacity: 0.4;
+  opacity: 0.32;
 }
 
 .vault-rail-btn.is-drop-stack,
 .vault-folder-collapsed.is-drop-stack {
-  box-shadow: 0 0 0 2px var(--indicator-soft);
   border-color: var(--indicator);
+  box-shadow:
+    0 0 0 2px var(--bg-chrome),
+    0 0 0 3.5px var(--indicator);
+  transform: scale(1.06);
+  z-index: 3;
+}
+
+.vault-rail-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 400;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--vault-fg-active);
+  background: var(--vault-bg-active);
+  border: 1px solid var(--vault-border-active);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.22),
+    0 1px 4px rgba(0, 0, 0, 0.14);
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.94;
+  will-change: transform;
+}
+
+.vault-rail-drag-ghost.is-folder {
+  background: var(--vault-folder-bg);
+  border-color: var(--vault-border-active);
 }
 
 .vault-rail-monogram {
@@ -350,14 +404,16 @@ input:focus-visible,
   justify-content: center;
   background: var(--vault-folder-bg);
   border: 1px solid var(--vault-folder-border);
+  touch-action: none;
   transition:
     background-color var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
     opacity var(--dur-fast) var(--ease);
 }
 
-.vault-folder-collapsed:hover {
+.vault-rail-list:not(.is-dragging-active) .vault-folder-collapsed:hover {
   background: var(--vault-bg-hover);
   border-color: var(--vault-border-hover);
 }
@@ -447,12 +503,13 @@ input:focus-visible,
   justify-content: center;
   color: var(--vault-fg);
   background: transparent;
+  touch-action: none;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease);
 }
 
-.vault-folder-header:hover {
+.vault-rail-list:not(.is-dragging-active) .vault-folder-header:hover {
   color: var(--vault-fg-active);
   background: var(--vault-bg-hover);
 }

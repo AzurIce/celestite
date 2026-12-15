@@ -62,6 +62,37 @@ export type VaultRailItem = VaultRailVaultItem | VaultRailFolderItem;
 export type VaultRailDragSource =
   { kind: "vault"; path: string } | { kind: "folder"; id: string };
 
+export type VaultRailDropTarget =
+  | { kind: "top-edge"; index: number; placement: "before" | "after" }
+  | { kind: "vault-stack"; targetVaultPath: string }
+  | { kind: "folder-into"; folderId: string }
+  | {
+      kind: "folder-slot";
+      folderId: string;
+      vaultIndex: number;
+      placement: "before" | "after";
+    };
+
+export interface VaultRailMemberRect {
+  vaultPath: string;
+  vaultIndex: number;
+  top: number;
+  bottom: number;
+}
+
+export interface VaultRailItemRect {
+  index: number;
+  kind: "vault" | "folder";
+  key: string;
+  top: number;
+  bottom: number;
+  collapsed?: boolean;
+  headerRect?: { top: number; bottom: number };
+  memberRects?: readonly VaultRailMemberRect[];
+}
+
+export const VAULT_RAIL_REORDER_EDGE_RATIO = 0.32;
+
 export type VaultLocation =
   | { kind: "top"; index: number }
   | {
@@ -753,4 +784,313 @@ export function createFolderForVault(
     }
   }
   return next;
+}
+
+type DraggedRectLocation =
+  | { kind: "top"; index: number }
+  | {
+      kind: "folder";
+      folderId: string;
+      folderIndex: number;
+      vaultIndex: number;
+    };
+
+function findDraggedRectLocation(
+  draggedItem: VaultRailDragSource,
+  itemRects: readonly VaultRailItemRect[],
+): DraggedRectLocation | null {
+  if (draggedItem.kind === "folder") {
+    const match = itemRects.find(
+      (r) => r.kind === "folder" && r.key === draggedItem.id,
+    );
+    return match ? { kind: "top", index: match.index } : null;
+  }
+
+  for (const rect of itemRects) {
+    if (rect.kind === "vault" && rect.key === draggedItem.path) {
+      return { kind: "top", index: rect.index };
+    }
+    if (rect.kind === "folder" && rect.memberRects) {
+      const member = rect.memberRects.find(
+        (m) => m.vaultPath === draggedItem.path,
+      );
+      if (member) {
+        return {
+          kind: "folder",
+          folderId: rect.key,
+          folderIndex: rect.index,
+          vaultIndex: member.vaultIndex,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function isNoOpVaultRailDropTarget(
+  target: VaultRailDropTarget,
+  draggedItem: VaultRailDragSource,
+  draggedLoc: DraggedRectLocation | null,
+): boolean {
+  switch (target.kind) {
+    case "top-edge": {
+      if (draggedLoc?.kind !== "top") return false;
+      if (target.index === draggedLoc.index) return true;
+      if (
+        target.placement === "after" &&
+        target.index === draggedLoc.index - 1
+      ) {
+        return true;
+      }
+      if (
+        target.placement === "before" &&
+        target.index === draggedLoc.index + 1
+      ) {
+        return true;
+      }
+      return false;
+    }
+    case "vault-stack": {
+      return (
+        draggedItem.kind !== "vault" ||
+        target.targetVaultPath === draggedItem.path
+      );
+    }
+    case "folder-into": {
+      if (draggedItem.kind !== "vault") return true;
+      return (
+        draggedLoc?.kind === "folder" && draggedLoc.folderId === target.folderId
+      );
+    }
+    case "folder-slot": {
+      if (draggedItem.kind !== "vault") return true;
+      if (
+        draggedLoc?.kind !== "folder" ||
+        draggedLoc.folderId !== target.folderId
+      ) {
+        return false;
+      }
+      if (target.vaultIndex === draggedLoc.vaultIndex) return true;
+      if (
+        target.placement === "after" &&
+        target.vaultIndex === draggedLoc.vaultIndex - 1
+      ) {
+        return true;
+      }
+      if (
+        target.placement === "before" &&
+        target.vaultIndex === draggedLoc.vaultIndex + 1
+      ) {
+        return true;
+      }
+      return false;
+    }
+  }
+}
+
+/**
+ * Pure continuous geometry resolver for Vault Rail pointer drag-and-drop.
+ *
+ * Guarantees zero dead zones:
+ * - Above the first item -> `top-edge` before index 0
+ * - Below the last item -> `top-edge` after last index
+ * - Inter-tile gaps -> nearest `top-edge` (`before` / `after`)
+ * - Folder drags -> 50%/50% pure top-level reorder (folders never nest)
+ * - Vault drags over top-level vaults / collapsed folders -> generous outer 32%
+ *   reorder zones (`before` / `after`) and intentional inner 36% group/add zone
+ * - Vault drags over expanded folders -> header & bottom boundary target top-level
+ *   `before`/`after` for effortless drag-out; member tiles & inter-member gaps
+ *   use a 50%/50% split for smooth intra-folder reordering
+ * - No-op self/adjacent targets return `null` so no misleading indicator renders
+ */
+export function resolveVaultRailDropTarget(
+  pointerY: number,
+  draggedItem: VaultRailDragSource,
+  itemRects: readonly VaultRailItemRect[],
+): VaultRailDropTarget | null {
+  if (itemRects.length === 0) return null;
+
+  const draggedLoc = findDraggedRectLocation(draggedItem, itemRects);
+  const finalize = (
+    candidate: VaultRailDropTarget | null,
+  ): VaultRailDropTarget | null => {
+    if (!candidate) return null;
+    return isNoOpVaultRailDropTarget(candidate, draggedItem, draggedLoc)
+      ? null
+      : candidate;
+  };
+
+  const first = itemRects[0];
+  if (pointerY < first.top) {
+    return finalize({
+      kind: "top-edge",
+      index: first.index,
+      placement: "before",
+    });
+  }
+
+  const last = itemRects[itemRects.length - 1];
+  if (pointerY > last.bottom) {
+    return finalize({
+      kind: "top-edge",
+      index: last.index,
+      placement: "after",
+    });
+  }
+
+  for (let i = 0; i < itemRects.length; i++) {
+    const rect = itemRects[i];
+
+    // Gap between previous item and this item -> nearest top-level insertion edge
+    if (i > 0) {
+      const prev = itemRects[i - 1];
+      if (pointerY > prev.bottom && pointerY < rect.top) {
+        const midGap = (prev.bottom + rect.top) / 2;
+        return finalize(
+          pointerY <= midGap
+            ? { kind: "top-edge", index: prev.index, placement: "after" }
+            : { kind: "top-edge", index: rect.index, placement: "before" },
+        );
+      }
+    }
+
+    if (pointerY < rect.top || pointerY > rect.bottom) {
+      continue;
+    }
+
+    const height = rect.bottom - rect.top;
+    const ratio = height > 0 ? (pointerY - rect.top) / height : 0.5;
+
+    // Folders only ever reorder at top level (50% / 50%)
+    if (draggedItem.kind === "folder") {
+      return finalize({
+        kind: "top-edge",
+        index: rect.index,
+        placement: ratio < 0.5 ? "before" : "after",
+      });
+    }
+
+    // Vault dragged over top-level vault
+    if (rect.kind === "vault") {
+      if (ratio < VAULT_RAIL_REORDER_EDGE_RATIO) {
+        return finalize({
+          kind: "top-edge",
+          index: rect.index,
+          placement: "before",
+        });
+      }
+      if (ratio > 1 - VAULT_RAIL_REORDER_EDGE_RATIO) {
+        return finalize({
+          kind: "top-edge",
+          index: rect.index,
+          placement: "after",
+        });
+      }
+      return finalize({
+        kind: "vault-stack",
+        targetVaultPath: rect.key,
+      });
+    }
+
+    // Vault dragged over collapsed folder (or empty expanded folder fallback)
+    const members = rect.memberRects ?? [];
+    if (rect.collapsed || members.length === 0) {
+      if (ratio < VAULT_RAIL_REORDER_EDGE_RATIO) {
+        return finalize({
+          kind: "top-edge",
+          index: rect.index,
+          placement: "before",
+        });
+      }
+      if (ratio > 1 - VAULT_RAIL_REORDER_EDGE_RATIO) {
+        return finalize({
+          kind: "top-edge",
+          index: rect.index,
+          placement: "after",
+        });
+      }
+      return finalize({
+        kind: "folder-into",
+        folderId: rect.key,
+      });
+    }
+
+    // Vault dragged over expanded folder:
+    // Header & top capsule boundary -> top-level before folder
+    if (rect.headerRect && pointerY <= rect.headerRect.bottom) {
+      return finalize({
+        kind: "top-edge",
+        index: rect.index,
+        placement: "before",
+      });
+    }
+
+    // Below last member (capsule bottom padding/border) -> top-level after folder
+    const lastMember = members[members.length - 1];
+    if (pointerY > lastMember.bottom) {
+      return finalize({
+        kind: "top-edge",
+        index: rect.index,
+        placement: "after",
+      });
+    }
+
+    // Above first member (gap between header and first member, or top without headerRect)
+    const firstMember = members[0];
+    if (pointerY < firstMember.top) {
+      if (!rect.headerRect) {
+        return finalize({
+          kind: "top-edge",
+          index: rect.index,
+          placement: "before",
+        });
+      }
+      return finalize({
+        kind: "folder-slot",
+        folderId: rect.key,
+        vaultIndex: firstMember.vaultIndex,
+        placement: "before",
+      });
+    }
+
+    // Over member tiles & inter-member gaps -> pure 50% / 50% intra-folder reorder
+    for (let m = 0; m < members.length; m++) {
+      const member = members[m];
+      if (m > 0) {
+        const prevMember = members[m - 1];
+        if (pointerY > prevMember.bottom && pointerY < member.top) {
+          const midGap = (prevMember.bottom + member.top) / 2;
+          return finalize(
+            pointerY <= midGap
+              ? {
+                  kind: "folder-slot",
+                  folderId: rect.key,
+                  vaultIndex: prevMember.vaultIndex,
+                  placement: "after",
+                }
+              : {
+                  kind: "folder-slot",
+                  folderId: rect.key,
+                  vaultIndex: member.vaultIndex,
+                  placement: "before",
+                },
+          );
+        }
+      }
+
+      if (pointerY >= member.top && pointerY <= member.bottom) {
+        const mHeight = member.bottom - member.top;
+        const mRatio = mHeight > 0 ? (pointerY - member.top) / mHeight : 0.5;
+        return finalize({
+          kind: "folder-slot",
+          folderId: rect.key,
+          vaultIndex: member.vaultIndex,
+          placement: mRatio < 0.5 ? "before" : "after",
+        });
+      }
+    }
+  }
+
+  return null;
 }
