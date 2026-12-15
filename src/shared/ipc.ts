@@ -4,6 +4,25 @@ import type {
   LspServerOverride,
   LspServerStatus,
 } from "./lsp";
+import type {
+  VaultAppearance,
+  VaultColorId,
+  VaultIconSpec,
+  VaultPresetIcon,
+  VaultRailFolderItem,
+  VaultRailItem,
+  VaultRailVaultItem,
+} from "./vaultRail";
+
+export type {
+  VaultAppearance,
+  VaultColorId,
+  VaultIconSpec,
+  VaultPresetIcon,
+  VaultRailFolderItem,
+  VaultRailItem,
+  VaultRailVaultItem,
+};
 
 export const IPC_CHANNELS = {
   PING: "app:ping",
@@ -15,6 +34,9 @@ export const IPC_CHANNELS = {
   WORKSPACE_OPEN: "workspace:open",
   WORKSPACE_CLOSE: "workspace:close",
   WORKSPACE_REMOVE_RECENT: "workspace:remove-recent",
+  WORKSPACE_UPDATE_VAULT_APPEARANCE: "workspace:update-vault-appearance",
+  WORKSPACE_SAVE_RAIL_ITEMS: "workspace:save-rail-items",
+  WORKSPACE_PICK_VAULT_ICON: "workspace:pick-vault-icon",
   WORKSPACE_GIT_STATUS: "workspace:git-status",
   WORKSPACE_SAVE_SETTINGS: "workspace:save-settings",
   WORKSPACE_SAVE_STATE: "workspace:save-state",
@@ -145,12 +167,26 @@ export interface GitStatusSnapshot {
   untrackedDirs: string[];
 }
 
-export interface RecentWorkspace {
+export interface RecentWorkspace extends VaultAppearance {
   path: string;
   name: string;
   displayPath: string;
   lastOpenedAt: number;
+  /** Ephemeral auto-discovered project favicon/logo data URL (computed in main process) */
+  autoIconDataUrl?: string;
+  /** Ephemeral custom image icon data URL when icon.kind === "image" (computed in main process) */
+  customIconDataUrl?: string;
 }
+
+export interface VaultRailSnapshot {
+  recent: RecentWorkspace[];
+  railItems: VaultRailItem[];
+}
+
+export type PickVaultIconResult =
+  | { kind: "canceled" }
+  | { kind: "error"; message: string }
+  | { kind: "selected"; path: string; dataUrl: string };
 
 export interface PersistedTabState {
   /** Workspace-relative POSIX path, e.g. "notes/arch.md" */
@@ -230,11 +266,13 @@ export interface WorkspaceSnapshot {
   settings: WorkspaceSettings;
   sessionState: WorkspaceSessionState;
   recent: RecentWorkspace[];
+  railItems: VaultRailItem[];
 }
 
 export interface WorkspaceInitResult {
   workspace: WorkspaceSnapshot | null;
   recent: RecentWorkspace[];
+  railItems: VaultRailItem[];
 }
 
 export interface FileStatInfo {
@@ -251,7 +289,15 @@ export interface CelestiteApi {
   pickWorkspaceFolder: () => Promise<WorkspaceSnapshot | null>;
   openWorkspace: (dirPath: string) => Promise<WorkspaceSnapshot | null>;
   closeWorkspace: () => Promise<void>;
-  removeRecentWorkspace: (dirPath: string) => Promise<RecentWorkspace[]>;
+  removeRecentWorkspace: (dirPath: string) => Promise<VaultRailSnapshot>;
+  updateVaultAppearance: (
+    dirPath: string,
+    appearance: VaultAppearance,
+  ) => Promise<VaultRailSnapshot>;
+  saveVaultRailItems: (
+    railItems: VaultRailItem[],
+  ) => Promise<VaultRailSnapshot>;
+  pickVaultIconImage: () => Promise<PickVaultIconResult>;
   getGitStatus: () => Promise<GitStatusSnapshot>;
   saveWorkspaceSettings: (settings: WorkspaceSettings) => Promise<void>;
   saveWorkspaceState: (

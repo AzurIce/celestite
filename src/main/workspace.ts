@@ -12,7 +12,6 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -32,11 +31,14 @@ import {
   type PersistedEditorLayoutNode,
   type PersistedSplitDirection,
   type PersistedTabState,
-  type RecentWorkspace,
+  type PickVaultIconResult,
   type ScopeViewMode,
   type ShortcutActionId,
   type ShortcutMap,
   type ThemePreference,
+  type VaultAppearance,
+  type VaultRailItem,
+  type VaultRailSnapshot,
   type VaultScope,
   type WorkspaceEntry,
   type WorkspaceInitResult,
@@ -45,6 +47,10 @@ import {
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 import { sanitizeLspServerOverrides } from "@shared/lsp";
+import {
+  normalizeVaultRailItems,
+  sanitizeVaultAppearance,
+} from "@shared/vaultRail";
 import type { LspManager } from "./lsp";
 import {
   buildBufferResponse,
@@ -52,10 +58,20 @@ import {
   isNotistPackageAssetPath,
   normalizeNotistPackageAssetPath,
 } from "./notistAssets";
+import { readVaultIconFileAsDataUrl } from "./vaultIcons";
+import {
+  DEFAULT_MAX_RECENT,
+  formatDisplayPath,
+  hydrateRecentWorkspaces,
+  loadPersistedWorkspaceStateFromFile,
+  savePersistedWorkspaceStateToFile,
+  type PersistedRecentWorkspace,
+  type PersistedWorkspaceState,
+} from "./vaultState";
 
 const execFileAsync = promisify(execFile);
 
-const MAX_RECENT = 30;
+const MAX_RECENT = DEFAULT_MAX_RECENT;
 const MAX_PERSISTED_SESSIONS = 50;
 const MAX_DIR_WATCHERS = 128;
 const TEMP_PREFIX = ".celestite-tmp-";
@@ -260,11 +276,6 @@ const GIT_STATUS_WEIGHT: Record<GitFileStatus, number> = {
   conflict: 3,
 };
 
-interface PersistedWorkspaceState {
-  lastOpened: string | null;
-  recent: RecentWorkspace[];
-}
-
 interface StoredWorkspaceSessionEntry {
   updatedAt: number;
   state: WorkspaceSessionState;
@@ -272,18 +283,6 @@ interface StoredWorkspaceSessionEntry {
 
 interface PersistedWorkspaceSessions {
   workspaces: Record<string, StoredWorkspaceSessionEntry>;
-}
-
-function formatDisplayPath(absPath: string): string {
-  const home = homedir();
-  if (absPath === home) return "~";
-  if (absPath.startsWith(home + sep)) {
-    return `~/${absPath
-      .slice(home.length + 1)
-      .split(sep)
-      .join("/")}`;
-  }
-  return absPath;
 }
 
 function getStateFilePath(): string {
@@ -563,39 +562,13 @@ async function exists(targetPath: string): Promise<boolean> {
 }
 
 async function loadPersistedState(): Promise<PersistedWorkspaceState> {
-  try {
-    const raw = await readFile(getStateFilePath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceState>;
-    const recent = Array.isArray(parsed.recent)
-      ? parsed.recent
-          .filter(
-            (item): item is RecentWorkspace =>
-              Boolean(item) && typeof item.path === "string",
-          )
-          .map((item) => ({
-            path: item.path,
-            name: item.name || basename(item.path) || item.path,
-            displayPath: formatDisplayPath(item.path),
-            lastOpenedAt:
-              typeof item.lastOpenedAt === "number" ? item.lastOpenedAt : 0,
-          }))
-      : [];
-    return {
-      lastOpened:
-        typeof parsed.lastOpened === "string" ? parsed.lastOpened : null,
-      recent: recent.slice(0, MAX_RECENT),
-    };
-  } catch {
-    return { lastOpened: null, recent: [] };
-  }
+  return loadPersistedWorkspaceStateFromFile(getStateFilePath(), MAX_RECENT);
 }
 
 async function savePersistedState(
   state: PersistedWorkspaceState,
 ): Promise<void> {
-  const filePath = getStateFilePath();
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
+  return savePersistedWorkspaceStateToFile(getStateFilePath(), state);
 }
 
 function parseRelSegments(relPath: string): string[] {
@@ -901,6 +874,7 @@ export class WorkspaceService {
   private pendingWatchPaths = new Set<string>();
   private suppressWatchUntil = 0;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
+  private recentStateQueue: Promise<void> = Promise.resolve();
   private gitStatusInflight: {
     root: string;
     promise: Promise<GitStatusSnapshot>;
@@ -908,6 +882,28 @@ export class WorkspaceService {
 
   constructor(lspManager?: LspManager) {
     this.lspManager = lspManager ?? null;
+  }
+
+  private runPersistedStateMutation<T>(
+    mutator: (state: PersistedWorkspaceState) => Promise<{
+      next: PersistedWorkspaceState;
+      result: T;
+    }>,
+  ): Promise<T> {
+    let result!: T;
+    const task = this.recentStateQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const current = await loadPersistedState();
+        const outcome = await mutator(current);
+        await savePersistedState(outcome.next);
+        result = outcome.result;
+      });
+    this.recentStateQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task.then(() => result);
   }
 
   private markSelfMutation(): void {
@@ -1160,30 +1156,52 @@ export class WorkspaceService {
     this.rootRealPath = real;
     this.startWatcher(real);
 
-    const state = await loadPersistedState();
-    const entry: RecentWorkspace = {
-      path: real,
-      name: basename(real) || real,
-      displayPath: formatDisplayPath(real),
-      lastOpenedAt: Date.now(),
-    };
-    const existingIdx = state.recent.findIndex((item) => item.path === real);
-    const nextRecent =
-      existingIdx >= 0
-        ? state.recent.map((item, idx) => (idx === existingIdx ? entry : item))
-        : [...state.recent, entry].slice(-MAX_RECENT);
-
-    await savePersistedState({
-      lastOpened: real,
-      recent: nextRecent,
+    const {
+      entry,
+      recent: persistedRecent,
+      railItems,
+    } = await this.runPersistedStateMutation(async (state) => {
+      const existingIdx = state.recent.findIndex((item) => item.path === real);
+      const existing = existingIdx >= 0 ? state.recent[existingIdx] : null;
+      const nextEntry: PersistedRecentWorkspace = {
+        ...(existing ? sanitizeVaultAppearance(existing) : {}),
+        path: real,
+        name: basename(real) || real,
+        displayPath: formatDisplayPath(real),
+        lastOpenedAt: Date.now(),
+      };
+      const nextRecent =
+        existingIdx >= 0
+          ? state.recent.map((item, idx) =>
+              idx === existingIdx ? nextEntry : item,
+            )
+          : [...state.recent, nextEntry].slice(-MAX_RECENT);
+      const nextRailItems = normalizeVaultRailItems(
+        state.railItems,
+        nextRecent,
+      );
+      return {
+        next: {
+          lastOpened: real,
+          recent: nextRecent,
+          railItems: nextRailItems,
+        },
+        result: {
+          entry: nextEntry,
+          recent: nextRecent,
+          railItems: nextRailItems,
+        },
+      };
     });
 
-    const [entries, git, settings, sessionState] = await Promise.all([
-      listDirectoryEntries(real, ""),
-      computeGitStatus(real),
-      loadWorkspaceSettings(real),
-      this.sessionWriteQueue.then(() => loadWorkspaceSessionState(real)),
-    ]);
+    const [entries, git, settings, sessionState, hydratedRecent] =
+      await Promise.all([
+        listDirectoryEntries(real, ""),
+        computeGitStatus(real),
+        loadWorkspaceSettings(real),
+        this.sessionWriteQueue.then(() => loadWorkspaceSessionState(real)),
+        hydrateRecentWorkspaces(persistedRecent),
+      ]);
 
     await this.lspManager?.setWorkspace(real, settings);
 
@@ -1195,7 +1213,8 @@ export class WorkspaceService {
       git,
       settings,
       sessionState,
-      recent: nextRecent,
+      recent: hydratedRecent,
+      railItems,
     };
   }
 
@@ -1204,19 +1223,33 @@ export class WorkspaceService {
     if (cliDir && (await isDirectory(cliDir))) {
       const snapshot = await this.openWorkspace(cliDir);
       if (snapshot) {
-        return { workspace: snapshot, recent: snapshot.recent };
+        return {
+          workspace: snapshot,
+          recent: snapshot.recent,
+          railItems: snapshot.railItems,
+        };
       }
     }
 
+    await this.recentStateQueue.catch(() => undefined);
     const state = await loadPersistedState();
     if (state.lastOpened && (await isDirectory(state.lastOpened))) {
       const snapshot = await this.openWorkspace(state.lastOpened);
       if (snapshot) {
-        return { workspace: snapshot, recent: snapshot.recent };
+        return {
+          workspace: snapshot,
+          recent: snapshot.recent,
+          railItems: snapshot.railItems,
+        };
       }
     }
 
-    return { workspace: null, recent: state.recent };
+    const hydratedRecent = await hydrateRecentWorkspaces(state.recent);
+    return {
+      workspace: null,
+      recent: hydratedRecent,
+      railItems: state.railItems,
+    };
   }
 
   async pickWorkspaceFolder(): Promise<WorkspaceSnapshot | null> {
@@ -1239,26 +1272,127 @@ export class WorkspaceService {
     this.stopWatcher();
     this.rootRealPath = null;
     await this.lspManager?.clearWorkspace();
-    const state = await loadPersistedState();
-    await savePersistedState({
-      lastOpened: null,
-      recent: state.recent,
-    });
+    await this.runPersistedStateMutation(async (state) => ({
+      next: {
+        lastOpened: null,
+        recent: state.recent,
+        railItems: state.railItems,
+      },
+      result: undefined,
+    }));
   }
 
-  async removeRecentWorkspace(dirPath: string): Promise<RecentWorkspace[]> {
-    const state = await loadPersistedState();
-    const nextRecent = state.recent.filter((item) => item.path !== dirPath);
-    const nextLastOpened =
-      state.lastOpened === dirPath ? null : state.lastOpened;
-    await savePersistedState({
-      lastOpened: nextLastOpened,
-      recent: nextRecent,
-    });
+  async removeRecentWorkspace(dirPath: string): Promise<VaultRailSnapshot> {
+    const { recent, railItems } = await this.runPersistedStateMutation(
+      async (state) => {
+        const nextRecent = state.recent.filter((item) => item.path !== dirPath);
+        const nextLastOpened =
+          state.lastOpened === dirPath ? null : state.lastOpened;
+        const nextRailItems = normalizeVaultRailItems(
+          state.railItems,
+          nextRecent,
+        );
+        return {
+          next: {
+            lastOpened: nextLastOpened,
+            recent: nextRecent,
+            railItems: nextRailItems,
+          },
+          result: { recent: nextRecent, railItems: nextRailItems },
+        };
+      },
+    );
     if (dirPath !== this.rootRealPath) {
       await this.deleteWorkspaceSession(dirPath);
     }
-    return nextRecent;
+    const hydratedRecent = await hydrateRecentWorkspaces(recent);
+    return { recent: hydratedRecent, railItems };
+  }
+
+  async updateVaultAppearance(
+    dirPath: string,
+    appearance: VaultAppearance,
+  ): Promise<VaultRailSnapshot> {
+    const cleanAppearance = sanitizeVaultAppearance(appearance);
+    const { recent, railItems } = await this.runPersistedStateMutation(
+      async (state) => {
+        const nextRecent = state.recent.map((item) => {
+          if (item.path !== dirPath) return item;
+          return {
+            path: item.path,
+            name: item.name,
+            displayPath: item.displayPath,
+            lastOpenedAt: item.lastOpenedAt,
+            ...cleanAppearance,
+          };
+        });
+        const nextRailItems = normalizeVaultRailItems(
+          state.railItems,
+          nextRecent,
+        );
+        return {
+          next: {
+            lastOpened: state.lastOpened,
+            recent: nextRecent,
+            railItems: nextRailItems,
+          },
+          result: { recent: nextRecent, railItems: nextRailItems },
+        };
+      },
+    );
+    const hydratedRecent = await hydrateRecentWorkspaces(recent);
+    return { recent: hydratedRecent, railItems };
+  }
+
+  async saveVaultRailItems(
+    railItems: VaultRailItem[],
+  ): Promise<VaultRailSnapshot> {
+    const { recent, railItems: normalized } =
+      await this.runPersistedStateMutation(async (state) => {
+        const nextRailItems = normalizeVaultRailItems(railItems, state.recent);
+        return {
+          next: {
+            lastOpened: state.lastOpened,
+            recent: state.recent,
+            railItems: nextRailItems,
+          },
+          result: { recent: state.recent, railItems: nextRailItems },
+        };
+      });
+    const hydratedRecent = await hydrateRecentWorkspaces(recent);
+    return { recent: hydratedRecent, railItems: normalized };
+  }
+
+  async pickVaultIconImage(): Promise<PickVaultIconResult> {
+    const win = BrowserWindow.getFocusedWindow() ?? undefined;
+    const options: Electron.OpenDialogOptions = {
+      properties: ["openFile"],
+      title: "Choose vault icon",
+      filters: [
+        {
+          name: "Icon images",
+          extensions: ["svg", "png", "jpg", "jpeg", "webp", "ico"],
+        },
+      ],
+    };
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { kind: "canceled" };
+    }
+
+    const pickedPath = result.filePaths[0];
+    const readResult = await readVaultIconFileAsDataUrl(pickedPath);
+    if (!readResult.ok) {
+      return { kind: "error", message: readResult.reason };
+    }
+    return {
+      kind: "selected",
+      path: pickedPath,
+      dataUrl: readResult.dataUrl,
+    };
   }
 
   saveWorkspaceState(
@@ -1486,6 +1620,19 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_REMOVE_RECENT,
     (_event, dirPath: string) => service.removeRecentWorkspace(dirPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_UPDATE_VAULT_APPEARANCE,
+    (_event, dirPath: string, appearance: VaultAppearance) =>
+      service.updateVaultAppearance(dirPath, appearance),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_SAVE_RAIL_ITEMS,
+    (_event, railItems: VaultRailItem[]) =>
+      service.saveVaultRailItems(railItems),
+  );
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_PICK_VAULT_ICON, () =>
+    service.pickVaultIconImage(),
   );
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_GIT_STATUS, () =>
     service.getGitStatus(),

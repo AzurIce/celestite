@@ -25,6 +25,16 @@ const api: CelestiteApi = {
   closeWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CLOSE),
   removeRecentWorkspace: (dirPath) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_RECENT, dirPath),
+  updateVaultAppearance: (dirPath, appearance) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.WORKSPACE_UPDATE_VAULT_APPEARANCE,
+      dirPath,
+      appearance,
+    ),
+  saveVaultRailItems: (railItems) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SAVE_RAIL_ITEMS, railItems),
+  pickVaultIconImage: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_VAULT_ICON),
   getGitStatus: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_GIT_STATUS),
   saveWorkspaceSettings: (settings) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SAVE_SETTINGS, settings),

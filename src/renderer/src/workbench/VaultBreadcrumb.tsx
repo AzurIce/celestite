@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
+import { getVaultDisplayName } from "@shared/vaultRail";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -240,7 +241,9 @@ export function VaultBreadcrumb(props: VaultBreadcrumbProps) {
                       }}
                     >
                       <div class="workspace-menu-info">
-                        <span class="workspace-menu-name">{vault.name}</span>
+                        <span class="workspace-menu-name">
+                          {getVaultDisplayName(vault)}
+                        </span>
                         <span class="workspace-menu-path">
                           {vault.displayPath}
                         </span>

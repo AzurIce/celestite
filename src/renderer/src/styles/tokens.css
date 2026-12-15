@@ -73,6 +73,156 @@
   /* Motion */
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --dur-fast: 120ms;
+
+  /* Default (neutral) vault appearance tokens */
+  --vault-bg: var(--bg-hover);
+  --vault-bg-hover: var(--bg-active);
+  --vault-bg-active: var(--bg-canvas);
+  --vault-fg: var(--text-secondary);
+  --vault-fg-active: var(--text-primary);
+  --vault-border: transparent;
+  --vault-border-hover: var(--border);
+  --vault-border-active: var(--border-strong);
+  --vault-folder-bg: rgba(24, 24, 27, 0.032);
+  --vault-folder-border: rgba(24, 24, 27, 0.09);
+  --vault-swatch: #d4d4d8;
+  --vault-swatch-ink: #27272a;
+}
+
+/* Curated low-saturation Morandi vault palette (Light) */
+[data-vault-color="slate"] {
+  --vault-bg: #e9edf1;
+  --vault-bg-hover: #dfe5ec;
+  --vault-bg-active: #dce4ed;
+  --vault-fg: #3b4b5c;
+  --vault-fg-active: #2a3745;
+  --vault-border: rgba(59, 75, 92, 0.14);
+  --vault-border-hover: rgba(59, 75, 92, 0.24);
+  --vault-border-active: rgba(59, 75, 92, 0.42);
+  --vault-folder-bg: rgba(114, 134, 156, 0.1);
+  --vault-folder-border: rgba(59, 75, 92, 0.16);
+  --vault-swatch: #8c9dad;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="blue"] {
+  --vault-bg: #e5eef7;
+  --vault-bg-hover: #d9e6f3;
+  --vault-bg-active: #d3e3f4;
+  --vault-fg: #2b547c;
+  --vault-fg-active: #1f4162;
+  --vault-border: rgba(43, 84, 124, 0.15);
+  --vault-border-hover: rgba(43, 84, 124, 0.26);
+  --vault-border-active: rgba(43, 84, 124, 0.44);
+  --vault-folder-bg: rgba(74, 124, 174, 0.095);
+  --vault-folder-border: rgba(43, 84, 124, 0.16);
+  --vault-swatch: #769ec4;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="indigo"] {
+  --vault-bg: #eaeaf7;
+  --vault-bg-hover: #dfdff2;
+  --vault-bg-active: #d9daf2;
+  --vault-fg: #434680;
+  --vault-fg-active: #323466;
+  --vault-border: rgba(67, 70, 128, 0.15);
+  --vault-border-hover: rgba(67, 70, 128, 0.26);
+  --vault-border-active: rgba(67, 70, 128, 0.44);
+  --vault-folder-bg: rgba(102, 106, 178, 0.095);
+  --vault-folder-border: rgba(67, 70, 128, 0.16);
+  --vault-swatch: #8b8ec2;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="teal"] {
+  --vault-bg: #e2f0ee;
+  --vault-bg-hover: #d5e8e5;
+  --vault-bg-active: #cee6e2;
+  --vault-fg: #255b57;
+  --vault-fg-active: #1b4643;
+  --vault-border: rgba(37, 91, 87, 0.15);
+  --vault-border-hover: rgba(37, 91, 87, 0.26);
+  --vault-border-active: rgba(37, 91, 87, 0.44);
+  --vault-folder-bg: rgba(66, 138, 132, 0.095);
+  --vault-folder-border: rgba(37, 91, 87, 0.16);
+  --vault-swatch: #70a8a2;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="sage"] {
+  --vault-bg: #e7f0e8;
+  --vault-bg-hover: #dbe8dc;
+  --vault-bg-active: #d4e5d6;
+  --vault-fg: #305d3b;
+  --vault-fg-active: #23472c;
+  --vault-border: rgba(48, 93, 59, 0.15);
+  --vault-border-hover: rgba(48, 93, 59, 0.26);
+  --vault-border-active: rgba(48, 93, 59, 0.44);
+  --vault-folder-bg: rgba(88, 144, 100, 0.095);
+  --vault-folder-border: rgba(48, 93, 59, 0.16);
+  --vault-swatch: #7ea887;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="amber"] {
+  --vault-bg: #f5eedf;
+  --vault-bg-hover: #eee3cc;
+  --vault-bg-active: #ecdfc2;
+  --vault-fg: #75521b;
+  --vault-fg-active: #5a3e12;
+  --vault-border: rgba(117, 82, 27, 0.16);
+  --vault-border-hover: rgba(117, 82, 27, 0.28);
+  --vault-border-active: rgba(117, 82, 27, 0.46);
+  --vault-folder-bg: rgba(182, 136, 62, 0.1);
+  --vault-folder-border: rgba(117, 82, 27, 0.17);
+  --vault-swatch: #c5a063;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="terracotta"] {
+  --vault-bg: #f5e8e1;
+  --vault-bg-hover: #eedcd2;
+  --vault-bg-active: #ecd6ca;
+  --vault-fg: #7d442c;
+  --vault-fg-active: #61321e;
+  --vault-border: rgba(125, 68, 44, 0.15);
+  --vault-border-hover: rgba(125, 68, 44, 0.26);
+  --vault-border-active: rgba(125, 68, 44, 0.44);
+  --vault-folder-bg: rgba(186, 114, 84, 0.095);
+  --vault-folder-border: rgba(125, 68, 44, 0.16);
+  --vault-swatch: #c4876e;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="rose"] {
+  --vault-bg: #f4e6ea;
+  --vault-bg-hover: #ecd8de;
+  --vault-bg-active: #ead2d9;
+  --vault-fg: #793a4d;
+  --vault-fg-active: #5d2939;
+  --vault-border: rgba(121, 58, 77, 0.15);
+  --vault-border-hover: rgba(121, 58, 77, 0.26);
+  --vault-border-active: rgba(121, 58, 77, 0.44);
+  --vault-folder-bg: rgba(180, 102, 126, 0.095);
+  --vault-folder-border: rgba(121, 58, 77, 0.16);
+  --vault-swatch: #c08496;
+  --vault-swatch-ink: #ffffff;
+}
+
+[data-vault-color="plum"] {
+  --vault-bg: #efe8f4;
+  --vault-bg-hover: #e5daed;
+  --vault-bg-active: #e1d4ec;
+  --vault-fg: #5c3e71;
+  --vault-fg-active: #462d58;
+  --vault-border: rgba(92, 62, 113, 0.15);
+  --vault-border-hover: rgba(92, 62, 113, 0.26);
+  --vault-border-active: rgba(92, 62, 113, 0.44);
+  --vault-folder-bg: rgba(142, 106, 168, 0.095);
+  --vault-folder-border: rgba(92, 62, 113, 0.16);
+  --vault-swatch: #a488b8;
+  --vault-swatch-ink: #ffffff;
 }
 
 :root[data-theme="dark"] {
@@ -118,4 +268,145 @@
 
   --shadow-modal:
     0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+  --vault-folder-bg: rgba(255, 255, 255, 0.036);
+  --vault-folder-border: rgba(255, 255, 255, 0.09);
+  --vault-swatch: #52525b;
+  --vault-swatch-ink: #f4f4f5;
+}
+
+/* Curated low-saturation Morandi vault palette (Dark) */
+:root[data-theme="dark"] [data-vault-color="slate"] {
+  --vault-bg: rgba(148, 166, 188, 0.15);
+  --vault-bg-hover: rgba(148, 166, 188, 0.22);
+  --vault-bg-active: rgba(148, 166, 188, 0.27);
+  --vault-fg: #c2d0df;
+  --vault-fg-active: #dce6f0;
+  --vault-border: rgba(148, 166, 188, 0.2);
+  --vault-border-hover: rgba(148, 166, 188, 0.32);
+  --vault-border-active: rgba(148, 166, 188, 0.48);
+  --vault-folder-bg: rgba(148, 166, 188, 0.085);
+  --vault-folder-border: rgba(148, 166, 188, 0.2);
+  --vault-swatch: #8599ae;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="blue"] {
+  --vault-bg: rgba(114, 164, 218, 0.15);
+  --vault-bg-hover: rgba(114, 164, 218, 0.22);
+  --vault-bg-active: rgba(114, 164, 218, 0.28);
+  --vault-fg: #a9ccf0;
+  --vault-fg-active: #cbe1f7;
+  --vault-border: rgba(114, 164, 218, 0.2);
+  --vault-border-hover: rgba(114, 164, 218, 0.34);
+  --vault-border-active: rgba(114, 164, 218, 0.5);
+  --vault-folder-bg: rgba(114, 164, 218, 0.085);
+  --vault-folder-border: rgba(114, 164, 218, 0.2);
+  --vault-swatch: #7ba6d4;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="indigo"] {
+  --vault-bg: rgba(142, 146, 224, 0.15);
+  --vault-bg-hover: rgba(142, 146, 224, 0.22);
+  --vault-bg-active: rgba(142, 146, 224, 0.28);
+  --vault-fg: #c1c4f4;
+  --vault-fg-active: #dadcf9;
+  --vault-border: rgba(142, 146, 224, 0.2);
+  --vault-border-hover: rgba(142, 146, 224, 0.34);
+  --vault-border-active: rgba(142, 146, 224, 0.5);
+  --vault-folder-bg: rgba(142, 146, 224, 0.085);
+  --vault-folder-border: rgba(142, 146, 224, 0.2);
+  --vault-swatch: #9397d4;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="teal"] {
+  --vault-bg: rgba(98, 180, 172, 0.15);
+  --vault-bg-hover: rgba(98, 180, 172, 0.22);
+  --vault-bg-active: rgba(98, 180, 172, 0.28);
+  --vault-fg: #9ed8d1;
+  --vault-fg-active: #c2ebe6;
+  --vault-border: rgba(98, 180, 172, 0.2);
+  --vault-border-hover: rgba(98, 180, 172, 0.34);
+  --vault-border-active: rgba(98, 180, 172, 0.5);
+  --vault-folder-bg: rgba(98, 180, 172, 0.085);
+  --vault-folder-border: rgba(98, 180, 172, 0.2);
+  --vault-swatch: #74b4ad;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="sage"] {
+  --vault-bg: rgba(122, 182, 134, 0.15);
+  --vault-bg-hover: rgba(122, 182, 134, 0.22);
+  --vault-bg-active: rgba(122, 182, 134, 0.28);
+  --vault-fg: #b0dab8;
+  --vault-fg-active: #cdebd2;
+  --vault-border: rgba(122, 182, 134, 0.2);
+  --vault-border-hover: rgba(122, 182, 134, 0.34);
+  --vault-border-active: rgba(122, 182, 134, 0.5);
+  --vault-folder-bg: rgba(122, 182, 134, 0.085);
+  --vault-folder-border: rgba(122, 182, 134, 0.2);
+  --vault-swatch: #85b58f;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="amber"] {
+  --vault-bg: rgba(214, 168, 86, 0.15);
+  --vault-bg-hover: rgba(214, 168, 86, 0.22);
+  --vault-bg-active: rgba(214, 168, 86, 0.28);
+  --vault-fg: #e8cd96;
+  --vault-fg-active: #f3e0b8;
+  --vault-border: rgba(214, 168, 86, 0.2);
+  --vault-border-hover: rgba(214, 168, 86, 0.34);
+  --vault-border-active: rgba(214, 168, 86, 0.5);
+  --vault-folder-bg: rgba(214, 168, 86, 0.085);
+  --vault-folder-border: rgba(214, 168, 86, 0.2);
+  --vault-swatch: #ccab6d;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="terracotta"] {
+  --vault-bg: rgba(216, 136, 104, 0.15);
+  --vault-bg-hover: rgba(216, 136, 104, 0.22);
+  --vault-bg-active: rgba(216, 136, 104, 0.28);
+  --vault-fg: #eab8a2;
+  --vault-fg-active: #f4d2c2;
+  --vault-border: rgba(216, 136, 104, 0.2);
+  --vault-border-hover: rgba(216, 136, 104, 0.34);
+  --vault-border-active: rgba(216, 136, 104, 0.5);
+  --vault-folder-bg: rgba(216, 136, 104, 0.085);
+  --vault-folder-border: rgba(216, 136, 104, 0.2);
+  --vault-swatch: #cc9078;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="rose"] {
+  --vault-bg: rgba(212, 126, 150, 0.15);
+  --vault-bg-hover: rgba(212, 126, 150, 0.22);
+  --vault-bg-active: rgba(212, 126, 150, 0.28);
+  --vault-fg: #e8b4c2;
+  --vault-fg-active: #f4cfd9;
+  --vault-border: rgba(212, 126, 150, 0.2);
+  --vault-border-hover: rgba(212, 126, 150, 0.34);
+  --vault-border-active: rgba(212, 126, 150, 0.5);
+  --vault-folder-bg: rgba(212, 126, 150, 0.085);
+  --vault-folder-border: rgba(212, 126, 150, 0.2);
+  --vault-swatch: #c9899b;
+  --vault-swatch-ink: #121213;
+}
+
+:root[data-theme="dark"] [data-vault-color="plum"] {
+  --vault-bg: rgba(176, 138, 204, 0.15);
+  --vault-bg-hover: rgba(176, 138, 204, 0.22);
+  --vault-bg-active: rgba(176, 138, 204, 0.28);
+  --vault-fg: #d4bbe6;
+  --vault-fg-active: #e5d4f2;
+  --vault-border: rgba(176, 138, 204, 0.2);
+  --vault-border-hover: rgba(176, 138, 204, 0.34);
+  --vault-border-active: rgba(176, 138, 204, 0.5);
+  --vault-folder-bg: rgba(176, 138, 204, 0.085);
+  --vault-folder-border: rgba(176, 138, 204, 0.2);
+  --vault-swatch: #ae90c4;
+  --vault-swatch-ink: #121213;
 }

@@ -1,3 +1,5 @@
+import type { VaultPresetIcon } from "@shared/ipc";
+
 interface IconProps {
   size?: number;
 }
@@ -397,4 +399,232 @@ export function SplitRightIcon(props: IconProps) {
       <path d="M8 2.5v11" />
     </svg>
   );
+}
+
+export function FolderOpenIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 14}
+      height={props.size ?? 14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2 12.25V4.25a1 1 0 0 1 1-1h2.85l1.35 1.5h5.05a1 1 0 0 1 1 1v1" />
+      <path d="M2 12.25 3.45 7.5a1 1 0 0 1 .96-.75h9.15a.8.8 0 0 1 .76 1.04l-1.36 4.46a1 1 0 0 1-.95.7H2.9a.9.9 0 0 1-.9-.7Z" />
+    </svg>
+  );
+}
+
+export function VaultPresetIconGlyph(props: {
+  name: VaultPresetIcon;
+  size?: number;
+}) {
+  const s = () => props.size ?? 15;
+  switch (props.name) {
+    case "book":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 3.25A1.25 1.25 0 0 1 4.25 2H12.5v10.5H4.25A1.25 1.25 0 0 0 3 13.75V3.25Z" />
+          <path d="M3 12.5v1A1.25 1.25 0 0 0 4.25 14.5H12.5" />
+          <path d="M5.75 5.25h4.25" />
+        </svg>
+      );
+    case "code":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5.25 4.75 2.25 8l3 3.25" />
+          <path d="M10.75 4.75 13.75 8l-3 3.25" />
+          <path d="M9.1 3.5 6.9 12.5" />
+        </svg>
+      );
+    case "crystal":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M8 1.75 12.75 6 8 14.25 3.25 6 8 1.75Z" />
+          <path d="M3.25 6h9.5" />
+          <path d="M8 1.75 6.15 6 8 14.25 9.85 6 8 1.75Z" />
+        </svg>
+      );
+    case "layers":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M8 2.25 2.25 5.5 8 8.75 13.75 5.5 8 2.25Z" />
+          <path d="M2.25 8.5 8 11.75 13.75 8.5" />
+          <path d="M2.25 11.25 8 14.25 13.75 11.25" />
+        </svg>
+      );
+    case "terminal":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect x="2" y="2.75" width="12" height="10.5" rx="1.75" />
+          <path d="M4.75 6.25 7 8.25 4.75 10.25" />
+          <path d="M8.5 10.25h2.75" />
+        </svg>
+      );
+    case "compass":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="m10.35 5.65-1.35 3.35-3.35 1.35 1.35-3.35 3.35-1.35Z" />
+        </svg>
+      );
+    case "gamepad":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M4.75 5h6.5a2.75 2.75 0 0 1 2.7 2.22l.55 2.86a1.75 1.75 0 0 1-3.1 1.4l-1.15-1.48h-4.5L4.6 11.48a1.75 1.75 0 0 1-3.1-1.4l.55-2.86A2.75 2.75 0 0 1 4.75 5Z" />
+          <path d="M5 7v2M4 8h2" />
+          <circle
+            cx="10.6"
+            cy="7.45"
+            r="0.55"
+            fill="currentColor"
+            stroke="none"
+          />
+          <circle
+            cx="11.85"
+            cy="8.55"
+            r="0.55"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+      );
+    case "globe":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="8" cy="8" r="5.75" />
+          <ellipse cx="8" cy="8" rx="2.65" ry="5.75" />
+          <path d="M2.5 8h11" />
+        </svg>
+      );
+    case "database":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <ellipse cx="8" cy="4" rx="4.75" ry="1.85" />
+          <path d="M3.25 4v8c0 1.02 2.13 1.85 4.75 1.85s4.75-.83 4.75-1.85V4" />
+          <path d="M3.25 8c0 1.02 2.13 1.85 4.75 1.85S12.75 9.02 12.75 8" />
+        </svg>
+      );
+    case "cpu":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <rect x="4.5" y="4.5" width="7" height="7" rx="1.25" />
+          <rect x="6.75" y="6.75" width="2.5" height="2.5" rx="0.4" />
+          <path d="M6.25 2.25v2.25M9.75 2.25v2.25M6.25 11.5v2.25M9.75 11.5v2.25M2.25 6.25h2.25M2.25 9.75h2.25M11.5 6.25h2.25M11.5 9.75h2.25" />
+        </svg>
+      );
+    case "feather":
+      return (
+        <svg
+          width={s()}
+          height={s()}
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M13 3c-2.6.15-5.6 1.55-7.4 3.8-1.45 1.8-2.1 4.1-2.35 6.2 2.1-.25 4.4-.9 6.2-2.35C11.7 8.85 12.85 5.6 13 3Z" />
+          <path d="M3.25 13 9.75 6.5" />
+          <path d="M6.75 9.5h3.1" />
+        </svg>
+      );
+    case "folder":
+      return <FolderIcon size={s()} />;
+  }
 }

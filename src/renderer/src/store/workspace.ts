@@ -6,14 +6,21 @@ import {
   EMPTY_WORKSPACE_SESSION_STATE,
   type GitFileStatus,
   type GitStatusSnapshot,
+  type PickVaultIconResult,
   type RecentWorkspace,
   type ScopeViewMode,
+  type VaultAppearance,
+  type VaultRailItem,
   type VaultScope,
   type WorkspaceEntry,
   type WorkspaceSessionState,
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
+import {
+  getVaultDisplayName,
+  normalizeVaultRailItems,
+} from "@shared/vaultRail";
 import { getLspClient } from "../lsp/client";
 import { parseNotistVirtualUri } from "../lsp/virtualUri";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
@@ -290,6 +297,7 @@ export function createWorkspaceState() {
   const [recentWorkspaces, setRecentWorkspaces] = createSignal<
     RecentWorkspace[]
   >([]);
+  const [vaultRailItems, setVaultRailItems] = createSignal<VaultRailItem[]>([]);
   const [gitStatus, setGitStatus] = createSignal<GitStatusSnapshot>(EMPTY_GIT);
   const [settings, setSettings] = createSignal<WorkspaceSettings>({
     ...DEFAULT_WORKSPACE_SETTINGS,
@@ -658,10 +666,18 @@ export function createWorkspaceState() {
       }
     }
 
+    const activeRecent = snapshot.recent.find(
+      (item) => item.path === snapshot.rootPath,
+    );
     setRootPath(snapshot.rootPath);
-    setWorkspaceName(snapshot.name);
+    setWorkspaceName(
+      activeRecent ? getVaultDisplayName(activeRecent) : snapshot.name,
+    );
     setWorkspaceDisplayPath(snapshot.displayPath);
     setRecentWorkspaces(snapshot.recent);
+    setVaultRailItems(
+      normalizeVaultRailItems(snapshot.railItems, snapshot.recent),
+    );
     setGitStatus(snapshot.git);
     setSettings({
       ...DEFAULT_WORKSPACE_SETTINGS,
@@ -741,6 +757,9 @@ export function createWorkspaceState() {
     try {
       const result = await window.celestite.getInitialWorkspace();
       setRecentWorkspaces(result.recent);
+      setVaultRailItems(
+        normalizeVaultRailItems(result.railItems, result.recent),
+      );
       if (result.workspace) {
         applyWorkspaceSnapshot(result.workspace);
       }
@@ -763,9 +782,86 @@ export function createWorkspaceState() {
     return true;
   };
 
+  const applyVaultRailSnapshot = (snapshot: {
+    recent: RecentWorkspace[];
+    railItems: VaultRailItem[];
+  }) => {
+    setRecentWorkspaces(snapshot.recent);
+    setVaultRailItems(
+      normalizeVaultRailItems(snapshot.railItems, snapshot.recent),
+    );
+    const activeRoot = rootPath();
+    if (activeRoot) {
+      const activeVault = snapshot.recent.find((v) => v.path === activeRoot);
+      if (activeVault) {
+        setWorkspaceName(getVaultDisplayName(activeVault));
+      }
+    }
+  };
+
   const removeRecentWorkspace = async (dirPath: string): Promise<void> => {
     const updated = await window.celestite.removeRecentWorkspace(dirPath);
-    setRecentWorkspaces(updated);
+    applyVaultRailSnapshot(updated);
+  };
+
+  const updateVaultAppearance = async (
+    dirPath: string,
+    appearance: VaultAppearance,
+  ): Promise<void> => {
+    // Optimistically update local recentWorkspaces for instant UI feedback
+    setRecentWorkspaces((prev) =>
+      prev.map((item) => {
+        if (item.path !== dirPath) return item;
+        const next: RecentWorkspace = {
+          path: item.path,
+          name: item.name,
+          displayPath: item.displayPath,
+          lastOpenedAt: item.lastOpenedAt,
+          autoIconDataUrl: item.autoIconDataUrl,
+          ...(appearance.icon?.kind === "image" &&
+          item.icon?.kind === "image" &&
+          appearance.icon.path === item.icon.path
+            ? { customIconDataUrl: item.customIconDataUrl }
+            : {}),
+          ...appearance,
+        };
+        return next;
+      }),
+    );
+    if (dirPath === rootPath()) {
+      const current = recentWorkspaces().find((v) => v.path === dirPath);
+      if (current) {
+        setWorkspaceName(
+          getVaultDisplayName({ name: current.name, alias: appearance.alias }),
+        );
+      }
+    }
+    try {
+      const updated = await window.celestite.updateVaultAppearance(
+        dirPath,
+        appearance,
+      );
+      applyVaultRailSnapshot(updated);
+    } catch (err) {
+      console.error("Failed to update vault appearance:", err);
+    }
+  };
+
+  const saveVaultRailItems = async (
+    nextItems: VaultRailItem[],
+  ): Promise<void> => {
+    const normalized = normalizeVaultRailItems(nextItems, recentWorkspaces());
+    setVaultRailItems(normalized);
+    try {
+      const updated = await window.celestite.saveVaultRailItems(normalized);
+      applyVaultRailSnapshot(updated);
+    } catch (err) {
+      console.error("Failed to save vault rail items:", err);
+    }
+  };
+
+  const pickVaultIconImage = async (): Promise<PickVaultIconResult> => {
+    return window.celestite.pickVaultIconImage();
   };
 
   const closeWorkspace = async (): Promise<void> => {
@@ -1666,6 +1762,7 @@ export function createWorkspaceState() {
     workspaceName,
     workspaceDisplayPath,
     recentWorkspaces,
+    vaultRailItems,
     gitStatus,
     getGitStatus,
     settings,
@@ -1698,6 +1795,9 @@ export function createWorkspaceState() {
     openWorkspace,
     closeWorkspace,
     removeRecentWorkspace,
+    updateVaultAppearance,
+    saveVaultRailItems,
+    pickVaultIconImage,
     getWatchedDirPaths,
     refreshFromDisk,
     refreshGitStatus,
