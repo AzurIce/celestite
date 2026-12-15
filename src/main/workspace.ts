@@ -1628,6 +1628,11 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
   ".mkv": "video/x-matroska",
   ".pdf": "application/pdf",
   ".eml": "message/rfc822",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".pptx":
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
   ".cjs": "text/javascript; charset=utf-8",
@@ -1644,6 +1649,11 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
 };
 
 const PDFJS_ASSET_DIRS = new Set(["cmaps", "standard_fonts", "wasm", "iccs"]);
+const OOXML_ASSET_FILES = new Set([
+  "docx_parser_bg.wasm",
+  "pptx_parser_bg.wasm",
+  "xlsx_parser_bg.wasm",
+]);
 
 async function resolvePdfJsAsset(relPath: string): Promise<string | null> {
   const parts = relPath.split("/").filter(Boolean);
@@ -1663,6 +1673,40 @@ async function resolvePdfJsAsset(relPath: string): Promise<string | null> {
   for (const root of candidateRoots) {
     const resolvedRoot = resolve(root);
     const candidate = resolve(resolvedRoot, ...parts);
+    if (
+      candidate !== resolvedRoot &&
+      !candidate.startsWith(resolvedRoot + sep)
+    ) {
+      continue;
+    }
+    try {
+      const info = await stat(candidate);
+      if (info.isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Try next root
+    }
+  }
+  return null;
+}
+
+async function resolveOoxmlAsset(relPath: string): Promise<string | null> {
+  const parts = relPath.split("/").filter(Boolean);
+  if (parts.length !== 1 || !OOXML_ASSET_FILES.has(parts[0]!)) {
+    return null;
+  }
+  const fileName = parts[0]!;
+
+  const candidateRoots = [
+    join(import.meta.dirname, "../renderer/ooxml"),
+    join(app.getAppPath(), "node_modules/@silurus/ooxml/dist"),
+    join(process.cwd(), "node_modules/@silurus/ooxml/dist"),
+  ];
+
+  for (const root of candidateRoots) {
+    const resolvedRoot = resolve(root);
+    const candidate = resolve(resolvedRoot, fileName);
     if (
       candidate !== resolvedRoot &&
       !candidate.startsWith(resolvedRoot + sep)
@@ -1739,6 +1783,12 @@ export function registerMediaProtocol(service: WorkspaceService): void {
         absPath = await service.resolveWorkspaceFile(relPath);
       } else if (url.hostname === "pdfjs") {
         const assetPath = await resolvePdfJsAsset(relPath);
+        if (!assetPath) {
+          return new Response("Not found", { status: 404 });
+        }
+        absPath = assetPath;
+      } else if (url.hostname === "ooxml") {
+        const assetPath = await resolveOoxmlAsset(relPath);
         if (!assetPath) {
           return new Response("Not found", { status: 404 });
         }

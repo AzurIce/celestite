@@ -197,12 +197,73 @@ export function FileTableIcon(props: FileIconProps) {
   );
 }
 
+export function FileDocxIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M5.25 8.5 6.1 12l1.15-2.45L8.4 12l.85-3.5" />
+    </svg>
+  );
+}
+
+export function FilePptxIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.25" y="2.75" width="11.5" height="8" rx="1.25" />
+      <path d="M8 10.75v2.75M5.5 13.5h5" />
+      <path d="M5.25 5.75h5.5M5.25 8h3.25" />
+    </svg>
+  );
+}
+
+export function FileXlsxIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.75 2.25h5.5L12.5 5.5v8.25a1 1 0 0 1-1 1h-7.75a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.25V5.75h3.5" />
+      <path d="M5.25 8.25h5.5v4h-5.5Z" />
+      <path d="M5.25 10.25h5.5M7.75 8.25v4" />
+    </svg>
+  );
+}
+
 type IconRenderer = () => JSX.Element;
 
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
   md: () => <FileMarkdownIcon />,
   markdown: () => <FileMarkdownIcon />,
   pdf: () => <FilePdfIcon />,
+  docx: () => <FileDocxIcon />,
+  pptx: () => <FilePptxIcon />,
+  xlsx: () => <FileXlsxIcon />,
   eml: () => <FileMailIcon />,
   csv: () => <FileTableIcon />,
   tsv: () => <FileTableIcon />,

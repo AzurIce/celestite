@@ -6907,3 +6907,360 @@ body.is-col-resizing * {
   text-align: center;
   border-bottom: 1px solid var(--border-subtle);
 }
+
+/* ── Office Viewer (DOCX / PPTX / XLSX) ─────────────────────────────── */
+
+.office-viewer {
+  --office-page-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(24, 24, 27, 0.08);
+  --ooxml-comment-font-family: var(--font-ui);
+  --ooxml-xlsx-chrome-background: var(--bg-chrome);
+  --ooxml-xlsx-chrome-surface: var(--bg-canvas);
+  --ooxml-xlsx-chrome-surface-muted: var(--bg-chrome);
+  --ooxml-xlsx-chrome-border: var(--border);
+  --ooxml-xlsx-chrome-text: var(--text-primary);
+  --ooxml-xlsx-chrome-text-muted: var(--text-secondary);
+  --ooxml-xlsx-chrome-accent: var(--indicator);
+  --ooxml-xlsx-chrome-selection-background: var(--bg-selected);
+  --ooxml-xlsx-focus-ring: var(--border-strong);
+
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chrome);
+  overflow: hidden;
+}
+
+:root[data-theme="dark"] .office-viewer {
+  --office-page-shadow:
+    0 4px 18px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.office-toolbar {
+  container-type: inline-size;
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  user-select: none;
+}
+
+.office-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.office-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.office-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.office-format-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.office-tool-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.office-tool-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.office-tool-btn.is-active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.office-tool-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.office-external-btn {
+  height: 24px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: default;
+  flex-shrink: 0;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.office-external-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.office-external-btn:disabled {
+  opacity: 0.4;
+}
+
+.office-page-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.office-page-input {
+  width: 38px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.office-page-input:focus {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+}
+
+.office-page-input:disabled {
+  opacity: 0.5;
+}
+
+.office-page-total {
+  min-width: 28px;
+  color: var(--text-muted);
+}
+
+.office-sheet-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.office-sheet-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.office-sheet-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.office-sheet-dot {
+  color: var(--text-muted);
+}
+
+.office-sheet-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.office-zoom-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+  outline: none;
+}
+
+.office-zoom-select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.office-zoom-select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.office-searchbar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border);
+}
+
+.office-search-input {
+  width: 220px;
+  max-width: 45%;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  outline: none;
+}
+
+.office-search-input:focus {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+}
+
+.office-search-count {
+  min-width: 68px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.office-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-chrome);
+  outline: none;
+}
+
+.office-mount {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.office-mount.is-xlsx {
+  background: var(--bg-canvas);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.office-mount.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.office-state-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-chrome);
+}
+
+.office-state-card {
+  max-width: 380px;
+  text-align: center;
+}
+
+.office-error-actions {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.office-error-external {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+@container (max-width: 560px) {
+  .office-sheet-name,
+  .office-sheet-dot {
+    display: none;
+  }
+
+  .office-external-label {
+    display: none;
+  }
+
+  .office-external-btn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+  }
+}

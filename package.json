@@ -25,6 +25,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
+    "@silurus/ooxml": "^0.91.2",
     "@solidjs/web": "^2.0.0",
     "mermaid": "^12.4.1",
     "pdfjs-dist": "^6.5.438",
