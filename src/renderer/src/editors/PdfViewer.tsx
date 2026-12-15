@@ -326,29 +326,41 @@ export function PdfViewer(props: PdfViewerProps) {
   );
 
   // Watch for external disk updates to the currently open PDF (e.g. LaTeX/Typst rebuild)
+  const checkDiskStatAndReload = () => {
+    const path = filePath();
+    if (!path) return;
+    void window.celestite
+      .statFile(path)
+      .then((info) => {
+        if (
+          lastFileStat &&
+          (info.mtimeMs !== lastFileStat.mtimeMs ||
+            info.size !== lastFileStat.size)
+        ) {
+          lastFileStat = info;
+          setFileSize(info.size);
+          pendingJumpPage = currentPage();
+          setReloadToken((t) => t + 1);
+        } else if (!lastFileStat) {
+          lastFileStat = info;
+          setFileSize(info.size);
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  createEffect(
+    () => props.ctx.doc()?.diskRevision ?? 0,
+    () => {
+      checkDiskStatAndReload();
+    },
+    { defer: true },
+  );
+
   onSettled(() => {
     if (!window.celestite?.onWorkspaceChanged) return;
     const unsubscribe = window.celestite.onWorkspaceChanged(() => {
-      const path = filePath();
-      if (!path) return;
-      void window.celestite
-        .statFile(path)
-        .then((info) => {
-          if (
-            lastFileStat &&
-            (info.mtimeMs !== lastFileStat.mtimeMs ||
-              info.size !== lastFileStat.size)
-          ) {
-            lastFileStat = info;
-            setFileSize(info.size);
-            pendingJumpPage = currentPage();
-            setReloadToken((t) => t + 1);
-          } else if (!lastFileStat) {
-            lastFileStat = info;
-            setFileSize(info.size);
-          }
-        })
-        .catch(() => undefined);
+      checkDiskStatAndReload();
     });
     return () => {
       unsubscribe();

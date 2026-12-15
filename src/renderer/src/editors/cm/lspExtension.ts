@@ -60,7 +60,7 @@ import {
   isNotistVirtualUri,
   parseNotistVirtualUri,
 } from "../../lsp/virtualUri";
-import { RemoteSyncAnnotation } from "./extensions";
+import { isProgrammaticDocSync } from "./extensions";
 
 export interface LspExtensionOptions {
   rootPath: string;
@@ -1115,13 +1115,8 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
 
       update(update: ViewUpdate) {
         if (isVirtualDoc || !update.docChanged) return;
-        // Skip edits synced from a sibling split pane so LSP never receives duplicate didChange
-        if (
-          update.transactions.length > 0 &&
-          update.transactions.every((tr) =>
-            Boolean(tr.annotation(RemoteSyncAnnotation)),
-          )
-        ) {
+        // Skip sibling-pane syncs and external disk reloads (workspace syncs LSP once directly)
+        if (isProgrammaticDocSync(update.transactions)) {
           return;
         }
         const syncKind = client.getSyncKind(serverId);

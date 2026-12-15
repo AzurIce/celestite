@@ -12,18 +12,26 @@ import {
   type VaultAppearance,
   type VaultRailItem,
   type VaultScope,
+  type WorkspaceChangeEvent,
   type WorkspaceEntry,
   type WorkspaceSessionState,
   type WorkspaceSettings,
   type WorkspaceSnapshot,
-} from "@shared/ipc";
+} from "../../../shared/ipc";
 import {
   getVaultDisplayName,
   normalizeVaultRailItems,
-} from "@shared/vaultRail";
+} from "../../../shared/vaultRail";
 import { getLspClient } from "../lsp/client";
 import { parseNotistVirtualUri } from "../lsp/virtualUri";
+import { getNotistClient } from "../notist/client";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
+import {
+  buildPrioritizedWatchedDirs,
+  decideExternalReconcile,
+  isDocPathAffectedByEvent,
+  isFileNotFoundError,
+} from "./externalSync";
 
 export interface ResolvedScope extends VaultScope {
   isRoot: boolean;
@@ -34,6 +42,8 @@ export interface DocChangeBroadcast {
   sourceTabId?: string;
   changes?: ChangeSet;
   content: string;
+  /** True when the change originated from an external disk reload rather than a user edit. */
+  externalReload?: boolean;
 }
 
 export interface UpdateContentOptions {
@@ -185,7 +195,7 @@ function isSameOrDescendant(path: string, ancestor: string): boolean {
   return path === ancestor || path.startsWith(`${ancestor}/`);
 }
 
-function buildTree(
+export function buildTree(
   folders: readonly string[],
   documents: readonly NoteDocument[],
   showHiddenFiles: boolean,
@@ -231,7 +241,7 @@ function buildTree(
   }
 
   for (const doc of documents) {
-    if (doc.virtualUri) continue;
+    if (doc.virtualUri || doc.deletedOnDisk) continue;
     const docPath = getDocPath(doc);
     if (isHiddenPath(docPath)) continue;
     const fileNode: TreeNode = {
@@ -322,7 +332,21 @@ export function createWorkspaceState() {
   const loadedFolders = new Set<string>();
   const inflightDirLoads = new Map<string, Promise<void>>();
   const inflightFileLoads = new Map<string, Promise<void>>();
+  const inflightReconciles = new Map<string, Promise<void>>();
+  const pendingReconciles = new Set<string>();
+  const lastKnownMediaStat = new Map<
+    string,
+    { size: number; mtimeMs: number }
+  >();
+  let openDocIdsProvider: (() => ReadonlySet<string>) | null = null;
   const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const setOpenDocIdsProvider = (provider: () => ReadonlySet<string>) => {
+    openDocIdsProvider = provider;
+  };
+
+  const isDocOpenInTab = (docId: string): boolean =>
+    Boolean(openDocIdsProvider?.().has(docId));
   const workspaceChangeListeners = new Set<
     (payload: { rootPath: string; sessionState: WorkspaceSessionState }) => void
   >();
@@ -528,6 +552,8 @@ export function createWorkspaceState() {
     const existingDirectDocsByPath = new Map<string, NoteDocument>();
     const removedDocIds: string[] = [];
     const removedDocIdSet = new Set<string>();
+    const markedDeletedDocIds = new Set<string>();
+    const restoredDocIds = new Set<string>();
 
     for (const doc of documents) {
       if (doc.virtualUri) continue;
@@ -535,8 +561,13 @@ export function createWorkspaceState() {
         removedFolders.length > 0 &&
         removedFolders.some((rf) => isSameOrDescendant(doc.folder, rf))
       ) {
-        removedDocIds.push(doc.id);
-        removedDocIdSet.add(doc.id);
+        if (isDocOpenInTab(doc.id)) {
+          markedDeletedDocIds.add(doc.id);
+          clearAutoSaveTimer(doc.id);
+        } else {
+          removedDocIds.push(doc.id);
+          removedDocIdSet.add(doc.id);
+        }
         continue;
       }
 
@@ -544,6 +575,14 @@ export function createWorkspaceState() {
         const docPath = getDocPath(doc);
         if (nextDirectFiles.has(docPath)) {
           existingDirectDocsByPath.set(docPath, doc);
+          if (doc.deletedOnDisk) {
+            restoredDocIds.add(doc.id);
+          }
+        } else if (isDocOpenInTab(doc.id)) {
+          if (!doc.deletedOnDisk) {
+            markedDeletedDocIds.add(doc.id);
+          }
+          clearAutoSaveTimer(doc.id);
         } else {
           removedDocIds.push(doc.id);
           removedDocIdSet.add(doc.id);
@@ -565,12 +604,27 @@ export function createWorkspaceState() {
       }
     }
 
-    if (removedDocIdSet.size > 0 || addedDocs.length > 0) {
+    if (
+      removedDocIdSet.size > 0 ||
+      addedDocs.length > 0 ||
+      markedDeletedDocIds.size > 0 ||
+      restoredDocIds.size > 0
+    ) {
       setDocuments((draft) => {
         if (removedDocIdSet.size > 0) {
           for (let i = draft.length - 1; i >= 0; i--) {
             if (removedDocIdSet.has(draft[i].id)) {
               draft.splice(i, 1);
+            }
+          }
+        }
+        if (markedDeletedDocIds.size > 0 || restoredDocIds.size > 0) {
+          for (const item of draft) {
+            if (markedDeletedDocIds.has(item.id)) {
+              item.deletedOnDisk = true;
+              item.externalConflictContent = null;
+            } else if (restoredDocIds.has(item.id)) {
+              item.deletedOnDisk = false;
             }
           }
         }
@@ -645,6 +699,9 @@ export function createWorkspaceState() {
     clearAllAutoSaveTimers();
     inflightDirLoads.clear();
     inflightFileLoads.clear();
+    inflightReconciles.clear();
+    pendingReconciles.clear();
+    lastKnownMediaStat.clear();
     loadedFolders.clear();
     loadedFolders.add("");
     setDirLoadTick((n) => n + 1);
@@ -868,6 +925,9 @@ export function createWorkspaceState() {
     clearAllAutoSaveTimers();
     inflightDirLoads.clear();
     inflightFileLoads.clear();
+    inflightReconciles.clear();
+    pendingReconciles.clear();
+    lastKnownMediaStat.clear();
     loadedFolders.clear();
     setDirLoadTick((n) => n + 1);
     await window.celestite.closeWorkspace();
@@ -999,42 +1059,337 @@ export function createWorkspaceState() {
     setScopeTreeCollapsed((prev) => !prev);
   };
 
-  const getWatchedDirPaths = (): string[] => {
-    const dirSet = new Set<string>();
-    for (const [dir, isOpen] of Object.entries(expandedFolders())) {
-      if (isOpen && dir) dirSet.add(dir);
-    }
-    const scopePath = activeScopePath();
-    if (scopePath) {
-      const parts = scopePath.split("/");
-      let acc = "";
-      for (const part of parts) {
-        acc = acc ? `${acc}/${part}` : part;
-        dirSet.add(acc);
+  const getWatchedDirPaths = (
+    extraOpenDocPaths?: readonly string[],
+  ): string[] => {
+    const openDocPaths: string[] = [];
+    const openIds = openDocIdsProvider?.();
+    for (const doc of documents) {
+      if (doc.virtualUri) continue;
+      if (doc.loaded || openIds?.has(doc.id)) {
+        openDocPaths.push(getDocPath(doc));
       }
     }
-    return Array.from(dirSet);
+    if (extraOpenDocPaths) {
+      for (const path of extraOpenDocPaths) {
+        if (path) openDocPaths.push(path);
+      }
+    }
+    return buildPrioritizedWatchedDirs({
+      openDocPaths,
+      expandedFolders: expandedFolders(),
+      activeScopePath: activeScopePath(),
+    });
+  };
+
+  const reconcileDocumentFromDisk = async (
+    docId: string,
+    options?: { forceMediaBump?: boolean },
+  ): Promise<void> => {
+    const expectedRoot = rootPath();
+    if (!expectedRoot) return;
+
+    const existingInflight = inflightReconciles.get(docId);
+    if (existingInflight) {
+      pendingReconciles.add(docId);
+      return existingInflight;
+    }
+
+    let forceMediaBump = Boolean(options?.forceMediaBump);
+
+    const run = (async () => {
+      do {
+        pendingReconciles.delete(docId);
+        if (rootPath() !== expectedRoot) break;
+
+        const doc = getDocument(docId);
+        if (!doc || doc.virtualUri) break;
+
+        const relPath = getDocPath(doc);
+        if (doc.loaded) {
+          let diskContent: string;
+          try {
+            diskContent = await window.celestite.readFile(relPath);
+          } catch (err) {
+            if (rootPath() !== expectedRoot) break;
+            if (isFileNotFoundError(err)) {
+              if (isDocOpenInTab(docId)) {
+                clearAutoSaveTimer(docId);
+                setDocuments((draft) => {
+                  const target = draft.find((d) => d.id === docId);
+                  if (target) {
+                    target.deletedOnDisk = true;
+                    target.externalConflictContent = null;
+                  }
+                });
+              }
+            }
+            continue;
+          }
+
+          if (rootPath() !== expectedRoot) break;
+          const latest = getDocument(docId);
+          if (!latest || latest.virtualUri || !latest.loaded) break;
+
+          const decision = decideExternalReconcile(latest, diskContent);
+          if (decision.action === "reload") {
+            clearAutoSaveTimer(docId);
+            setDocuments((draft) => {
+              const target = draft.find((d) => d.id === docId);
+              if (target) {
+                target.savedContent = decision.content;
+                target.content = decision.content;
+                target.externalConflictContent = null;
+                target.deletedOnDisk = false;
+                target.diskRevision = (target.diskRevision ?? 0) + 1;
+              }
+            });
+            for (const listener of docContentChangeListeners) {
+              listener({
+                docId,
+                content: decision.content,
+                externalReload: true,
+              });
+            }
+            getLspClient().syncExternalContent(
+              expectedRoot,
+              relPath,
+              decision.content,
+              settings(),
+            );
+            getNotistClient().notifyExternalChange();
+          } else if (decision.action === "reconcile-clean") {
+            clearAutoSaveTimer(docId);
+            setDocuments((draft) => {
+              const target = draft.find((d) => d.id === docId);
+              if (target) {
+                target.savedContent = decision.content;
+                target.externalConflictContent = null;
+                target.deletedOnDisk = false;
+                target.diskRevision = (target.diskRevision ?? 0) + 1;
+              }
+            });
+            getLspClient().syncExternalContent(
+              expectedRoot,
+              relPath,
+              decision.content,
+              settings(),
+            );
+          } else if (decision.action === "conflict") {
+            clearAutoSaveTimer(docId);
+            setDocuments((draft) => {
+              const target = draft.find((d) => d.id === docId);
+              if (target) {
+                target.externalConflictContent = decision.diskContent;
+                target.deletedOnDisk = false;
+              }
+            });
+          } else if (decision.clearDeleted || decision.clearConflict) {
+            setDocuments((draft) => {
+              const target = draft.find((d) => d.id === docId);
+              if (target) {
+                if (decision.clearDeleted) target.deletedOnDisk = false;
+                if (decision.clearConflict) {
+                  target.externalConflictContent = null;
+                }
+              }
+            });
+          }
+        } else if (isDocOpenInTab(docId)) {
+          try {
+            const info = await window.celestite.statFile(relPath);
+            if (rootPath() !== expectedRoot) break;
+            const prev = lastKnownMediaStat.get(docId);
+            lastKnownMediaStat.set(docId, info);
+            const changed =
+              forceMediaBump ||
+              Boolean(doc.deletedOnDisk) ||
+              Boolean(
+                prev &&
+                (prev.mtimeMs !== info.mtimeMs || prev.size !== info.size),
+              );
+            if (changed) {
+              setDocuments((draft) => {
+                const target = draft.find((d) => d.id === docId);
+                if (target) {
+                  target.deletedOnDisk = false;
+                  target.diskRevision = (target.diskRevision ?? 0) + 1;
+                }
+              });
+            }
+          } catch (err) {
+            if (rootPath() !== expectedRoot) break;
+            if (isFileNotFoundError(err)) {
+              setDocuments((draft) => {
+                const target = draft.find((d) => d.id === docId);
+                if (target) {
+                  target.deletedOnDisk = true;
+                }
+              });
+            }
+          }
+        }
+        forceMediaBump = false;
+      } while (pendingReconciles.has(docId) && rootPath() === expectedRoot);
+    })().finally(() => {
+      if (inflightReconciles.get(docId) === run) {
+        inflightReconciles.delete(docId);
+      }
+    });
+
+    inflightReconciles.set(docId, run);
+    return run;
+  };
+
+  const reconcileLoadedDocumentsFromDisk = async (
+    event?: WorkspaceChangeEvent,
+  ): Promise<void> => {
+    if (!rootPath()) return;
+    const directChangedPaths = new Set(
+      event && !event.hasUnknownChanges ? event.changes.map((c) => c.path) : [],
+    );
+    const targets: NoteDocument[] = [];
+    for (const doc of documents) {
+      if (doc.virtualUri) continue;
+      if (!doc.loaded && !isDocOpenInTab(doc.id)) continue;
+      const docPath = getDocPath(doc);
+      if (isDocPathAffectedByEvent(docPath, event)) {
+        targets.push(doc);
+      }
+    }
+    if (targets.length === 0) return;
+    await Promise.all(
+      targets.map((d) =>
+        reconcileDocumentFromDisk(d.id, {
+          forceMediaBump: directChangedPaths.has(getDocPath(d)),
+        }),
+      ),
+    );
+  };
+
+  const reloadDocumentFromDisk = async (docId: string): Promise<boolean> => {
+    const expectedRoot = rootPath();
+    if (!expectedRoot) return false;
+    const doc = getDocument(docId);
+    if (!doc || doc.virtualUri) return false;
+
+    clearAutoSaveTimer(docId);
+    const relPath = getDocPath(doc);
+    let diskContent: string;
+    try {
+      diskContent = await window.celestite.readFile(relPath);
+    } catch (err) {
+      if (isFileNotFoundError(err)) {
+        setDocuments((draft) => {
+          const target = draft.find((d) => d.id === docId);
+          if (target) {
+            target.deletedOnDisk = true;
+            target.externalConflictContent = null;
+          }
+        });
+      }
+      return false;
+    }
+
+    if (rootPath() !== expectedRoot) return false;
+    setDocuments((draft) => {
+      const target = draft.find((d) => d.id === docId);
+      if (target) {
+        target.loaded = true;
+        target.savedContent = diskContent;
+        target.content = diskContent;
+        target.externalConflictContent = null;
+        target.deletedOnDisk = false;
+        target.diskRevision = (target.diskRevision ?? 0) + 1;
+      }
+    });
+    for (const listener of docContentChangeListeners) {
+      listener({
+        docId,
+        content: diskContent,
+        externalReload: true,
+      });
+    }
+    getLspClient().syncExternalContent(
+      expectedRoot,
+      relPath,
+      diskContent,
+      settings(),
+    );
+    getNotistClient().notifyExternalChange();
+    return true;
+  };
+
+  const keepLocalDocumentEdits = (docId: string): void => {
+    setDocuments((draft) => {
+      const target = draft.find((d) => d.id === docId);
+      if (!target) return;
+      if (target.externalConflictContent != null) {
+        target.savedContent = target.externalConflictContent;
+        target.externalConflictContent = null;
+      }
+    });
+  };
+
+  const removeOrphanedDocument = (docId: string): void => {
+    const doc = getDocument(docId);
+    if (!doc || !doc.deletedOnDisk) return;
+    clearAutoSaveTimer(docId);
+    lastKnownMediaStat.delete(docId);
+    setDocuments((draft) => draft.filter((d) => d.id !== docId));
   };
 
   let diskRefreshInflight: Promise<void> | null = null;
   let diskRefreshPending = false;
+  let diskRefreshPendingEvent: WorkspaceChangeEvent | undefined;
+  let diskRefreshPendingForceBroad = false;
 
-  const refreshFromDisk = async (): Promise<void> => {
+  const refreshFromDisk = async (
+    event?: WorkspaceChangeEvent,
+  ): Promise<void> => {
     if (!rootPath()) return;
     if (diskRefreshInflight) {
-      diskRefreshPending = true;
+      if (!diskRefreshPending) {
+        diskRefreshPending = true;
+        diskRefreshPendingEvent = event;
+        diskRefreshPendingForceBroad = !event || event.hasUnknownChanges;
+      } else {
+        diskRefreshPendingForceBroad = true;
+        diskRefreshPendingEvent = undefined;
+      }
       return diskRefreshInflight;
     }
 
+    let currentEvent = event;
     const run = (async () => {
       do {
+        const activeEvent = currentEvent;
         diskRefreshPending = false;
+        diskRefreshPendingEvent = undefined;
+        diskRefreshPendingForceBroad = false;
         if (!rootPath()) break;
-        const dirs = ["", ...getWatchedDirPaths()];
+
+        const dirSet = new Set<string>(["", ...getWatchedDirPaths()]);
+        if (activeEvent && !activeEvent.hasUnknownChanges) {
+          for (const change of activeEvent.changes) {
+            const parent = getParentFolder(change.path);
+            if (loadedFolders.has(parent)) {
+              dirSet.add(parent);
+            }
+          }
+        }
+        const dirs = Array.from(dirSet);
         await Promise.all([
           ...dirs.map((dir) => loadFolder(dir, true)),
           refreshGitStatus(),
+          reconcileLoadedDocumentsFromDisk(activeEvent),
         ]);
+
+        if (diskRefreshPending) {
+          currentEvent = diskRefreshPendingForceBroad
+            ? undefined
+            : diskRefreshPendingEvent;
+        }
       } while (diskRefreshPending && rootPath() !== null);
     })().finally(() => {
       diskRefreshInflight = null;
@@ -1609,7 +1964,11 @@ export function createWorkspaceState() {
       listener(docId);
     }
     const currentSettings = settings();
-    if (currentSettings.autoSave === "afterDelay") {
+    if (
+      currentSettings.autoSave === "afterDelay" &&
+      existing.externalConflictContent == null &&
+      !existing.deletedOnDisk
+    ) {
       clearAutoSaveTimer(docId);
       const timer = setTimeout(() => {
         autoSaveTimers.delete(docId);
@@ -1625,6 +1984,7 @@ export function createWorkspaceState() {
       const target = draft.find((d) => d.id === docId);
       if (target && target.loaded) {
         target.content = target.savedContent;
+        target.externalConflictContent = null;
       }
     });
   };
@@ -1637,6 +1997,7 @@ export function createWorkspaceState() {
     }
     const contentToSave = doc.content;
     const relPath = getDocPath(doc);
+    const wasDeleted = Boolean(doc.deletedOnDisk);
     try {
       await window.celestite.writeFile(relPath, contentToSave);
     } catch (err) {
@@ -1645,15 +2006,29 @@ export function createWorkspaceState() {
     }
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
-      if (target) target.savedContent = contentToSave;
+      if (target) {
+        target.savedContent = contentToSave;
+        target.externalConflictContent = null;
+        target.deletedOnDisk = false;
+      }
     });
+    if (wasDeleted) {
+      void loadFolder(doc.folder, true);
+    }
     getLspClient().notifySaved(rootPath(), relPath, contentToSave, settings());
     void refreshGitStatus();
     return true;
   };
 
-  const saveAllDirtyDocuments = async (): Promise<boolean> => {
-    const dirty = getDirtyDocuments();
+  const saveAllDirtyDocuments = async (options?: {
+    skipConflicts?: boolean;
+  }): Promise<boolean> => {
+    const skipConflicts = Boolean(options?.skipConflicts);
+    const dirty = getDirtyDocuments().filter((d) =>
+      skipConflicts
+        ? d.externalConflictContent == null && !d.deletedOnDisk
+        : true,
+    );
     const results = await Promise.all(dirty.map((d) => saveDocument(d.id)));
     return results.every(Boolean);
   };
@@ -1799,7 +2174,13 @@ export function createWorkspaceState() {
     saveVaultRailItems,
     pickVaultIconImage,
     getWatchedDirPaths,
+    setOpenDocIdsProvider,
     refreshFromDisk,
+    reconcileDocumentFromDisk,
+    reconcileLoadedDocumentsFromDisk,
+    reloadDocumentFromDisk,
+    keepLocalDocumentEdits,
+    removeOrphanedDocument,
     refreshGitStatus,
     isFolderLoading,
     loadFolder,

@@ -52,6 +52,14 @@ export class NotistClient {
     }
   }
 
+  /**
+   * Explicitly triggers live-preview widget re-evaluation when external disk
+   * reconciliation discovers a change (e.g. on focus/tab switch fallback).
+   */
+  notifyExternalChange(): void {
+    this.notifyDependencyChanged();
+  }
+
   onDependencyChanged(listener: () => void): () => void {
     this.ensureWorkspaceListener();
     this.changeListeners.add(listener);

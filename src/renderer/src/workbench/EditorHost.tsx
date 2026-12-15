@@ -60,6 +60,12 @@ export function EditorHost(props: EditorHostProps) {
     Boolean(activeDoc()?.readOnly || activeDoc()?.virtualUri),
   );
 
+  const hasExternalConflict = createMemo(
+    () => activeDoc()?.externalConflictContent != null,
+  );
+
+  const isDeletedOnDisk = createMemo(() => Boolean(activeDoc()?.deletedOnDisk));
+
   const availableEditors = () => {
     const doc = activeDoc();
     if (!doc) return [];
@@ -224,6 +230,77 @@ export function EditorHost(props: EditorHostProps) {
                   </div>
                 </Show>
               </div>
+
+              <Show when={hasExternalConflict()}>
+                <div class="editor-sync-banner is-conflict" role="status">
+                  <span class="editor-sync-banner-msg">
+                    This file changed on disk while you have unsaved edits.
+                  </span>
+                  <div class="editor-sync-banner-actions">
+                    <button
+                      type="button"
+                      class="subtle-btn editor-sync-btn"
+                      onClick={() => {
+                        const doc = activeDoc();
+                        if (doc) {
+                          void props.workspace.reloadDocumentFromDisk(doc.id);
+                        }
+                      }}
+                    >
+                      Reload from disk
+                    </button>
+                    <button
+                      type="button"
+                      class="subtle-btn editor-sync-btn"
+                      onClick={() => {
+                        const doc = activeDoc();
+                        if (doc) {
+                          props.workspace.keepLocalDocumentEdits(doc.id);
+                        }
+                      }}
+                    >
+                      Keep my edits
+                    </button>
+                  </div>
+                </div>
+              </Show>
+
+              <Show when={!hasExternalConflict() && isDeletedOnDisk()}>
+                <div class="editor-sync-banner is-deleted" role="status">
+                  <span class="editor-sync-banner-msg">
+                    This file was deleted on disk.
+                  </span>
+                  <div class="editor-sync-banner-actions">
+                    <Show when={!isReadOnlyDoc() && activeDoc()?.loaded}>
+                      <button
+                        type="button"
+                        class="subtle-btn editor-sync-btn"
+                        onClick={() => {
+                          const doc = activeDoc();
+                          if (doc) {
+                            void props.workspace.saveDocument(doc.id);
+                          }
+                        }}
+                      >
+                        Save to recreate
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="subtle-btn editor-sync-btn"
+                      onClick={() => {
+                        const doc = activeDoc();
+                        if (doc) {
+                          props.tabs.closeTabsForDocs([doc.id]);
+                          props.workspace.removeOrphanedDocument(doc.id);
+                        }
+                      }}
+                    >
+                      Close tab
+                    </button>
+                  </div>
+                </div>
+              </Show>
 
               <div class="editor-body">{mount.provider.render(ctx)}</div>
             </div>

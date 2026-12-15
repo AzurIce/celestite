@@ -301,11 +301,17 @@ export function TabBar(props: TabBarProps) {
                       "tab-item": true,
                       "is-active": isActive(),
                       "is-dirty": dirty(),
+                      "is-deleted": Boolean(d().deletedOnDisk),
                       "is-preview": tab.preview,
                       "is-dragging": isDragging(),
                       "is-drop-before": dropBefore(),
                       "is-drop-after": dropAfter(),
                     }}
+                    title={
+                      d().deletedOnDisk
+                        ? `${getDocPath(d())} (deleted on disk)`
+                        : undefined
+                    }
                     onClick={() => props.tabs.activateTab(tab.id, props.paneId)}
                     onDblClick={() => props.tabs.pinTab(tab.id)}
                     onContextMenu={(e) => {

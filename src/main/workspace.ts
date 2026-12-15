@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from "electron";
 import {
@@ -40,17 +41,19 @@ import {
   type VaultRailItem,
   type VaultRailSnapshot,
   type VaultScope,
+  type WorkspaceChangeEvent,
   type WorkspaceEntry,
   type WorkspaceInitResult,
   type WorkspaceSessionState,
   type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "@shared/ipc";
-import { sanitizeLspServerOverrides } from "@shared/lsp";
+import { sanitizeLspServerOverrides, type LspFileEvent } from "@shared/lsp";
 import {
   normalizeVaultRailItems,
   sanitizeVaultAppearance,
 } from "@shared/vaultRail";
+import { TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
 import type { LspManager } from "./lsp";
 import {
   buildBufferResponse,
@@ -73,8 +76,6 @@ const execFileAsync = promisify(execFile);
 
 const MAX_RECENT = DEFAULT_MAX_RECENT;
 const MAX_PERSISTED_SESSIONS = 50;
-const MAX_DIR_WATCHERS = 128;
-const TEMP_PREFIX = ".celestite-tmp-";
 const WORKSPACE_CONFIG_DIR = ".celestite";
 const WORKSPACE_SETTINGS_FILE = "settings.json";
 
@@ -94,16 +95,6 @@ const GIT_METADATA_FILES = new Set([
   "FETCH_HEAD",
   "ORIG_HEAD",
   "shallow",
-]);
-
-/** Heavy/noisy directory segments skipped when attaching worktree dir watchers. */
-const IGNORED_WATCH_SEGMENTS = new Set([
-  ".git",
-  "node_modules",
-  "target",
-  ".direnv",
-  ".venv",
-  ".cache",
 ]);
 
 function sanitizeShortcuts(raw: unknown): ShortcutMap {
@@ -865,14 +856,11 @@ function findCliWorkspaceDir(): string | null {
 
 export class WorkspaceService {
   private readonly lspManager: LspManager | null;
+  private readonly watcher: WorkspaceWatcher;
   private rootRealPath: string | null = null;
-  private dirWatchers = new Map<string, FSWatcher>();
   private gitWatchers: FSWatcher[] = [];
   private watchEpoch = 0;
-  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private gitNotifyTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingWatchPaths = new Set<string>();
-  private suppressWatchUntil = 0;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
   private recentStateQueue: Promise<void> = Promise.resolve();
   private gitStatusInflight: {
@@ -882,6 +870,17 @@ export class WorkspaceService {
 
   constructor(lspManager?: LspManager) {
     this.lspManager = lspManager ?? null;
+    this.watcher = new WorkspaceWatcher({
+      onChanges: (event, resolvedAbsChanges) => {
+        this.emitWorkspaceChanged(event, resolvedAbsChanges);
+      },
+      onGitRootDetected: () => {
+        if (this.gitWatchers.length === 0 && this.rootRealPath) {
+          void this.startGitWatchers(this.rootRealPath, this.watchEpoch);
+          this.scheduleGitChanged();
+        }
+      },
+    });
   }
 
   private runPersistedStateMutation<T>(
@@ -906,36 +905,35 @@ export class WorkspaceService {
     return task.then(() => result);
   }
 
-  private markSelfMutation(): void {
-    this.suppressWatchUntil = Date.now() + 300;
-  }
-
-  private scheduleWorkspaceChanged(changedAbsPath?: string): void {
-    if (changedAbsPath) {
-      this.pendingWatchPaths.add(changedAbsPath);
-    }
+  private emitWorkspaceChanged(
+    event: WorkspaceChangeEvent,
+    resolvedAbsChanges: Array<{
+      absPath: string;
+      kind: "created" | "changed" | "deleted";
+    }>,
+  ): void {
     // Full workspace refresh already includes git status, so cancel any git-only timer.
     if (this.gitNotifyTimer) {
       clearTimeout(this.gitNotifyTimer);
       this.gitNotifyTimer = null;
     }
-    if (this.notifyTimer) clearTimeout(this.notifyTimer);
-    this.notifyTimer = setTimeout(() => {
-      this.notifyTimer = null;
-      const changed = Array.from(this.pendingWatchPaths);
-      this.pendingWatchPaths.clear();
-      this.lspManager?.notifyWorkspaceFilesChanged(
-        changed.length > 0 ? changed : undefined,
-      );
-      for (const win of BrowserWindow.getAllWindows()) {
-        win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED);
-      }
-    }, 220);
+    if (this.lspManager && this.rootRealPath) {
+      const lspEvents: LspFileEvent[] =
+        resolvedAbsChanges.length > 0
+          ? resolvedAbsChanges.map((item) => ({
+              uri: pathToFileURL(item.absPath).href,
+              type:
+                item.kind === "deleted" ? 3 : item.kind === "created" ? 1 : 2,
+            }))
+          : [{ uri: pathToFileURL(this.rootRealPath).href, type: 2 }];
+      this.lspManager.notifyWatchedFilesChanged(lspEvents);
+    }
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED, event);
+    }
   }
 
   private scheduleGitChanged(): void {
-    // If a full workspace change is already queued, it will refresh git too.
-    if (this.notifyTimer) return;
     if (this.gitNotifyTimer) clearTimeout(this.gitNotifyTimer);
     this.gitNotifyTimer = setTimeout(() => {
       this.gitNotifyTimer = null;
@@ -962,64 +960,8 @@ export class WorkspaceService {
 
   private stopWatcher(): void {
     this.watchEpoch += 1;
-    if (this.notifyTimer) {
-      clearTimeout(this.notifyTimer);
-      this.notifyTimer = null;
-    }
-    this.pendingWatchPaths.clear();
-    for (const watcher of this.dirWatchers.values()) {
-      try {
-        watcher.close();
-      } catch {
-        // Ignore close errors
-      }
-    }
-    this.dirWatchers.clear();
+    this.watcher.stop();
     this.stopGitWatchers();
-  }
-
-  private attachDirWatcher(relDir: string, absDir: string): void {
-    if (this.dirWatchers.has(relDir)) return;
-    try {
-      const watcher = watch(absDir, (_eventType, filename) => {
-        if (typeof filename === "string") {
-          if (filename.startsWith(TEMP_PREFIX) || filename.endsWith(".lock")) {
-            return;
-          }
-          if (filename === ".git") {
-            // Handle `git init` inside an open vault while letting git watchers handle `.git` internals
-            if (
-              relDir === "" &&
-              this.gitWatchers.length === 0 &&
-              this.rootRealPath
-            ) {
-              void this.startGitWatchers(this.rootRealPath, this.watchEpoch);
-              this.scheduleGitChanged();
-            }
-            return;
-          }
-        }
-        if (Date.now() < this.suppressWatchUntil) return;
-        const changedAbs =
-          typeof filename === "string" && filename
-            ? join(absDir, filename)
-            : absDir;
-        this.scheduleWorkspaceChanged(changedAbs);
-      });
-      watcher.on("error", () => {
-        try {
-          watcher.close();
-        } catch {
-          // Ignore close errors
-        }
-        if (this.dirWatchers.get(relDir) === watcher) {
-          this.dirWatchers.delete(relDir);
-        }
-      });
-      this.dirWatchers.set(relDir, watcher);
-    } catch {
-      // Ignore transient ENOENT / ENOSPC on individual directory watch
-    }
   }
 
   private async startGitWatchers(
@@ -1092,53 +1034,13 @@ export class WorkspaceService {
   private startWatcher(rootPath: string): void {
     this.stopWatcher();
     const epoch = this.watchEpoch;
-    this.attachDirWatcher("", rootPath);
+    this.watcher.start(rootPath);
     void this.startGitWatchers(rootPath, epoch);
   }
 
   async setWatchedDirs(relDirs: readonly string[]): Promise<void> {
-    const root = this.rootRealPath;
-    if (!root) return;
-    const expectedEpoch = this.watchEpoch;
-
-    const desired = new Set<string>([""]);
-    for (const raw of relDirs) {
-      const normalized = normalizeScopePath(raw);
-      if (!normalized) continue;
-      if (
-        normalized.split("/").some((seg) => IGNORED_WATCH_SEGMENTS.has(seg))
-      ) {
-        continue;
-      }
-      desired.add(normalized);
-      if (desired.size >= MAX_DIR_WATCHERS) break;
-    }
-
-    for (const [dir, watcher] of Array.from(this.dirWatchers.entries())) {
-      if (!desired.has(dir)) {
-        try {
-          watcher.close();
-        } catch {
-          // Ignore close errors
-        }
-        this.dirWatchers.delete(dir);
-      }
-    }
-
-    for (const relDir of desired) {
-      if (this.watchEpoch !== expectedEpoch) return;
-      if (this.dirWatchers.has(relDir)) continue;
-      try {
-        const absDir = await resolveInsideRoot(root, relDir, true);
-        if (this.watchEpoch !== expectedEpoch) return;
-        if (await isDirectory(absDir)) {
-          if (this.watchEpoch !== expectedEpoch) return;
-          this.attachDirWatcher(relDir, absDir);
-        }
-      } catch {
-        // Ignore deleted or invalid directories
-      }
-    }
+    if (!this.rootRealPath) return;
+    await this.watcher.setWatchedDirs(relDirs);
   }
 
   private requireRoot(): string {
@@ -1462,10 +1364,15 @@ export class WorkspaceService {
     const dir = join(root, WORKSPACE_CONFIG_DIR);
     const target = join(dir, WORKSPACE_SETTINGS_FILE);
     const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
-    this.markSelfMutation();
+    const payload = `${JSON.stringify(clean, null, 2)}\n`;
+    this.watcher.recordSelfMutation(WORKSPACE_CONFIG_DIR);
+    this.watcher.recordSelfWrite(
+      `${WORKSPACE_CONFIG_DIR}/${WORKSPACE_SETTINGS_FILE}`,
+      payload,
+    );
     await mkdir(dir, { recursive: true });
     try {
-      await writeFile(tmp, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
+      await writeFile(tmp, payload, "utf8");
       await rename(tmp, target);
       this.lspManager?.updateSettings(clean);
     } catch (err) {
@@ -1545,7 +1452,8 @@ export class WorkspaceService {
     const abs = await resolveInsideRoot(root, relPath);
     const dir = dirname(abs);
     const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
-    this.markSelfMutation();
+    this.watcher.recordSelfWrite(relPath, content);
+    await mkdir(dir, { recursive: true });
     try {
       await writeFile(tmp, content, "utf8");
       await rename(tmp, abs);
@@ -1558,10 +1466,12 @@ export class WorkspaceService {
 
   async createEmptyFile(relPath: string): Promise<void> {
     const abs = await resolveInsideRoot(this.requireRoot(), relPath);
-    this.markSelfMutation();
+    this.watcher.recordSelfMutation(relPath);
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, "", { encoding: "utf8", flag: "wx" });
-    this.lspManager?.notifyWorkspaceFilesChanged([abs]);
+    this.lspManager?.notifyWatchedFilesChanged([
+      { uri: pathToFileURL(abs).href, type: 1 },
+    ]);
   }
 
   async createDirectory(relPath: string): Promise<void> {
@@ -1569,7 +1479,7 @@ export class WorkspaceService {
     if (await exists(abs)) {
       throw new Error(`Directory already exists: ${relPath}`);
     }
-    this.markSelfMutation();
+    this.watcher.recordSelfMutation(relPath);
     await mkdir(abs, { recursive: true });
   }
 
@@ -1584,21 +1494,27 @@ export class WorkspaceService {
     if (await exists(newAbs)) {
       throw new Error(`Destination already exists: ${newRelPath}`);
     }
-    this.markSelfMutation();
+    this.watcher.recordSelfMutation(oldRelPath);
+    this.watcher.recordSelfMutation(newRelPath);
     await mkdir(dirname(newAbs), { recursive: true });
     await rename(oldAbs, newAbs);
-    this.lspManager?.notifyWorkspaceFilesChanged([oldAbs, newAbs]);
+    this.lspManager?.notifyWatchedFilesChanged([
+      { uri: pathToFileURL(oldAbs).href, type: 3 },
+      { uri: pathToFileURL(newAbs).href, type: 1 },
+    ]);
   }
 
   async deleteEntry(relPath: string): Promise<void> {
     const abs = await resolveInsideRoot(this.requireRoot(), relPath);
-    this.markSelfMutation();
+    this.watcher.recordSelfMutation(relPath);
     try {
       await shell.trashItem(abs);
     } catch {
       await rm(abs, { recursive: true });
     }
-    this.lspManager?.notifyWorkspaceFilesChanged([abs]);
+    this.lspManager?.notifyWatchedFilesChanged([
+      { uri: pathToFileURL(abs).href, type: 3 },
+    ]);
   }
 
   dispose(): void {

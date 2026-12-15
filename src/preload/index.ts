@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC_CHANNELS, type CelestiteApi } from "@shared/ipc";
+import {
+  IPC_CHANNELS,
+  type CelestiteApi,
+  type WorkspaceChangeEvent,
+} from "@shared/ipc";
 import type {
   LspLogEntry,
   LspNotificationEvent,
@@ -44,7 +48,10 @@ const api: CelestiteApi = {
     ipcRenderer.send(IPC_CHANNELS.WORKSPACE_SAVE_STATE, rootPath, state);
   },
   onWorkspaceChanged: (listener) => {
-    const handler = () => listener();
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload?: WorkspaceChangeEvent,
+    ) => listener(payload);
     ipcRenderer.on(IPC_CHANNELS.WORKSPACE_CHANGED, handler);
     return () => {
       ipcRenderer.off(IPC_CHANNELS.WORKSPACE_CHANGED, handler);

@@ -21,14 +21,19 @@ export function VideoViewer(props: VideoViewerProps) {
     return doc ? getDocPath(doc) : "";
   };
 
+  const diskRevision = () => props.ctx.doc()?.diskRevision ?? 0;
+
   const fileUrl = () => {
     const path = filePath();
-    return path ? buildWorkspaceFileUrl(path) : "";
+    if (!path) return "";
+    const base = buildWorkspaceFileUrl(path);
+    const rev = diskRevision();
+    return rev > 0 ? `${base}?v=${rev}` : base;
   };
 
   createEffect(
-    () => filePath(),
-    (path) => {
+    () => ({ path: filePath(), rev: diskRevision() }),
+    ({ path }) => {
       setDimensions(null);
       setDuration(null);
       setFileSize(null);

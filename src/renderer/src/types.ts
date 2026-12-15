@@ -14,6 +14,15 @@ export interface NoteDocument {
   virtualUri?: string;
   /** True for read-only documents that must never be modified or saved to disk */
   readOnly?: boolean;
+  /**
+   * Latest disk content when the file changed externally while this document
+   * had unsaved edits. Null/undefined when no conflict is active.
+   */
+  externalConflictContent?: string | null;
+  /** True when the backing file was deleted externally while still open in a tab. */
+  deletedOnDisk?: boolean;
+  /** Monotonic revision bumped on external disk updates (used by media/PDF/EML viewers). */
+  diskRevision?: number;
 }
 
 export interface TreeFolder {

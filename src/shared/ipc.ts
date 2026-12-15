@@ -280,6 +280,21 @@ export interface FileStatInfo {
   mtimeMs: number;
 }
 
+export type WorkspaceFileChangeKind = "created" | "changed" | "deleted";
+
+export interface WorkspaceFileChange {
+  /** Workspace-relative POSIX path, e.g. "notes/arch.md" */
+  path: string;
+  kind: WorkspaceFileChangeKind;
+}
+
+export interface WorkspaceChangeEvent {
+  /** Specific relative entries changed on disk (may be empty if unknown/broad) */
+  changes: WorkspaceFileChange[];
+  /** True when at least one OS watcher event omitted the filename or was broad */
+  hasUnknownChanges: boolean;
+}
+
 export interface CelestiteApi {
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
@@ -308,7 +323,9 @@ export interface CelestiteApi {
     rootPath: string,
     state: WorkspaceSessionState,
   ) => void;
-  onWorkspaceChanged: (listener: () => void) => () => void;
+  onWorkspaceChanged: (
+    listener: (event?: WorkspaceChangeEvent) => void,
+  ) => () => void;
   onGitChanged: (listener: () => void) => () => void;
   setWatchedDirs: (relDirs: string[]) => Promise<void>;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;

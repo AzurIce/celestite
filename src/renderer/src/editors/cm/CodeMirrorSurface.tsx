@@ -8,8 +8,11 @@ import { EditorView } from "@codemirror/view";
 import { createEffect, onSettled } from "solid-js";
 import type { DocChangeBroadcast } from "../../store/workspace";
 import {
+  computeMinimalTextChange,
   computeTextMetrics,
   createCoreTextExtensions,
+  ExternalReloadAnnotation,
+  isProgrammaticDocSync,
   RemoteSyncAnnotation,
   type TextChangeEvent,
   type TextMetrics,
@@ -92,6 +95,46 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     props.onLocationConsumed?.(target.seq);
   };
 
+  const applyExternalContent = (nextContent: string) => {
+    if (!view) return;
+    const current = view.state.doc.toString();
+    const diff = computeMinimalTextChange(current, nextContent);
+    if (!diff) return;
+
+    const prevScrollTop = view.scrollDOM.scrollTop;
+    const prevScrollLeft = view.scrollDOM.scrollLeft;
+    const changeSet = view.state.changes(diff);
+    const prevMain = view.state.selection.main;
+    const mappedAnchor = Math.max(
+      0,
+      Math.min(changeSet.mapPos(prevMain.anchor, 1), nextContent.length),
+    );
+    const mappedHead = Math.max(
+      0,
+      Math.min(changeSet.mapPos(prevMain.head, 1), nextContent.length),
+    );
+
+    view.dispatch({
+      changes: diff,
+      selection: { anchor: mappedAnchor, head: mappedHead },
+      scrollIntoView: false,
+      annotations: [
+        ExternalReloadAnnotation.of(true),
+        Transaction.addToHistory.of(false),
+      ],
+    });
+
+    requestAnimationFrame(() => {
+      if (!view) return;
+      if (Math.abs(view.scrollDOM.scrollTop - prevScrollTop) >= 1) {
+        view.scrollDOM.scrollTop = prevScrollTop;
+      }
+      if (Math.abs(view.scrollDOM.scrollLeft - prevScrollLeft) >= 1) {
+        view.scrollDOM.scrollLeft = prevScrollLeft;
+      }
+    });
+  };
+
   onSettled(() => {
     if (!hostEl) return;
     // Capture docId on mount so async callbacks and unmount cleanup never read a
@@ -100,12 +143,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
 
     const updateListenerExt = EditorView.updateListener.of((update) => {
       if (update.docChanged) {
-        const isRemoteSync =
-          update.transactions.length > 0 &&
-          update.transactions.every((tr) =>
-            Boolean(tr.annotation(RemoteSyncAnnotation)),
-          );
-        if (!isRemoteSync) {
+        if (!isProgrammaticDocSync(update.transactions)) {
           version += 1;
           props.onChange({
             docId: mountedDocId,
@@ -121,24 +159,42 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     });
 
     const cached = props.getViewState?.<CmViewSnapshot>();
+    const hasMatchingCachedDoc = Boolean(
+      cached && cached.kind === "codemirror" && cached.docId === mountedDocId,
+    );
     const canRestoreSnapshot =
-      cached &&
-      cached.kind === "codemirror" &&
-      cached.docId === mountedDocId &&
-      cached.state.doc.toString() === props.content;
+      hasMatchingCachedDoc && cached!.state.doc.toString() === props.content;
 
     if (canRestoreSnapshot) {
-      featureCompartment = cached.featureCompartment;
-      listenerCompartment = cached.listenerCompartment;
+      featureCompartment = cached!.featureCompartment;
+      listenerCompartment = cached!.listenerCompartment;
     }
 
     const initialExtensions = props.extensions ?? [];
     appliedExtensions = initialExtensions;
 
+    const initialSelection =
+      !canRestoreSnapshot && hasMatchingCachedDoc && cached
+        ? {
+            anchor: Math.max(
+              0,
+              Math.min(
+                cached.state.selection.main.anchor,
+                props.content.length,
+              ),
+            ),
+            head: Math.max(
+              0,
+              Math.min(cached.state.selection.main.head, props.content.length),
+            ),
+          }
+        : undefined;
+
     const initialState = canRestoreSnapshot
-      ? cached.state
+      ? cached!.state
       : EditorState.create({
           doc: props.content,
+          ...(initialSelection ? { selection: initialSelection } : {}),
           extensions: [
             ...createCoreTextExtensions(),
             featureCompartment.of(initialExtensions),
@@ -151,7 +207,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       parent: hostEl,
     });
 
-    if (canRestoreSnapshot) {
+    if (canRestoreSnapshot && cached) {
       // Rebind dynamic compartments on restored state so callbacks point to this mounted surface
       view.dispatch({
         effects: [
@@ -164,15 +220,26 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
         view.scrollDOM.scrollTop = cached.scrollTop;
         view.scrollDOM.scrollLeft = cached.scrollLeft;
       });
+    } else if (hasMatchingCachedDoc && cached) {
+      // Document changed externally while tab was inactive; preserve scroll viewport
+      requestAnimationFrame(() => {
+        if (!view) return;
+        view.scrollDOM.scrollTop = cached.scrollTop;
+        view.scrollDOM.scrollLeft = cached.scrollLeft;
+      });
     }
 
     props.onMetrics?.(computeTextMetrics(view.state));
     applyLocationTarget(props.targetLocation);
 
-    // Apply incremental edits from sibling split panes viewing the same document
+    // Apply incremental edits from sibling split panes or external disk reloads
     const unsubscribeRemote = props.subscribeRemoteChanges?.((event) => {
       if (!view) return;
       if (event.docId !== mountedDocId) return;
+      if (event.externalReload) {
+        applyExternalContent(event.content);
+        return;
+      }
       if (props.tabId && event.sourceTabId === props.tabId) return;
 
       const currentDoc = view.state.doc;
@@ -236,25 +303,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   createEffect(
     () => props.content,
     (nextContent) => {
-      if (!view) return;
-      const current = view.state.doc.toString();
-      if (current === nextContent) return;
-      const clampedAnchor = Math.min(
-        view.state.selection.main.anchor,
-        nextContent.length,
-      );
-      const clampedHead = Math.min(
-        view.state.selection.main.head,
-        nextContent.length,
-      );
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: nextContent },
-        selection: { anchor: clampedAnchor, head: clampedHead },
-        annotations: [
-          RemoteSyncAnnotation.of(true),
-          Transaction.addToHistory.of(false),
-        ],
-      });
+      applyExternalContent(nextContent);
     },
   );
 

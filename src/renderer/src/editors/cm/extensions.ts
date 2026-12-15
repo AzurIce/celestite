@@ -29,6 +29,7 @@ import {
   EditorState,
   type ChangeSet,
   type Extension,
+  type Transaction,
 } from "@codemirror/state";
 import {
   crosshairCursor,
@@ -46,10 +47,64 @@ import { getFileExtension } from "../../store/workspace";
 import { celestiteBaseTheme, celestiteHighlightStyle } from "./theme";
 
 /**
- * Marks transactions applied from another split pane or external disk reload so
- * local `onChange` listeners and language services ignore them without echoing.
+ * Marks transactions applied from another split pane so local `onChange`
+ * listeners and language services ignore them without echoing.
  */
 export const RemoteSyncAnnotation = Annotation.define<boolean>();
+
+/**
+ * Marks transactions applied from an external disk reload so `onChange` does
+ * NOT mark the tab dirty and LSP extensions do not emit duplicate `didChange`s.
+ */
+export const ExternalReloadAnnotation = Annotation.define<boolean>();
+
+export function isProgrammaticDocSync(
+  transactions: readonly Transaction[],
+): boolean {
+  return (
+    transactions.length > 0 &&
+    transactions.every(
+      (tr) =>
+        Boolean(tr.annotation(RemoteSyncAnnotation)) ||
+        Boolean(tr.annotation(ExternalReloadAnnotation)),
+    )
+  );
+}
+
+/**
+ * Computes a minimal single-span replacement (`{ from, to, insert }`) between
+ * `prev` and `next` using longest common prefix/suffix matching. Preserves
+ * unchanged lines, cursor mapping, and scroll position on external reloads.
+ */
+export function computeMinimalTextChange(
+  prev: string,
+  next: string,
+): { from: number; to: number; insert: string } | null {
+  if (prev === next) return null;
+
+  let start = 0;
+  const minLen = Math.min(prev.length, next.length);
+  while (start < minLen && prev.charCodeAt(start) === next.charCodeAt(start)) {
+    start += 1;
+  }
+
+  let prevEnd = prev.length;
+  let nextEnd = next.length;
+  while (
+    prevEnd > start &&
+    nextEnd > start &&
+    prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
+    prevEnd -= 1;
+    nextEnd -= 1;
+  }
+
+  return {
+    from: start,
+    to: prevEnd,
+    insert: next.slice(start, nextEnd),
+  };
+}
 
 export interface TextChangeEvent {
   docId: string;

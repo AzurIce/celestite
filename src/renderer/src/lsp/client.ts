@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { WorkspaceSettings } from "@shared/ipc";
+import type { WorkspaceSettings } from "../../../shared/ipc";
 import {
   findMatchingLspServer,
   getLspLanguageId,
@@ -24,7 +24,7 @@ import {
   type LspSignatureHelp,
   type LspSymbolInformation,
   type LspWorkspaceEdit,
-} from "@shared/lsp";
+} from "../../../shared/lsp";
 
 export interface LspTextChange {
   range?: LspRange;
@@ -757,7 +757,8 @@ export class LspClient {
 
     const uri = relPathToFileUri(rootPath, relPath);
     const key = this.docKey(server.id, uri);
-    if (!this.openDocs.has(key)) return;
+    const tracked = this.openDocs.get(key);
+    if (!tracked) return;
 
     const sync = status.capabilities?.textDocumentSync;
     const includeText =
@@ -765,10 +766,42 @@ export class LspClient {
       typeof sync.save === "object" &&
       Boolean(sync.save.includeText);
 
-    void window.celestite?.lsp.notify(server.id, "textDocument/didSave", {
-      textDocument: { uri },
-      ...(includeText ? { text } : {}),
-    });
+    void (async () => {
+      await tracked.openPromise;
+      await tracked.didOpenPromise;
+      await tracked.lastChangePromise;
+      if (this.openDocs.get(key) !== tracked) return;
+      await window.celestite?.lsp.notify(server.id, "textDocument/didSave", {
+        textDocument: { uri },
+        ...(includeText ? { text } : {}),
+      });
+    })();
+  }
+
+  /**
+   * Synchronizes an external disk reload for an open LSP document by pushing a
+   * full `textDocument/didChange` followed by `textDocument/didSave`.
+   */
+  syncExternalContent(
+    rootPath: string | null,
+    relPath: string,
+    text: string,
+    settings: WorkspaceSettings,
+  ): void {
+    if (!rootPath) return;
+    const server = this.getServerForPath(relPath, settings);
+    if (!server) return;
+    const status = this.getStatus(server.id);
+    if (status?.state !== "ready") return;
+
+    const uri = relPathToFileUri(rootPath, relPath);
+    const key = this.docKey(server.id, uri);
+    if (!this.openDocs.has(key)) return;
+
+    if (this.getSyncKind(server.id) !== 0) {
+      void this.changeDocument(server.id, uri, [{ text }]);
+    }
+    this.notifySaved(rootPath, relPath, text, settings);
   }
 
   closeDocument(serverId: string, uri: string): void {

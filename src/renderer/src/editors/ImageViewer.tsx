@@ -25,9 +25,14 @@ export function ImageViewer(props: ImageViewerProps) {
     return doc ? getDocPath(doc) : "";
   };
 
+  const diskRevision = () => props.ctx.doc()?.diskRevision ?? 0;
+
   const fileUrl = () => {
     const path = filePath();
-    return path ? buildWorkspaceFileUrl(path) : "";
+    if (!path) return "";
+    const base = buildWorkspaceFileUrl(path);
+    const rev = diskRevision();
+    return rev > 0 ? `${base}?v=${rev}` : base;
   };
 
   const toggleFitZoom = () => {
@@ -43,8 +48,8 @@ export function ImageViewer(props: ImageViewerProps) {
   };
 
   createEffect(
-    () => filePath(),
-    (path) => {
+    () => ({ path: filePath(), rev: diskRevision() }),
+    ({ path }) => {
       setDimensions(null);
       setFileSize(null);
       setFailed(false);

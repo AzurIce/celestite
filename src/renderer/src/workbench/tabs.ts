@@ -222,9 +222,26 @@ export function createTabManager(
 
   const ensureLoadedForProvider = (docId: string, editorId: string) => {
     const provider = resolver.getProvider(editorId);
+    const doc = workspace.getDocument(docId);
     if (provider?.loadsText !== false) {
-      void workspace.ensureDocumentLoaded(docId);
+      if (doc?.loaded) {
+        void workspace.reconcileDocumentFromDisk(docId);
+      } else {
+        void workspace.ensureDocumentLoaded(docId);
+      }
+    } else if (doc) {
+      void workspace.reconcileDocumentFromDisk(docId);
     }
+  };
+
+  const getOpenDocIds = (): ReadonlySet<string> => {
+    const ids = new Set<string>();
+    for (const pane of Object.values(layoutState().panes)) {
+      for (const tab of pane.tabs) {
+        ids.add(tab.target.docId);
+      }
+    }
+    return ids;
   };
 
   const cleanupClosedTabResources = (closedTabIds: readonly string[]) => {
@@ -484,8 +501,12 @@ export function createTabManager(
 
   const closeTabs = (tabIds: readonly string[]) => {
     if (tabIds.length === 0) return;
+    const unreferencedDocIds = getUnreferencedDocIdsAfterClose(tabIds);
     setLayoutState((prev) => closeTabsInLayout(prev, tabIds, idGen.nextPaneId));
     cleanupClosedTabResources(tabIds);
+    for (const docId of unreferencedDocIds) {
+      workspace.removeOrphanedDocument(docId);
+    }
     // Ensure newly activated tabs across panes are loaded
     const nextState = layoutState();
     for (const pane of Object.values(nextState.panes)) {
@@ -547,11 +568,15 @@ export function createTabManager(
       return;
     }
     const allIds = allTabs().map((t) => t.id);
+    const allDocIds = Array.from(getOpenDocIds());
     saveHandlersByTab.clear();
     viewStateByTab.clear();
     setStatusItemsMap({});
     setLayoutState(createInitialEditorLayout("pane-1"));
     cleanupClosedTabResources(allIds);
+    for (const docId of allDocIds) {
+      workspace.removeOrphanedDocument(docId);
+    }
   };
 
   const closeTabsForDocs = (docIds: readonly string[]) => {
@@ -1162,6 +1187,7 @@ export function createTabManager(
     // Compatibility & active getters
     tabs,
     allTabs,
+    getOpenDocIds,
     activeTabId,
     activeTab,
     activeDoc,

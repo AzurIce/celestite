@@ -34,6 +34,7 @@ export default function App() {
   const workspace = createWorkspaceState();
   const resolver = createEditorResolver(EDITOR_PROVIDERS);
   const tabs = createTabManager(resolver, workspace);
+  workspace.setOpenDocIdsProvider(() => tabs.getOpenDocIds());
   const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -174,12 +175,19 @@ export default function App() {
     },
   );
 
-  // Sync visible expanded/scoped directories to main-process watchers (Zed-style lazy watching)
+  // Sync open-tab, expanded, and scoped directories to main-process watchers
   createEffect(
     () => {
       const root = workspace.rootPath();
       if (!root) return null;
-      return workspace.getWatchedDirPaths();
+      const openTabPaths: string[] = [];
+      for (const tab of tabs.allTabs()) {
+        const doc = workspace.getDocument(tab.target.docId);
+        if (doc && !doc.virtualUri) {
+          openTabPaths.push(getDocPath(doc));
+        }
+      }
+      return workspace.getWatchedDirPaths(openTabPaths);
     },
     (dirs) => {
       if (!dirs) return;
@@ -194,7 +202,10 @@ export default function App() {
       if (!prevId || workspace.settings().autoSave !== "onBlur") return;
       const prevTab = tabs.findTabById(prevId);
       if (prevTab && tabs.isTabDirty(prevTab)) {
-        void workspace.saveDocument(prevTab.target.docId);
+        const doc = workspace.getDocument(prevTab.target.docId);
+        if (doc && doc.externalConflictContent == null && !doc.deletedOnDisk) {
+          void workspace.saveDocument(prevTab.target.docId);
+        }
       }
     },
     { defer: true },
@@ -368,11 +379,12 @@ export default function App() {
     const unsubEdited = workspace.onDocEdited((docId) => {
       tabs.pinTabsForDoc(docId);
     });
-    const unsubWatch = window.celestite.onWorkspaceChanged(() => {
-      void workspace.refreshFromDisk();
+    const unsubWatch = window.celestite.onWorkspaceChanged((event) => {
+      void workspace.refreshFromDisk(event);
     });
     const unsubGitWatch = window.celestite.onGitChanged?.(() => {
       void workspace.refreshGitStatus();
+      void workspace.reconcileLoadedDocumentsFromDisk();
     });
     const unsubCloseRequest = window.celestite.onCloseRequested?.(() => {
       const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
@@ -384,18 +396,32 @@ export default function App() {
 
     void workspace.initialize();
 
-    let lastFocusRefreshAt = 0;
-    const handleWindowFocus = () => {
+    let lastFocusDirRefreshAt = 0;
+    const triggerFocusReconcile = () => {
       if (!workspace.rootPath()) return;
       const now = Date.now();
-      if (now - lastFocusRefreshAt < 1000) return;
-      lastFocusRefreshAt = now;
-      void workspace.refreshFromDisk();
+      if (now - lastFocusDirRefreshAt >= 500) {
+        lastFocusDirRefreshAt = now;
+        void workspace.refreshFromDisk();
+      } else {
+        // Always reconcile open/loaded documents immediately even on rapid window switches
+        void workspace.reconcileLoadedDocumentsFromDisk();
+      }
+    };
+
+    const handleWindowFocus = () => {
+      triggerFocusReconcile();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        triggerFocusReconcile();
+      }
     };
 
     const handleWindowBlur = () => {
       if (workspace.settings().autoSave === "onBlur") {
-        void workspace.saveAllDirtyDocuments();
+        void workspace.saveAllDirtyDocuments({ skipConflicts: true });
       }
     };
 
@@ -473,6 +499,7 @@ export default function App() {
 
     window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("keydown", handleKeyDown, true);
     return () => {
@@ -486,6 +513,7 @@ export default function App() {
       unsubCloseRequest?.();
       window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("keydown", handleKeyDown, true);
     };
