@@ -833,8 +833,31 @@ function buildDecorSet(
         break;
       }
       case "notist-attr": {
-        const active = isRangeTouched(state, focused, from, to);
-        addMark(from, to, active ? "cm-notist-syntax" : "cm-notist-attr-badge");
+        const startLine = doc.lineAt(from).number;
+        const endPos = to > from ? to - 1 : from;
+        const endLine = doc.lineAt(endPos).number;
+        const isBlockAttr =
+          d.kind.is_doc ||
+          endLine > startLine ||
+          (from === doc.line(startLine).from && to >= doc.line(endLine).to);
+
+        if (isBlockAttr) {
+          for (let ln = startLine; ln <= endLine; ln++) {
+            const lineObj = doc.line(ln);
+            const classes = ["cm-notist-attr-block"];
+            if (d.kind.is_doc) classes.push("cm-notist-attr-doc");
+            if (ln === startLine) classes.push("cm-notist-attr-block-start");
+            if (ln === endLine) classes.push("cm-notist-attr-block-end");
+            addLine(lineObj.from, classes.join(" "));
+          }
+        } else {
+          const active = isRangeTouched(state, focused, from, to);
+          addMark(
+            from,
+            to,
+            active ? "cm-notist-syntax" : "cm-notist-attr-badge",
+          );
+        }
         break;
       }
       case "widget-slot":
@@ -1137,6 +1160,26 @@ const notistLivePreviewTheme = EditorView.theme({
     backgroundColor: "var(--bg-hover)",
     borderRadius: "4px",
     padding: "0 4px",
+  },
+  ".cm-notist-attr-block": {
+    backgroundColor: "var(--bg-code-surface, var(--bg-chrome))",
+    fontFamily: "var(--font-mono)",
+    fontSize: "var(--code-font-size, 13px)",
+    lineHeight: "1.6",
+    color: "var(--text-secondary)",
+    borderLeft: "2px solid var(--border-strong)",
+    paddingLeft: "12px !important",
+    paddingRight: "14px !important",
+  },
+  ".cm-notist-attr-block-start": {
+    borderTopLeftRadius: "4px",
+    borderTopRightRadius: "6px",
+    paddingTop: "6px !important",
+  },
+  ".cm-notist-attr-block-end": {
+    borderBottomLeftRadius: "4px",
+    borderBottomRightRadius: "6px",
+    paddingBottom: "6px !important",
   },
   ".cm-notist-block-widget": {
     position: "relative",

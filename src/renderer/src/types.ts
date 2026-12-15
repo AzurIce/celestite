@@ -10,6 +10,10 @@ export interface NoteDocument {
   savedContent: string;
   /** Live working content */
   content: string;
+  /** Optional LSP virtual URI (e.g. `notist-builtin:///...`, `notist-git:///...`) */
+  virtualUri?: string;
+  /** True for read-only documents that must never be modified or saved to disk */
+  readOnly?: boolean;
 }
 
 export interface TreeFolder {

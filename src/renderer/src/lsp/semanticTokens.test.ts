@@ -17,6 +17,7 @@ const NOTIST_LEGEND = {
     "number",
     "comment",
     "operator",
+    "path",
   ],
   tokenModifiers: ["declaration", "defaultLibrary"],
 };
@@ -95,5 +96,27 @@ describe("decodeSemanticTokens", () => {
     expect(decoded).toEqual([
       { line: 1, startChar: 2, length: 5, type: "type", modifiers: [] },
     ]);
+  });
+
+  test('decodes Notist struct type declarations and p"..." path tokens', () => {
+    // Line 0: `struct` (0..6 keyword), `Card` (7..11 type + declaration)
+    // Line 1: `p"./logo.svg"` (4..16 path)
+    const data = [0, 0, 6, 0, 0, 0, 7, 4, 1, 1, 1, 4, 12, 11, 0];
+    const decoded = decodeSemanticTokens(data, NOTIST_LEGEND);
+    expect(decoded).toEqual([
+      { line: 0, startChar: 0, length: 6, type: "keyword", modifiers: [] },
+      {
+        line: 0,
+        startChar: 7,
+        length: 4,
+        type: "type",
+        modifiers: ["declaration"],
+      },
+      { line: 1, startChar: 4, length: 12, type: "path", modifiers: [] },
+    ]);
+    expect(semanticTokenToClassName(decoded[1])).toBe(
+      "cm-sem-type cm-sem-mod-declaration",
+    );
+    expect(semanticTokenToClassName(decoded[2])).toBe("cm-sem-path");
   });
 });

@@ -271,19 +271,26 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Finds a 0-based line for Markdown heading slugs and Notist `@(id: ...)` anchors. */
+/** Finds a 0-based line for Markdown heading slugs and Notist `@{ id: ... }` / `@Type { id: ... }` / `@(id: ...)` anchors. */
 export function findAnchorLine(content: string, anchor: string): number {
   const decodedAnchor = decodeLinkComponent(anchor) ?? anchor;
   if (!decodedAnchor) return 0;
 
   const lines = content.split(/\r?\n/);
-  const idPattern = new RegExp(
-    `@\\(\\s*id\\s*:\\s*(["']?)${escapeRegExp(decodedAnchor)}\\1\\s*\\)`,
-    "i",
-  );
+  const escapedAnchor = escapeRegExp(decodedAnchor);
+  const idPatterns = [
+    // Modern `@{ ... id: "sec" ... }` or `@Type { ... id: "sec" ... }`
+    new RegExp(
+      `@(?:[A-Za-z_][\\w.]*\\s*)?\\{[^}]*\\bid\\s*:\\s*(["']?)${escapedAnchor}\\1(?=\\s*[,}])[^}]*\\}`,
+      "i",
+    ),
+    // Legacy `@(id: "sec")`
+    new RegExp(`@\\(\\s*id\\s*:\\s*(["']?)${escapedAnchor}\\1\\s*\\)`, "i"),
+  ];
   for (let i = 0; i < lines.length; i += 1) {
-    if (!idPattern.test(lines[i])) continue;
-    const remainder = lines[i].replace(idPattern, "").trim();
+    const matched = idPatterns.find((pattern) => pattern.test(lines[i]));
+    if (!matched) continue;
+    const remainder = lines[i].replace(matched, "").trim();
     if (remainder) return i;
     let targetLine = i + 1;
     while (targetLine < lines.length && !lines[targetLine].trim()) {

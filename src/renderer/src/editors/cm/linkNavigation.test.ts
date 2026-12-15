@@ -141,11 +141,25 @@ describe("findAnchorLine", () => {
     expect(findAnchorLine(content, "中文-标题")).toBe(4);
   });
 
-  test("finds Notist explicit id anchors", () => {
-    const content = ['@(id: "sec")', "## Target Section", "", "Details"].join(
+  test("finds Notist explicit id anchors in modern @{} / @Type{} and legacy @() syntax", () => {
+    const modern = ['@{ id: "sec" }', "## Target Section", "", "Details"].join(
       "\n",
     );
-    expect(findAnchorLine(content, "sec")).toBe(1);
+    expect(findAnchorLine(modern, "sec")).toBe(1);
+    expect(
+      findAnchorLine('@{ id: "inline" } ## Inline Heading', "inline"),
+    ).toBe(0);
+    expect(
+      findAnchorLine(
+        '@Section { class: "lead", id: "typed" }\n## Typed Heading',
+        "typed",
+      ),
+    ).toBe(1);
+
+    const legacy = ['@(id: "sec")', "## Target Section", "", "Details"].join(
+      "\n",
+    );
+    expect(findAnchorLine(legacy, "sec")).toBe(1);
     expect(findAnchorLine('@(id: "inline") ## Inline Heading', "inline")).toBe(
       0,
     );

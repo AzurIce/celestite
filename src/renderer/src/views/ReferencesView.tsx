@@ -2,6 +2,8 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { renderFileTypeIcon } from "../components/FileIcons";
 import { ChevronDownIcon, ChevronRightIcon } from "../components/Icons";
 import { getLspClient, type LspReferenceItem } from "../lsp/client";
+import { isNotistVirtualUri } from "../lsp/virtualUri";
+import { getNotistClient } from "../notist/client";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import { DockViewHeader } from "../workbench/DockViewHeader";
 import type { TabManager } from "../workbench/tabs";
@@ -72,11 +74,18 @@ export function ReferencesView(props: ReferencesViewProps) {
       const load = async () => {
         for (const group of currentGroups) {
           let content: string | null = null;
-          const loadedDoc = props.workspace.documents.find(
-            (d) => d.loaded && getDocPath(d) === group.relPath,
+          const firstUri = group.items[0]?.uri;
+          const isVirtual = Boolean(firstUri && isNotistVirtualUri(firstUri));
+          const loadedDoc = props.workspace.documents.find((d) =>
+            isVirtual
+              ? d.loaded && d.virtualUri === firstUri
+              : d.loaded && !d.virtualUri && getDocPath(d) === group.relPath,
           );
           if (loadedDoc) {
             content = loadedDoc.content;
+          } else if (isVirtual && firstUri) {
+            const vdoc = await getNotistClient().readVirtualDocument(firstUri);
+            content = vdoc?.text ?? null;
           } else {
             try {
               content = await window.celestite.readFile(group.relPath);
@@ -205,11 +214,19 @@ export function ReferencesView(props: ReferencesViewProps) {
                                     class="ref-item"
                                     title={snippet() || group.relPath}
                                     onClick={() => {
-                                      props.tabs.openLocation(
-                                        group.relPath,
-                                        item.range.start.line,
-                                        item.range.start.character,
-                                      );
+                                      if (isNotistVirtualUri(item.uri)) {
+                                        props.tabs.openVirtualLocation(
+                                          item.uri,
+                                          item.range.start.line,
+                                          item.range.start.character,
+                                        );
+                                      } else {
+                                        props.tabs.openLocation(
+                                          group.relPath,
+                                          item.range.start.line,
+                                          item.range.start.character,
+                                        );
+                                      }
                                     }}
                                   >
                                     <span class="ref-item-line">

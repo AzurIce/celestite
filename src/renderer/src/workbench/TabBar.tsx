@@ -171,7 +171,8 @@ export function TabBar(props: TabBarProps) {
     }
 
     const targetDoc = props.workspace.getDocument(target.target.docId);
-    const targetRelPath = targetDoc ? getDocPath(targetDoc) : "";
+    const targetRelPath =
+      targetDoc && !targetDoc.virtualUri ? getDocPath(targetDoc) : "";
     const filePathItems = targetRelPath
       ? createFilePathMenuItems({
           rootPath: props.workspace.rootPath(),

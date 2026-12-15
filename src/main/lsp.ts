@@ -29,7 +29,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 const HEADER_SEPARATOR = Buffer.from("\r\n\r\n", "ascii");
-const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+const MAX_BUFFER_BYTES = 128 * 1024 * 1024;
 const INIT_TIMEOUT_MS = 20_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const SHUTDOWN_TIMEOUT_MS = 1_500;
@@ -545,6 +545,9 @@ function summarizeCapabilities(caps?: LspServerCapabilities): string {
   if (notistExp && typeof notistExp === "object") {
     if (notistExp.editorDecor) parts.push("notist/editorDecor");
     if (notistExp.evalWidgets) parts.push("notist/evalWidgets");
+    if (notistExp.renderDocument) parts.push("notist/renderDocument");
+    if (notistExp.readPackageAsset) parts.push("notist/readPackageAsset");
+    if (notistExp.readVirtualDocument) parts.push("notist/readVirtualDocument");
   }
   const sync =
     typeof caps.textDocumentSync === "number"
@@ -571,6 +574,10 @@ function summarizeRpcParams(
   if (method === "workspace/symbol") {
     const query = typeof rec.query === "string" ? rec.query : "";
     return `${method} "${query}"`;
+  }
+  if (method === "notist/readPackageAsset") {
+    const assetPath = typeof rec.assetPath === "string" ? rec.assetPath : "";
+    return assetPath ? `${method} ${assetPath}` : method;
   }
   const td = rec.textDocument as { uri?: string; version?: number } | undefined;
   const pos = rec.position as { line?: number; character?: number } | undefined;
@@ -641,6 +648,28 @@ function summarizeRpcResult(method: string, result: unknown): string {
     const w = Array.isArray(rec.widgets) ? rec.widgets.length : 0;
     const c = Array.isArray(rec.components) ? rec.components.length : 0;
     return `${w} widgets, ${c} components`;
+  }
+  if (method === "notist/renderDocument") {
+    const rec = result as {
+      html?: string | null;
+      components?: unknown[];
+      error?: string | null;
+    };
+    if (rec.error && !rec.html) return "error";
+    const c = Array.isArray(rec.components) ? rec.components.length : 0;
+    const bytes = typeof rec.html === "string" ? rec.html.length : 0;
+    return `${bytes} chars, ${c} components`;
+  }
+  if (method === "notist/readPackageAsset") {
+    const rec = result as { mimeType?: string; content?: string };
+    const mime = rec.mimeType || "asset";
+    const len = typeof rec.content === "string" ? rec.content.length : 0;
+    return `${mime} (${len} b64)`;
+  }
+  if (method === "notist/readVirtualDocument") {
+    const rec = result as { text?: string };
+    const len = typeof rec.text === "string" ? rec.text.length : 0;
+    return `${len} chars (read-only)`;
   }
   if (method === "notist/editorDecor") {
     const rec = result as { decors?: unknown[] };
@@ -884,6 +913,11 @@ export class LspManager {
     return Array.from(this.servers.values()).map((entry) =>
       this.toStatus(entry),
     );
+  }
+
+  getServerStatus(serverId: string): LspServerStatus | undefined {
+    const entry = this.servers.get(serverId);
+    return entry ? this.toStatus(entry) : undefined;
   }
 
   private getEnvForRoot(
@@ -1211,6 +1245,7 @@ export class LspManager {
                     "number",
                     "regexp",
                     "operator",
+                    "path",
                   ],
                   tokenModifiers: [
                     "declaration",

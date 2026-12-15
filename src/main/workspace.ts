@@ -46,6 +46,12 @@ import {
 } from "@shared/ipc";
 import { sanitizeLspServerOverrides } from "@shared/lsp";
 import type { LspManager } from "./lsp";
+import {
+  buildBufferResponse,
+  decodeNotistPackageAsset,
+  isNotistPackageAssetPath,
+  normalizeNotistPackageAssetPath,
+} from "./notistAssets";
 
 const execFileAsync = promisify(execFile);
 
@@ -1347,6 +1353,33 @@ export class WorkspaceService {
     return resolveInsideRoot(this.requireRoot(), relPath);
   }
 
+  /**
+   * Resolves a `PublishPlan`-authorized Notist package asset (`_notist/pkgs/<slug>/...`)
+   * strictly through the `notist/readPackageAsset` LSP endpoint rather than touching
+   * the filesystem or exposing Git cache paths directly.
+   */
+  async readNotistPackageAsset(
+    rawPathname: string,
+  ): Promise<{ bytes: Buffer; mimeType: string } | null> {
+    const assetPath = normalizeNotistPackageAssetPath(rawPathname);
+    if (!assetPath) return null;
+    if (!this.lspManager) return null;
+
+    const status = this.lspManager.getServerStatus("notist");
+    if (status?.state !== "ready") return null;
+
+    try {
+      const res = await this.lspManager.request(
+        "notist",
+        "notist/readPackageAsset",
+        { assetPath },
+      );
+      return decodeNotistPackageAsset(res, getMimeType(assetPath));
+    } catch {
+      return null;
+    }
+  }
+
   async openExternal(relPath: string): Promise<void> {
     const abs = await resolveInsideRoot(this.requireRoot(), relPath, true);
     const errMsg = await shell.openPath(abs);
@@ -1542,6 +1575,8 @@ const MEDIA_MIME_TYPES: Record<string, string> = {
   ".pfb": "application/octet-stream",
   ".ttf": "font/ttf",
   ".otf": "font/otf",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
   ".icc": "application/vnd.iccprofile",
 };
 
@@ -1622,6 +1657,22 @@ export function registerMediaProtocol(service: WorkspaceService): void {
 
       let absPath: string;
       if (url.hostname === "workspace") {
+        if (isNotistPackageAssetPath(relPath)) {
+          const asset = await service.readNotistPackageAsset(rawPath);
+          if (!asset) {
+            return new Response("Not found", {
+              status: 404,
+              headers: corsHeaders,
+            });
+          }
+          return buildBufferResponse(
+            asset.bytes,
+            asset.mimeType,
+            request.method,
+            request.headers.get("range"),
+            corsHeaders,
+          );
+        }
         absPath = await service.resolveWorkspaceFile(relPath);
       } else if (url.hostname === "pdfjs") {
         const assetPath = await resolvePdfJsAsset(relPath);

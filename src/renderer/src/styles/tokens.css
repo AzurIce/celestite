@@ -38,6 +38,7 @@
   --syn-function: #1f5c8a;
   --syn-type: #2a6f68;
   --syn-string: #2d7a47;
+  --syn-path: #28667a;
   --syn-number: #9a5b13;
   --syn-namespace: #5a527a;
   --syn-parameter: #7a4b2a;
@@ -108,6 +109,7 @@
   --syn-function: #7ab3df;
   --syn-type: #6cc2b4;
   --syn-string: #7dc993;
+  --syn-path: #6dbad4;
   --syn-number: #d8a665;
   --syn-namespace: #a79fd1;
   --syn-parameter: #d49f77;

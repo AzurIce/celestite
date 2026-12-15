@@ -56,14 +56,27 @@ import {
   decodeSemanticTokens,
   semanticTokenToClassName,
 } from "../../lsp/semanticTokens";
+import {
+  isNotistVirtualUri,
+  parseNotistVirtualUri,
+} from "../../lsp/virtualUri";
 import { RemoteSyncAnnotation } from "./extensions";
 
 export interface LspExtensionOptions {
   rootPath: string;
   relPath: string;
+  /** Optional explicit LSP URI (e.g. `notist-builtin:///...` or `notist-git:///...`) */
+  uriOverride?: string;
+  /** True for read-only virtual documents (disables didOpen/didChange/rename/codeAction writes) */
+  readOnly?: boolean;
   server: LspServerConfig;
   client?: LspClient;
   onOpenLocation?: (relPath: string, line: number, character: number) => void;
+  onOpenVirtualLocation?: (
+    uri: string,
+    line: number,
+    character: number,
+  ) => void;
   onApplyWorkspaceEdit?: (
     edit: LspWorkspaceEdit,
     label?: string,
@@ -876,6 +889,10 @@ const lspTheme = EditorView.theme({
     {
       color: "var(--syn-type)",
     },
+  ".cm-sem-type.cm-sem-mod-declaration, .cm-sem-struct.cm-sem-mod-declaration":
+    {
+      fontWeight: "600",
+    },
   ".cm-sem-namespace": {
     color: "var(--syn-namespace)",
   },
@@ -887,6 +904,13 @@ const lspTheme = EditorView.theme({
   },
   ".cm-sem-string, .cm-sem-regexp": {
     color: "var(--syn-string)",
+  },
+  ".cm-sem-path": {
+    color: "var(--syn-path)",
+    textDecoration: "underline",
+    textDecorationStyle: "dotted",
+    textDecorationColor: "var(--border-strong)",
+    textUnderlineOffset: "2px",
   },
   ".cm-sem-number": {
     color: "var(--syn-number)",
@@ -906,7 +930,12 @@ const lspTheme = EditorView.theme({
 
 export function createLspExtension(options: LspExtensionOptions): Extension {
   const client = options.client ?? getLspClient();
-  const uri = relPathToFileUri(options.rootPath, options.relPath);
+  const uri =
+    options.uriOverride ?? relPathToFileUri(options.rootPath, options.relPath);
+  const isVirtualDoc = Boolean(
+    options.uriOverride && isNotistVirtualUri(options.uriOverride),
+  );
+  const isReadOnlyDoc = Boolean(options.readOnly || isVirtualDoc);
   const serverId = options.server.id;
 
   let pendingFullTimer: number | null = null;
@@ -935,6 +964,10 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     fromOffset: number,
     toOffset: number,
   ): Promise<boolean> => {
+    if (isReadOnlyDoc) {
+      client.flashStatusNotice("Read-only document cannot be modified");
+      return false;
+    }
     const status = client.getStatus(serverId);
     if (status?.state !== "ready" || !status.capabilities?.codeActionProvider) {
       return false;
@@ -1041,21 +1074,32 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
           });
         };
 
-        void client
-          .openDocument(options.server, options.rootPath, options.relPath, () =>
-            this.view.state.doc.toString(),
-          )
-          .then(() => {
+        if (isVirtualDoc) {
+          void client.ensureStarted(serverId).then(() => {
             if (!this.destroyed) {
               triggerSemanticTokensRefresh?.();
             }
           });
+        } else {
+          void client
+            .openDocument(
+              options.server,
+              options.rootPath,
+              options.relPath,
+              () => this.view.state.doc.toString(),
+            )
+            .then(() => {
+              if (!this.destroyed) {
+                triggerSemanticTokensRefresh?.();
+              }
+            });
+        }
 
         this.unsubDiag = client.subscribeDiagnostics(uri, scheduleDiagnostics);
       }
 
       update(update: ViewUpdate) {
-        if (!update.docChanged) return;
+        if (isVirtualDoc || !update.docChanged) return;
         // Skip edits synced from a sibling split pane so LSP never receives duplicate didChange
         if (
           update.transactions.length > 0 &&
@@ -1109,7 +1153,9 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
         closeActiveOverlay = null;
         this.unsubDiag?.();
         this.unsubDiag = null;
-        client.closeDocument(serverId, uri);
+        if (!isVirtualDoc) {
+          client.closeDocument(serverId, uri);
+        }
       }
     },
   );
@@ -1313,10 +1359,31 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     const target = pickFirstDefinition(result);
     if (!target) return false;
 
+    if (isNotistVirtualUri(target.uri)) {
+      if (target.uri === uri) {
+        const targetOffset = lspPositionToOffset(
+          view.state.doc,
+          target.range.start,
+        );
+        view.dispatch({
+          selection: { anchor: targetOffset },
+          effects: EditorView.scrollIntoView(targetOffset, { y: "center" }),
+        });
+        view.focus();
+        return true;
+      }
+      options.onOpenVirtualLocation?.(
+        target.uri,
+        target.range.start.line,
+        target.range.start.character,
+      );
+      return true;
+    }
+
     const targetRelPath = fileUriToRelPath(options.rootPath, target.uri);
     if (targetRelPath === null) return false;
 
-    if (targetRelPath === options.relPath) {
+    if (!isVirtualDoc && targetRelPath === options.relPath) {
       const targetOffset = lspPositionToOffset(
         view.state.doc,
         target.range.start,
@@ -1459,6 +1526,10 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     view: EditorView,
     offset: number,
   ): Promise<boolean> => {
+    if (isReadOnlyDoc) {
+      client.flashStatusNotice("Cannot rename symbols in a read-only document");
+      return false;
+    }
     const status = client.getStatus(serverId);
     const renameCap = status?.capabilities?.renameProvider;
     if (status?.state !== "ready" || !renameCap) return false;
@@ -1545,6 +1616,14 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     const locations = await client.references(serverId, uri, lspPos, true);
     const items = locations
       .map((loc) => {
+        if (isNotistVirtualUri(loc.uri)) {
+          const parsed = parseNotistVirtualUri(loc.uri);
+          return {
+            uri: loc.uri,
+            relPath: parsed?.displayPath ?? loc.uri,
+            range: loc.range,
+          };
+        }
         const rel = fileUriToRelPath(options.rootPath, loc.uri);
         if (rel === null) return null;
         return {

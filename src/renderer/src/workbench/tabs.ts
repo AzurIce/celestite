@@ -5,6 +5,8 @@ import type {
   PersistedTabState,
   WorkspaceSessionState,
 } from "@shared/ipc";
+import { getLspClient } from "../lsp/client";
+import { getNotistClient } from "../notist/client";
 import {
   getDocPath,
   isDocDirty,
@@ -407,6 +409,45 @@ export function createTabManager(
         seq: locationSeq++,
       });
     });
+  };
+
+  const openVirtualLocation = (
+    uri: string,
+    line: number,
+    character: number,
+    paneId?: string,
+  ) => {
+    const targetPaneId = paneId ?? activePaneId();
+    const expectedRoot = workspace.rootPath();
+    void getNotistClient()
+      .readVirtualDocument(uri)
+      .then((res) => {
+        if (workspace.rootPath() !== expectedRoot) return;
+        if (!res) {
+          getLspClient().flashStatusNotice(
+            `Unable to read virtual document: ${uri}`,
+          );
+          return;
+        }
+        const doc = workspace.ensureVirtualDocument(
+          res.uri || uri,
+          res.text,
+          res.readOnly,
+        );
+        if (!doc) return;
+        openFile(doc.id, {
+          editorId: "plain-text",
+          preview: false,
+          paneId: targetPaneId,
+        });
+        setPendingLocation({
+          docId: doc.id,
+          paneId: targetPaneId,
+          line,
+          character,
+          seq: locationSeq++,
+        });
+      });
   };
 
   const clearPendingLocation = (seq: number) => {
@@ -889,7 +930,7 @@ export function createTabManager(
         if (pane) {
           for (const tab of pane.tabs) {
             const doc = workspace.getDocument(tab.target.docId);
-            if (!doc) continue;
+            if (!doc || doc.virtualUri) continue;
             const docPath = getDocPath(doc);
             persistedTabs.push({
               path: docPath,
@@ -940,7 +981,7 @@ export function createTabManager(
     if (focused) {
       for (const tab of focused.tabs) {
         const doc = workspace.getDocument(tab.target.docId);
-        if (!doc) continue;
+        if (!doc || doc.virtualUri) continue;
         const docPath = getDocPath(doc);
         if (!seenFlat.has(docPath)) {
           seenFlat.add(docPath);
@@ -1138,6 +1179,7 @@ export function createTabManager(
     pinTabsForDoc,
     openFile,
     openLocation,
+    openVirtualLocation,
     pendingLocation,
     clearPendingLocation,
     switchTabEditor,

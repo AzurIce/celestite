@@ -15,6 +15,7 @@ import {
   type WorkspaceSnapshot,
 } from "@shared/ipc";
 import { getLspClient } from "../lsp/client";
+import { parseNotistVirtualUri } from "../lsp/virtualUri";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 
 export interface ResolvedScope extends VaultScope {
@@ -147,6 +148,7 @@ export function getBaseName(path: string): string {
 }
 
 export function isDocDirty(doc: NoteDocument): boolean {
+  if (doc.readOnly || doc.virtualUri) return false;
   return doc.loaded && doc.content !== doc.savedContent;
 }
 
@@ -222,6 +224,7 @@ function buildTree(
   }
 
   for (const doc of documents) {
+    if (doc.virtualUri) continue;
     const docPath = getDocPath(doc);
     if (isHiddenPath(docPath)) continue;
     const fileNode: TreeNode = {
@@ -519,6 +522,7 @@ export function createWorkspaceState() {
     const removedDocIdSet = new Set<string>();
 
     for (const doc of documents) {
+      if (doc.virtualUri) continue;
       if (
         removedFolders.length > 0 &&
         removedFolders.some((rf) => isSameOrDescendant(doc.folder, rf))
@@ -949,7 +953,8 @@ export function createWorkspaceState() {
   ): Promise<NoteDocument | undefined> => {
     const relPath = normalizeScopePath(rawRelPath);
     if (!relPath || !rootPath()) return undefined;
-    const find = () => documents.find((d) => getDocPath(d) === relPath);
+    const find = () =>
+      documents.find((d) => !d.virtualUri && getDocPath(d) === relPath);
     const existing = find();
     if (existing) return existing;
 
@@ -963,9 +968,55 @@ export function createWorkspaceState() {
     return find();
   };
 
+  /**
+   * Registers or refreshes an in-memory read-only virtual document backed by
+   * `notist/readVirtualDocument` (`notist-builtin:///` or `notist-git:///`).
+   * Virtual documents are never listed in the file tree or written to disk.
+   */
+  const ensureVirtualDocument = (
+    uri: string,
+    content: string,
+    readOnly = true,
+  ): NoteDocument | undefined => {
+    const parsed = parseNotistVirtualUri(uri);
+    if (!parsed) return undefined;
+
+    const existing = documents.find((d) => d.virtualUri === uri);
+    if (existing) {
+      setDocuments((draft) => {
+        const target = draft.find((d) => d.id === existing.id);
+        if (target) {
+          target.content = content;
+          target.savedContent = content;
+          target.loaded = true;
+          target.readOnly = readOnly;
+        }
+      });
+      flush();
+      return documents.find((d) => d.id === existing.id);
+    }
+
+    const id = `vdoc-${docSeq++}`;
+    const vdoc: NoteDocument = {
+      id,
+      name: parsed.name,
+      folder: parsed.folder,
+      loaded: true,
+      savedContent: content,
+      content,
+      virtualUri: uri,
+      readOnly,
+    };
+    setDocuments((draft) => {
+      draft.push(vdoc);
+    });
+    flush();
+    return documents.find((d) => d.id === id);
+  };
+
   const ensureDocumentLoaded = async (docId: string): Promise<void> => {
     const doc = getDocument(docId);
-    if (!doc || doc.loaded) return;
+    if (!doc || doc.loaded || doc.virtualUri) return;
 
     const inflight = inflightFileLoads.get(docId);
     if (inflight) return inflight;
@@ -1003,6 +1054,7 @@ export function createWorkspaceState() {
     return (
       documents.some(
         (d) =>
+          !d.virtualUri &&
           d.id !== ignoreDocId &&
           d.folder === folder &&
           sameFsName(d.name, name),
@@ -1012,7 +1064,7 @@ export function createWorkspaceState() {
 
   const hasFolderCollision = (path: string, ignorePath?: string): boolean =>
     folders().some((f) => f !== ignorePath && sameFsName(f, path)) ||
-    documents.some((d) => sameFsName(getDocPath(d), path));
+    documents.some((d) => !d.virtualUri && sameFsName(getDocPath(d), path));
 
   const expandAncestors = (folderPath: string) => {
     if (!folderPath) return;
@@ -1102,7 +1154,7 @@ export function createWorkspaceState() {
   ): Promise<boolean> => {
     if (!rootPath()) return false;
     const target = documents.find((d) => d.id === docId);
-    if (!target) return false;
+    if (!target || target.virtualUri || target.readOnly) return false;
 
     const cleaned = normalizeName(rawName);
     if (!isValidSegment(cleaned)) return false;
@@ -1139,6 +1191,7 @@ export function createWorkspaceState() {
     setFolders((prev) => prev.map(rewrite));
     setDocuments((draft) => {
       for (const doc of draft) {
+        if (doc.virtualUri) continue;
         if (doc.folder === oldPath || doc.folder.startsWith(prefix)) {
           doc.folder = rewrite(doc.folder);
         }
@@ -1221,7 +1274,7 @@ export function createWorkspaceState() {
   const deleteFile = async (docId: string): Promise<string[]> => {
     if (!rootPath()) return [];
     const target = documents.find((d) => d.id === docId);
-    if (!target) return [];
+    if (!target || target.virtualUri || target.readOnly) return [];
 
     try {
       await window.celestite.deleteEntry(getDocPath(target));
@@ -1243,11 +1296,14 @@ export function createWorkspaceState() {
     }
 
     const removedIds = documents
-      .filter((d) => isSameOrDescendant(d.folder, folderPath))
+      .filter((d) => !d.virtualUri && isSameOrDescendant(d.folder, folderPath))
       .map((d) => d.id);
 
     setDocuments((draft) =>
-      draft.filter((d) => !isSameOrDescendant(d.folder, folderPath)),
+      draft.filter(
+        (d) =>
+          Boolean(d.virtualUri) || !isSameOrDescendant(d.folder, folderPath),
+      ),
     );
     setFolders((prev) =>
       prev.filter((f) => !isSameOrDescendant(f, folderPath)),
@@ -1282,7 +1338,7 @@ export function createWorkspaceState() {
   const canMoveItem = (drag: DragPayload, targetFolder: string): boolean => {
     if (drag.kind === "file") {
       const doc = documents.find((d) => d.id === drag.docId);
-      if (!doc) return false;
+      if (!doc || doc.virtualUri || doc.readOnly) return false;
       if (doc.folder === targetFolder) return false;
       if (hasFileCollision(targetFolder, doc.name, doc.id)) return false;
       return true;
@@ -1439,6 +1495,8 @@ export function createWorkspaceState() {
     content: string,
     options?: UpdateContentOptions,
   ) => {
+    const existing = getDocument(docId);
+    if (!existing || existing.readOnly || existing.virtualUri) return;
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
       if (target) target.content = content;
@@ -1478,7 +1536,9 @@ export function createWorkspaceState() {
   const saveDocument = async (docId: string): Promise<boolean> => {
     clearAutoSaveTimer(docId);
     const doc = getDocument(docId);
-    if (!doc || !doc.loaded || !rootPath()) return false;
+    if (!doc || !doc.loaded || !rootPath() || doc.readOnly || doc.virtualUri) {
+      return false;
+    }
     const contentToSave = doc.content;
     const relPath = getDocPath(doc);
     try {
@@ -1644,6 +1704,7 @@ export function createWorkspaceState() {
     isFolderLoading,
     loadFolder,
     ensureDocumentByPath,
+    ensureVirtualDocument,
     ensureDocumentLoaded,
     onWorkspaceSwitched,
     onWorkspaceClosed,

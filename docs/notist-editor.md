@@ -2,7 +2,7 @@
 
 Celestite 为 `.md` / `.markdown` 文档提供两个基于 CodeMirror 6 的视图：
 
-- **`Notist` 视图（默认）**：由外部 `notist lsp` 驱动（`notist/editorDecor` + `notist/evalWidgets`），支持完整的 Notist 语法（`#import`、`#fn(...)`、`@(...)` 属性、Wikilink、数学公式、Web Components 等）。
+- **`Notist` 视图（默认）**：由外部 `notist lsp` 驱动（`notist/editorDecor` + `notist/evalWidgets` + `notist/renderDocument` + `notist/readPackageAsset` + `notist/readVirtualDocument`），支持完整的 Notist 语法（`#import`、`#fn(...)`、`@{ ... }` / `@!Page { ... }` 属性与页面元数据、`p"..."` 路径、Wikilink、数学公式、包级 Web Components 等）。
 - **`Markdown` 视图（轻量备选）**：纯本地 `@codemirror/lang-markdown` + Lezer 语法树驱动，不依赖外部 LSP。
 
 两个视图遵循同一套编辑哲学，并共享相同的资源解析和表格交互控件。
@@ -13,7 +13,7 @@ Celestite 为 `.md` / `.markdown` 文档提供两个基于 CodeMirror 6 的视�
 
 1. **只认 Markup 与 Notist，不支持原始 HTML 渲染**
    - 文档正文与表格使用标准 Markdown Markup（如 `![alt](path)`、GFM 表格）。
-   - 尺寸、语义标注等轻量修饰使用 Notist 属性语法（例如 `@(width: 320) ![alt](path)`），不引入 `<img ...>`、`<div>` 等原始 HTML 透传。
+   - 尺寸、语义标注与页面元数据等轻量修饰使用 Notist 属性语法（例如行内 `@{ width: 320 } ![alt](path)` 或文档级 `@!Page { title: "...", description: "..." }`），不引入 `<img ...>`、`<div>` 等原始 HTML 透传。
    - 复杂排版（多图对比网格、带图注的卡片、数据驱动表格等）交由 Notist `.not` 函数与自定义组件解决。
    - 这样可以保证 Content IR 纯净、可移植、天然无 XSS，且无需维护 HTML 混合解析器与 sanitizer。
 
@@ -21,9 +21,11 @@ Celestite 为 `.md` / `.markdown` 文档提供两个基于 CodeMirror 6 的视�
    - 无论视觉层如何做 Live Preview 或替换成交互控件，所有修改都以精确偏移量实时 `dispatch` 回主 CodeMirror 6 文档。
    - 撤销/重做（`Mod+Z` / `Mod+Shift+Z`）、文件脏状态、LSP `didChange` 增量同步、外部文件变更合并全部统一走主文档，不维护第二份状态。
 
-3. **统一工作区资源解析**
+3. **统一工作区与包级资源解析**
    - 相对路径图片基于当前文档所在目录解析，通过受限协议 `celestite-file://workspace/<relPath>` 加载，拒绝 `..` 越界与不安全协议（如 `javascript:`）。
+   - 去中心化包资源（`celestite-file://workspace/_notist/pkgs/<slug>/...`，如 Git 缓存的 Web Component JS / WASM / 图片）严格通过 `notist/readPackageAsset` 经由 `PublishPlan` 授权白名单代理读取，永不直接暴露 `~/.cache/notist/git` 磁盘路径。
    - 外部 `https://` / `http://` 与 `data:image/` 直接透传。
+   - 跳转定义（Go to Definition）命中 `notist-builtin:///` 或 `notist-git:///` 虚拟 URI 时，通过 `notist/readVirtualDocument` 在只读标签页中展示源码，不写入本地磁盘。
 
 ---
 
@@ -47,7 +49,7 @@ Celestite 为 `.md` / `.markdown` 文档提供两个基于 CodeMirror 6 的视�
 - **行内标记**：`**strong**`、`*emph*`、`~~strike~~`、`` `code` ``、`[label](url)`、`[[wikilink]]`。
 - **图片 `![alt](src)`**：
   - 光标在范围外时替换为 `<img>` 预览（自适应 `max-width: 100%; height: auto`，缺图时显示清晰占位提示）；点击图片或光标进入时还原为源码。
-  - 在 Notist 中支持前置属性控制尺寸，例如 `@(width: 320) ![参考图](meta-level/ref.jpg)` 或 `@(width: "50%") ![...](...)`；`notist-core` 会将紧邻图片的行内 `@(...)` 合并进同一个 `WidgetSlotKind::Image`，`notist-html` / `notist-cli` / `notist-ssg` 安全透传 `width` / `height`。
+  - 在 Notist 中支持前置属性控制尺寸，例如 `@{ width: 320 } ![参考图](meta-level/ref.jpg)` 或 `@{ width: "50%" } ![...](...)`；`notist-core` 会将紧邻图片的行内 `@{ ... }` 合并进同一个 `WidgetSlotKind::Image`，`notist-html` / `notist-cli` / `notist-ssg` 安全透传 `width` / `height`。
 
 相关实现：
 
@@ -112,7 +114,7 @@ GFM Pipe 表格把二维表格压扁成一维文本。如果每次点击都炸�
    - `src/renderer/src/editors/cm/tableModel.ts`：纯解析与最小增量编辑生成器（跳过围栏代码块与 `$$` 数学块，支持 `\|` 转义与行列/对齐变更）。
    - `src/renderer/src/editors/cm/tablePreview.ts`：共享的 CodeMirror 6 表格控件扩展。
      - `Markdown` 视图：使用纯 DOM 安全行内渲染器渲染单元格（粗体/斜体/删除线/行内代码/链接/`![alt](src)`）。
-     - `Notist` 视图：复用 `notist/evalWidgets` 对 `WidgetSlotKind::Table` 的求值结果渲染单元格 HTML（原生支持 `#expr`、数学公式与 `@(width: ...)` 图片）；在单元格刚修改完、异步求值尚未返回的短窗口内（`stale`），自动回退到客户端即时渲染，避免旧内容闪烁。
+     - `Notist` 视图：复用 `notist/evalWidgets` 对 `WidgetSlotKind::Table` 的求值结果渲染单元格 HTML（原生支持 `#expr`、数学公式与 `@{ width: ... }` 图片）；在单元格刚修改完、异步求值尚未返回的短窗口内（`stale`），自动回退到客户端即时渲染，避免旧内容闪烁。
 
 ---
 

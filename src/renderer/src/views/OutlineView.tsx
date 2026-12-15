@@ -114,6 +114,7 @@ export function OutlineView(props: OutlineViewProps) {
       rootPath,
       docId: doc.id,
       relPath,
+      virtualUri: doc.virtualUri,
       serverId: server.id,
       ready:
         status?.state === "ready" &&
@@ -152,11 +153,14 @@ export function OutlineView(props: OutlineViewProps) {
       }
 
       const mySeq = ++reqSeq;
-      const uri = relPathToFileUri(ctx.rootPath, ctx.relPath);
+      const uri = ctx.virtualUri ?? relPathToFileUri(ctx.rootPath, ctx.relPath);
       setLoading(true);
 
-      void lspClient
-        .awaitDocumentSynced(ctx.serverId, uri)
+      const syncStep = ctx.virtualUri
+        ? Promise.resolve()
+        : lspClient.awaitDocumentSynced(ctx.serverId, uri);
+
+      void syncStep
         .then(() => lspClient.documentSymbols(ctx.serverId, uri))
         .then((res) => {
           if (mySeq !== reqSeq) return;
@@ -227,11 +231,19 @@ export function OutlineView(props: OutlineViewProps) {
                 onClick={() => {
                   const ctx = activeContext();
                   if (!ctx) return;
-                  props.tabs.openLocation(
-                    ctx.relPath,
-                    node.line,
-                    node.character,
-                  );
+                  if (ctx.virtualUri) {
+                    props.tabs.openVirtualLocation(
+                      ctx.virtualUri,
+                      node.line,
+                      node.character,
+                    );
+                  } else {
+                    props.tabs.openLocation(
+                      ctx.relPath,
+                      node.line,
+                      node.character,
+                    );
+                  }
                 }}
               >
                 <span class="symbol-kind-tag">{node.kindLabel}</span>

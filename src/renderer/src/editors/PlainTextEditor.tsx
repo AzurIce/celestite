@@ -38,6 +38,11 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     return doc ? getDocPath(doc) : "";
   });
 
+  const docVirtualUri = createMemo(() => props.ctx.doc()?.virtualUri);
+  const isReadOnly = createMemo(() =>
+    Boolean(props.ctx.doc()?.readOnly || props.ctx.doc()?.virtualUri),
+  );
+
   const langExtensions = createMemo(() => {
     const name = docName();
     return name ? resolveLanguageExtension(name) : [];
@@ -60,14 +65,21 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     const relPath = docPath();
     const server = lspServer();
     if (!rootPath || !relPath || !server) return [];
+    const virtualUri = docVirtualUri();
+    const readOnly = isReadOnly();
     return [
       createLspExtension({
         rootPath,
         relPath,
+        ...(virtualUri ? { uriOverride: virtualUri } : {}),
+        ...(readOnly ? { readOnly: true } : {}),
         server,
         client: lspClient,
         onOpenLocation: (targetRelPath, line, character) => {
           props.ctx.openLocation(targetRelPath, line, character);
+        },
+        onOpenVirtualLocation: (targetUri, line, character) => {
+          props.ctx.openVirtualLocation?.(targetUri, line, character);
         },
         onShowReferences: () => {
           props.ctx.openReferencesView?.();
@@ -95,11 +107,13 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
 
   const extensions = createMemo(() => {
     const wrap = wordWrap() ? [EditorView.lineWrapping] : [];
+    const readOnlyExt = isReadOnly() ? [EditorState.readOnly.of(true)] : [];
     const size = tabSize();
     return [
       ...baseCodeExtensions,
       ...langExtensions(),
       ...wrap,
+      ...readOnlyExt,
       ...lspExtensions(),
       EditorState.tabSize.of(size),
       indentUnit.of(" ".repeat(size)),
@@ -115,6 +129,15 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
           ? ` (${m.selectionChars} selected)`
           : "";
     props.ctx.setStatusItems([
+      ...(isReadOnly()
+        ? [
+            {
+              id: "readonly",
+              label: "Read-only",
+              title: docVirtualUri() || "Read-only virtual document",
+            },
+          ]
+        : []),
       { id: "cursor", label: `Ln ${m.line}, Col ${m.column}${sel}` },
       { id: "lines", label: `${m.totalLines} lines` },
       { id: "indent", label: `Spaces: ${tabSize}` },
@@ -150,6 +173,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
           targetLocation={targetLocation()}
           onLocationConsumed={(seq) => props.ctx.clearPendingLocation(seq)}
           onChange={(event) => {
+            if (isReadOnly()) return;
             props.ctx.workspace.updateContent(event.docId, event.content, {
               sourceTabId: props.ctx.tabId,
               changes: event.changes,

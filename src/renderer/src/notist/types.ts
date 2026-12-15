@@ -68,6 +68,13 @@ export interface EditorDocument {
   widget_slots: WidgetSlot[];
 }
 
+export type MathRenderMode = "raw" | "html";
+
+export interface WidgetRenderOptions {
+  assetBaseUrl?: string;
+  mathMode?: MathRenderMode;
+}
+
 export interface PreviewWidgetItem {
   slotId: number;
   kind: WidgetSlotKind;
@@ -92,8 +99,50 @@ export interface PreviewWidgetsOutput {
   components: RequiredComponent[];
 }
 
+export interface RenderedHeading {
+  level: number;
+  id: string;
+  text: string;
+  line?: number;
+}
+
+export interface RenderDocumentOptions {
+  text?: string;
+  mathMode?: MathRenderMode;
+  sourceMap?: boolean;
+}
+
+export interface RenderDocumentResponse {
+  version?: number | null;
+  html: string | null;
+  title: string | null;
+  headings: RenderedHeading[];
+  components: RequiredComponent[];
+  error: string | null;
+  missingImports: string[];
+  missingData: string[];
+  missingAssets?: string[];
+  packageAssets?: string[];
+}
+
+export interface ReadPackageAssetResponse {
+  assetPath: string;
+  mimeType: string;
+  encoding: "base64" | string;
+  content: string;
+}
+
+export interface ReadVirtualDocumentResponse {
+  uri: string;
+  text: string;
+  readOnly: boolean;
+}
+
 export interface NotistLspLivePreviewCaps {
   protocolVersion: number;
   editorDecor: boolean;
   evalWidgets: boolean;
+  renderDocument: boolean;
+  readPackageAsset: boolean;
+  readVirtualDocument: boolean;
 }

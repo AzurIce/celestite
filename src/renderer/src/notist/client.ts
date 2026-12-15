@@ -1,37 +1,30 @@
-import type { LspServerStatus } from "@shared/lsp";
 import { buildWorkspaceFileUrl } from "../editors/media";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
+import { isNotistVirtualUri } from "../lsp/virtualUri";
+import {
+  buildNotistComponentCandidates,
+  extractNotistLivePreviewCaps,
+  WORKSPACE_ASSET_BASE_URL,
+} from "./protocol";
 import type {
   EditorDocument,
   NotistLspLivePreviewCaps,
   PreviewWidgetsOutput,
+  ReadPackageAssetResponse,
+  ReadVirtualDocumentResponse,
+  RenderDocumentOptions,
+  RenderDocumentResponse,
   RequiredComponent,
 } from "./types";
 
-const NOTIST_SERVER_ID = "notist";
-const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
+export { extractNotistLivePreviewCaps, WORKSPACE_ASSET_BASE_URL };
 
-export function extractNotistLivePreviewCaps(
-  status?: LspServerStatus,
-): NotistLspLivePreviewCaps | null {
-  if (!status || status.state !== "ready") return null;
-  const raw = status.capabilities?.experimental?.notist;
-  if (!raw || typeof raw !== "object") return null;
-  const rec = raw as Record<string, unknown>;
-  const editorDecor = Boolean(rec.editorDecor);
-  const evalWidgets = Boolean(rec.evalWidgets);
-  if (!editorDecor && !evalWidgets) return null;
-  return {
-    protocolVersion:
-      typeof rec.protocolVersion === "number" ? rec.protocolVersion : 1,
-    editorDecor,
-    evalWidgets,
-  };
-}
+const NOTIST_SERVER_ID = "notist";
 
 /**
- * Thin live-preview adapter over the external `notist lsp` server.
- * Delegates `notist/editorDecor` and `notist/evalWidgets` over JSON-RPC stdio
+ * Thin live-preview & protocol adapter over the external `notist lsp` server.
+ * Delegates `notist/editorDecor`, `notist/evalWidgets`, `notist/renderDocument`,
+ * `notist/readPackageAsset`, and `notist/readVirtualDocument` over JSON-RPC stdio
  * and registers required Web Components on demand in the renderer.
  */
 export class NotistClient {
@@ -69,7 +62,7 @@ export class NotistClient {
 
   /**
    * Reactive check for whether the external `notist` LSP server is ready
-   * and advertises `notist/editorDecor` + `notist/evalWidgets`.
+   * and advertises Notist protocol capabilities.
    */
   getLivePreviewCaps(): NotistLspLivePreviewCaps | null {
     const status = getLspClient().statuses()[NOTIST_SERVER_ID];
@@ -81,9 +74,14 @@ export class NotistClient {
     return Boolean(caps?.editorDecor && caps?.evalWidgets);
   }
 
+  supportsVirtualDocuments(): boolean {
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    return Boolean(extractNotistLivePreviewCaps(status)?.readVirtualDocument);
+  }
+
   /**
    * Configures the vault-relative directory checked first when resolving
-   * Notist Web Component scripts.
+   * local workspace Notist Web Component scripts.
    */
   setComponentsDir(rawDir: string): void {
     const normalized = rawDir
@@ -168,6 +166,112 @@ export class NotistClient {
     }
   }
 
+  /**
+   * Renders a full Notist document via `notist/renderDocument` and registers
+   * any required Web Components (including `_notist/pkgs/<slug>/...` package
+   * entries authorized by the document's `PublishPlan`).
+   */
+  async renderDocument(
+    rootPath: string,
+    relPath: string,
+    options: RenderDocumentOptions = {},
+  ): Promise<RenderDocumentResponse | null> {
+    if (!rootPath || !relPath || typeof window === "undefined") return null;
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+    if (!caps?.renderDocument) return null;
+
+    const uri = relPathToFileUri(rootPath, relPath);
+    try {
+      if (options.text === undefined) {
+        await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
+      }
+      const res = (await window.celestite.lsp.request(
+        NOTIST_SERVER_ID,
+        "notist/renderDocument",
+        {
+          uri,
+          ...(options.text !== undefined ? { text: options.text } : {}),
+          render: {
+            assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
+            mathMode: options.mathMode ?? "raw",
+          },
+          ...(options.sourceMap ? { sourceMap: true } : {}),
+        },
+      )) as RenderDocumentResponse | null;
+      if (!res) return null;
+
+      if (res.components?.length > 0) {
+        void this.ensureComponentsRegistered(res.components);
+      }
+
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Reads a `PublishPlan`-authorized package asset (`_notist/pkgs/<slug>/...`)
+   * via `notist/readPackageAsset`.
+   */
+  async readPackageAsset(
+    assetPath: string,
+    docUri?: string,
+  ): Promise<ReadPackageAssetResponse | null> {
+    if (!assetPath || typeof window === "undefined") return null;
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+    if (!caps?.readPackageAsset) return null;
+
+    try {
+      const res = await window.celestite.lsp.request(
+        NOTIST_SERVER_ID,
+        "notist/readPackageAsset",
+        docUri ? { uri: docUri, assetPath } : { assetPath },
+      );
+      if (!res || typeof res !== "object") return null;
+      const rec = res as Partial<ReadPackageAssetResponse>;
+      if (typeof rec.content !== "string" || typeof rec.mimeType !== "string") {
+        return null;
+      }
+      return rec as ReadPackageAssetResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Reads read-only source text for a `notist-builtin:///` or `notist-git:///`
+   * virtual URI via `notist/readVirtualDocument`.
+   */
+  async readVirtualDocument(
+    uri: string,
+  ): Promise<ReadVirtualDocumentResponse | null> {
+    if (!isNotistVirtualUri(uri) || typeof window === "undefined") return null;
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+    if (!caps?.readVirtualDocument) return null;
+
+    try {
+      const res = await window.celestite.lsp.request(
+        NOTIST_SERVER_ID,
+        "notist/readVirtualDocument",
+        { uri },
+      );
+      if (!res || typeof res !== "object") return null;
+      const rec = res as Partial<ReadVirtualDocumentResponse>;
+      if (typeof rec.text !== "string") return null;
+      return {
+        uri: typeof rec.uri === "string" && rec.uri ? rec.uri : uri,
+        text: rec.text,
+        readOnly: rec.readOnly !== false,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private async ensureComponentsRegistered(
     components: RequiredComponent[],
   ): Promise<void> {
@@ -186,50 +290,8 @@ export class NotistClient {
     );
   }
 
-  private buildComponentCandidates(comp: RequiredComponent): string[] {
-    const candidates: string[] = [];
-    const seen = new Set<string>();
-    const push = (relPath: string | null | undefined) => {
-      if (!relPath) return;
-      const clean = relPath.replace(/^\/+/, "");
-      if (!clean || seen.has(clean)) return;
-      seen.add(clean);
-      candidates.push(clean);
-    };
-
-    if (this.componentsDir) {
-      const dir = this.componentsDir;
-      const normModule = comp.modulePath
-        .replace(/\\/g, "/")
-        .replace(/\.not$/i, "")
-        .replace(/\/lib$/i, "");
-      const moduleName = normModule.split("/").filter(Boolean).pop() ?? "";
-
-      if (moduleName) {
-        push(`${dir}/${moduleName}/${comp.name}.js`);
-        push(`${dir}/${moduleName}/${comp.name}/index.js`);
-        push(`${dir}/${moduleName}/${comp.name}.mjs`);
-      }
-      push(`${dir}/${comp.tag}.js`);
-      push(`${dir}/${comp.tag}.mjs`);
-      push(`${dir}/${comp.name}.js`);
-      push(`${dir}/${comp.name}.mjs`);
-      push(`${dir}/${comp.name}/index.js`);
-      for (const rel of comp.scriptCandidates) {
-        push(`${dir}/${rel}`);
-      }
-      push(`${dir}/index.js`);
-      push(`${dir}/index.mjs`);
-    }
-
-    // Prefer the entryPath already verified on disk by `notist lsp`
-    push(comp.entryPath);
-
-    for (const rel of comp.scriptCandidates) {
-      push(rel);
-    }
-
-    return candidates;
+  buildComponentCandidates(comp: RequiredComponent): string[] {
+    return buildNotistComponentCandidates(comp, this.componentsDir);
   }
 
   private async loadComponentScript(comp: RequiredComponent): Promise<void> {

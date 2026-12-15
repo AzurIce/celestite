@@ -81,6 +81,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         onOpenLocation: (targetRelPath, line, character) => {
           props.ctx.openLocation(targetRelPath, line, character);
         },
+        onOpenVirtualLocation: (targetUri, line, character) => {
+          props.ctx.openVirtualLocation?.(targetUri, line, character);
+        },
         onShowReferences: () => {
           props.ctx.openReferencesView?.();
         },

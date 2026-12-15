@@ -36,7 +36,12 @@ interface CapabilityBadge {
 }
 
 const EXPECTED_NOTIST_CAPABILITIES: readonly {
-  key: "editorDecor" | "evalWidgets";
+  key:
+    | "editorDecor"
+    | "evalWidgets"
+    | "renderDocument"
+    | "readPackageAsset"
+    | "readVirtualDocument";
   label: string;
   purpose: string;
 }[] = [
@@ -50,6 +55,24 @@ const EXPECTED_NOTIST_CAPABILITIES: readonly {
     label: "notist/evalWidgets",
     purpose:
       "Live evaluation & rendering of #... Notist widgets (diagrams, math, components)",
+  },
+  {
+    key: "renderDocument",
+    label: "notist/renderDocument",
+    purpose:
+      "Full-document HTML preview, headings, and component asset planning",
+  },
+  {
+    key: "readPackageAsset",
+    label: "notist/readPackageAsset",
+    purpose:
+      "PublishPlan-authorized serving of package Web Components, WASM, and assets",
+  },
+  {
+    key: "readVirtualDocument",
+    label: "notist/readVirtualDocument",
+    purpose:
+      "Read-only source lookup for notist-builtin:/// and notist-git:/// definitions",
   },
 ];
 

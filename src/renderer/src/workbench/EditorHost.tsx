@@ -35,8 +35,10 @@ export function EditorHost(props: EditorHostProps) {
     },
   );
 
+  const activeDoc = createMemo(() => props.tabs.getPaneActiveDoc(props.paneId));
+
   const pathSegments = createMemo(() => {
-    const doc = props.tabs.getPaneActiveDoc(props.paneId);
+    const doc = activeDoc();
     return doc ? getDocPath(doc).split("/") : [];
   });
 
@@ -50,10 +52,23 @@ export function EditorHost(props: EditorHostProps) {
     return segments.length > 0 ? segments[segments.length - 1] : "";
   });
 
-  const fullPath = createMemo(() => pathSegments().join(" / "));
+  const fullPath = createMemo(
+    () => activeDoc()?.virtualUri ?? pathSegments().join(" / "),
+  );
 
-  const availableEditors = () =>
-    props.tabs.getPaneAvailableEditors(props.paneId);
+  const isReadOnlyDoc = createMemo(() =>
+    Boolean(activeDoc()?.readOnly || activeDoc()?.virtualUri),
+  );
+
+  const availableEditors = () => {
+    const doc = activeDoc();
+    if (!doc) return [];
+    if (doc.virtualUri) {
+      const plain = props.tabs.getPaneActiveProvider(props.paneId);
+      return plain ? [plain] : [];
+    }
+    return props.tabs.getPaneAvailableEditors(props.paneId);
+  };
 
   return (
     <main class="editor-pane">
@@ -108,6 +123,14 @@ export function EditorHost(props: EditorHostProps) {
             openLocation: (relPath, line, character) => {
               props.tabs.openLocation(relPath, line, character, props.paneId);
             },
+            openVirtualLocation: (uri, line, character) => {
+              props.tabs.openVirtualLocation(
+                uri,
+                line,
+                character,
+                props.paneId,
+              );
+            },
             openReferencesView: props.onOpenReferencesView,
             pendingLocation: () => {
               const pending = props.tabs.pendingLocation();
@@ -150,6 +173,14 @@ export function EditorHost(props: EditorHostProps) {
                   </Show>
                   <Show when={fileName()}>
                     <span class="editor-breadcrumb-current">{fileName()}</span>
+                  </Show>
+                  <Show when={isReadOnlyDoc()}>
+                    <span
+                      class="editor-readonly-badge"
+                      title={activeDoc()?.virtualUri || "Read-only document"}
+                    >
+                      Read-only
+                    </span>
                   </Show>
                 </div>
 
