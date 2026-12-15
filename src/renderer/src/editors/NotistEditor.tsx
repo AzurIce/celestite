@@ -10,8 +10,14 @@ import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
-import { createLspExtension } from "./cm/lspExtension";
-import { openEditorLink } from "./cm/linkNavigation";
+import {
+  createLspExtension,
+  gotoLspDefinitionAtOffset,
+} from "./cm/lspExtension";
+import {
+  openEditorLink,
+  type EditorLinkClickContext,
+} from "./cm/linkNavigation";
 import { createMermaidPreviewExtension } from "./cm/mermaidPreview";
 import { createNotistLivePreviewExtension } from "./cm/notistPreview";
 import { markdownEditorTheme } from "./cm/theme";
@@ -106,7 +112,8 @@ export function NotistEditor(props: NotistEditorProps) {
         rootPath,
         path,
         client,
-        onNavigate: (target) => {
+        onNavigate: (target: string, clickCtx?: EditorLinkClickContext) => {
+          const server = lspServer();
           void openEditorLink({
             target,
             docPath: path,
@@ -114,6 +121,29 @@ export function NotistEditor(props: NotistEditorProps) {
             openLocation: (relPath, line, character) =>
               props.ctx.openLocation(relPath, line, character),
             currentContent: loadedDoc()?.content,
+            tryLspDefinition:
+              server && clickCtx?.view && clickCtx.pos != null
+                ? () =>
+                    gotoLspDefinitionAtOffset({
+                      client: lspClient,
+                      serverId: server.id,
+                      rootPath,
+                      relPath: path,
+                      doc: clickCtx.view!.state.doc,
+                      offset: clickCtx.pos!,
+                      view: clickCtx.view,
+                      onOpenLocation: (targetRelPath, line, character) => {
+                        props.ctx.openLocation(targetRelPath, line, character);
+                      },
+                      onOpenVirtualLocation: (targetUri, line, character) => {
+                        props.ctx.openVirtualLocation?.(
+                          targetUri,
+                          line,
+                          character,
+                        );
+                      },
+                    })
+                : undefined,
             onError: (message) => lspClient.flashStatusNotice(message),
           }).catch((err) => {
             console.error("Failed to open link:", target, err);

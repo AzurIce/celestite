@@ -27,6 +27,7 @@ import { isMermaidInfoString } from "./mermaidBlocks";
 import {
   handleEditorLinkClick,
   interceptLinkModifierMouseDown,
+  type EditorLinkNavigateHandler,
 } from "./linkNavigation";
 import { createTablePreviewExtension } from "./tablePreview";
 
@@ -34,7 +35,7 @@ export interface NotistPreviewOptions {
   rootPath: string;
   path: string;
   client: NotistClient;
-  onNavigate?: (target: string) => void;
+  onNavigate?: EditorLinkNavigateHandler;
 }
 
 interface PendingDeco {
@@ -1661,7 +1662,7 @@ export function createNotistLivePreviewExtension(
         };
 
         this.onClickCapture = (e: MouseEvent) => {
-          handleEditorLinkClick(e, options.onNavigate);
+          handleEditorLinkClick(e, options.onNavigate, this.view);
         };
 
         this.onKeyDownCapture = (e: KeyboardEvent) => {

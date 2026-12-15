@@ -1,7 +1,8 @@
-import type {
-  Completion,
-  CompletionContext,
-  CompletionResult,
+import {
+  pickedCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
 } from "@codemirror/autocomplete";
 import {
   linter,
@@ -571,12 +572,248 @@ function extractDocText(doc?: string | { value: string }): string | undefined {
   return typeof doc.value === "string" ? doc.value : undefined;
 }
 
-function toCmCompletion(item: LspCompletionItem): Completion {
+export type CompletionLinkContextKind =
+  | "wikilink-target"
+  | "wikilink-anchor"
+  | "md-link-target"
+  | "md-link-anchor"
+  | "path-literal"
+  | "import-string";
+
+export interface CompletionLinkContext {
+  kind: CompletionLinkContextKind;
+  /** Offset from the start of the current line where the completable token begins. */
+  tokenStartInLine: number;
+  /** Text typed so far after the opening delimiter (`[[`, `#`, `](`, `"`). */
+  query: string;
+  /** Regex passed to CM6 `CompletionResult.validFor` so Unicode/spaces keep filtering. */
+  validFor: RegExp;
+}
+
+export interface CompletionRequestContext {
+  shouldTrigger: boolean;
+  triggerCharacter?: string;
+  linkContext: CompletionLinkContext | null;
+  /** Default replacement start offset when LSP items omit `textEdit`. */
+  fallbackFrom: number;
+  /** Explicit `validFor` regex when inside a link/path/import context. */
+  validFor?: RegExp;
+}
+
+export interface CompletionTextEditContext {
+  doc: Text;
+  pos: number;
+  from: number;
+}
+
+export interface GotoLspDefinitionOptions {
+  client: LspClient;
+  serverId: string;
+  rootPath: string;
+  relPath: string;
+  uriOverride?: string;
+  doc: Text;
+  offset: number;
+  view?: EditorView;
+  flushPending?: (() => Promise<void>) | null;
+  onOpenLocation?: (relPath: string, line: number, character: number) => void;
+  onOpenVirtualLocation?: (
+    uri: string,
+    line: number,
+    character: number,
+  ) => void;
+}
+
+const WIKILINK_TARGET_VALID_FOR = /^[^\n\]|#]*$/;
+const WIKILINK_ANCHOR_VALID_FOR = /^[^\n\]|]*$/;
+const MD_LINK_TARGET_VALID_FOR = /^[^\n)#]*$/;
+const MD_LINK_ANCHOR_VALID_FOR = /^[^\n)]*$/;
+const QUOTED_PATH_VALID_FOR = /^[^\n"]*$/;
+
+function findUnclosedDoubleQuoteStart(lineBeforeCursor: string): number {
+  let openQuote = -1;
+  for (let i = 0; i < lineBeforeCursor.length; i += 1) {
+    const ch = lineBeforeCursor[i];
+    if (openQuote !== -1) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === '"') {
+        openQuote = -1;
+      }
+    } else if (ch === '"') {
+      openQuote = i;
+    }
+  }
+  return openQuote;
+}
+
+/**
+ * Detects whether the cursor (given the text on the current line before it)
+ * is inside a WikiLink (`[[...` / `[[target#...`), Markdown link destination
+ * (`](...` / `](target#...`), Notist path literal (`p"...`), or import string
+ * (`#import "...` / `import "...`).
+ */
+export function detectCompletionLinkContext(
+  lineBeforeCursor: string,
+): CompletionLinkContext | null {
+  const openQuote = findUnclosedDoubleQuoteStart(lineBeforeCursor);
+  if (openQuote !== -1) {
+    const beforeQuote = lineBeforeCursor.slice(0, openQuote);
+    const query = lineBeforeCursor.slice(openQuote + 1);
+    if (/(?:^|[^\w$])p$/.test(beforeQuote)) {
+      return {
+        kind: "path-literal",
+        tokenStartInLine: openQuote + 1,
+        query,
+        validFor: QUOTED_PATH_VALID_FOR,
+      };
+    }
+    if (/(?:^|[^\w$])#?import\s+$/.test(beforeQuote)) {
+      return {
+        kind: "import-string",
+        tokenStartInLine: openQuote + 1,
+        query,
+        validFor: QUOTED_PATH_VALID_FOR,
+      };
+    }
+  }
+
+  let wikiCtx: { start: number; ctx: CompletionLinkContext } | null = null;
+  const wikiIdx = lineBeforeCursor.lastIndexOf("[[");
+  if (wikiIdx !== -1) {
+    const after = lineBeforeCursor.slice(wikiIdx + 2);
+    if (!after.includes("]") && !after.includes("|")) {
+      const hashIdx = after.indexOf("#");
+      if (hashIdx !== -1) {
+        wikiCtx = {
+          start: wikiIdx,
+          ctx: {
+            kind: "wikilink-anchor",
+            tokenStartInLine: wikiIdx + 2 + hashIdx + 1,
+            query: after.slice(hashIdx + 1),
+            validFor: WIKILINK_ANCHOR_VALID_FOR,
+          },
+        };
+      } else {
+        wikiCtx = {
+          start: wikiIdx,
+          ctx: {
+            kind: "wikilink-target",
+            tokenStartInLine: wikiIdx + 2,
+            query: after,
+            validFor: WIKILINK_TARGET_VALID_FOR,
+          },
+        };
+      }
+    }
+  }
+
+  let mdCtx: { start: number; ctx: CompletionLinkContext } | null = null;
+  const mdIdx = lineBeforeCursor.lastIndexOf("](");
+  if (mdIdx !== -1) {
+    const after = lineBeforeCursor.slice(mdIdx + 2);
+    if (!after.includes(")")) {
+      const hashIdx = after.indexOf("#");
+      if (hashIdx !== -1) {
+        mdCtx = {
+          start: mdIdx,
+          ctx: {
+            kind: "md-link-anchor",
+            tokenStartInLine: mdIdx + 2 + hashIdx + 1,
+            query: after.slice(hashIdx + 1),
+            validFor: MD_LINK_ANCHOR_VALID_FOR,
+          },
+        };
+      } else {
+        mdCtx = {
+          start: mdIdx,
+          ctx: {
+            kind: "md-link-target",
+            tokenStartInLine: mdIdx + 2,
+            query: after,
+            validFor: MD_LINK_TARGET_VALID_FOR,
+          },
+        };
+      }
+    }
+  }
+
+  if (wikiCtx && mdCtx) {
+    return wikiCtx.start > mdCtx.start ? wikiCtx.ctx : mdCtx.ctx;
+  }
+  return wikiCtx?.ctx ?? mdCtx?.ctx ?? null;
+}
+
+/**
+ * Resolves whether an LSP completion request should be issued at `pos`,
+ * including Unicode/space-friendly link/path/import triggering and suppression
+ * of spurious single `[` or plain `(` prose triggers.
+ */
+export function resolveCompletionRequestContext(
+  doc: Text,
+  pos: number,
+  triggers: readonly string[],
+  explicit: boolean,
+  options?: { enableLinkContexts?: boolean },
+): CompletionRequestContext {
+  const clampedPos = Math.max(0, Math.min(pos, doc.length));
+  const line = doc.lineAt(clampedPos);
+  const lineBeforeCursor = line.text.slice(0, clampedPos - line.from);
+  const charBefore = lineBeforeCursor.slice(-1);
+  const enableLinkContexts = options?.enableLinkContexts ?? true;
+
+  if (enableLinkContexts) {
+    const linkContext = detectCompletionLinkContext(lineBeforeCursor);
+    if (linkContext) {
+      const matchedTrigger =
+        charBefore && triggers.includes(charBefore) ? charBefore : undefined;
+      const shouldTrigger =
+        explicit || Boolean(matchedTrigger) || linkContext.query.length > 0;
+      return {
+        shouldTrigger,
+        triggerCharacter: matchedTrigger,
+        linkContext,
+        fallbackFrom: line.from + linkContext.tokenStartInLine,
+        validFor: linkContext.validFor,
+      };
+    }
+  }
+
+  const isSuppressedBracketTrigger =
+    enableLinkContexts && (charBefore === "[" || charBefore === "(");
+  const matchedTrigger =
+    charBefore && !isSuppressedBracketTrigger && triggers.includes(charBefore)
+      ? charBefore
+      : undefined;
+
+  const wordMatch = /[\w$-]+$/.exec(lineBeforeCursor);
+  const wordLen = wordMatch ? wordMatch[0].length : 0;
+  if (!explicit && !matchedTrigger && wordLen === 0) {
+    return {
+      shouldTrigger: false,
+      linkContext: null,
+      fallbackFrom: clampedPos,
+    };
+  }
+
+  return {
+    shouldTrigger: true,
+    triggerCharacter: matchedTrigger,
+    linkContext: null,
+    fallbackFrom: clampedPos - wordLen,
+  };
+}
+
+export function toCmCompletion(
+  item: LspCompletionItem,
+  context?: CompletionTextEditContext,
+): Completion {
   const infoText = extractDocText(item.documentation);
   const comp: Completion = {
     label: item.label,
     type: item.kind ? COMPLETION_KIND_MAP[item.kind] : undefined,
     detail: item.detail,
+    sortText: item.sortText,
     info: infoText
       ? () => {
           const el = document.createElement("div");
@@ -594,13 +831,40 @@ function toCmCompletion(item: LspCompletionItem): Completion {
     const newText =
       item.insertTextFormat === 2 ? stripSnippetSyntax(rawNewText) : rawNewText;
 
-    comp.apply = (view, _completion, from, to) => {
-      const editRange = lspRangeToOffsets(view.state.doc, targetRange);
-      const applyFrom = Math.min(from, editRange.from);
-      const applyTo = Math.max(to, editRange.to);
+    const singleLine = targetRange.start.line === targetRange.end.line;
+    const fetchMetrics =
+      context && singleLine
+        ? (() => {
+            const fetchRange = lspRangeToOffsets(context.doc, targetRange);
+            return {
+              startDelta: fetchRange.from - context.from,
+              tailDelta: Math.max(0, fetchRange.to - context.pos),
+            };
+          })()
+        : null;
+
+    comp.apply = (view, completion, from, to) => {
+      let applyFrom: number;
+      let applyTo: number;
+      if (fetchMetrics) {
+        const line = view.state.doc.lineAt(to);
+        applyFrom = Math.max(
+          line.from,
+          Math.min(to, from + fetchMetrics.startDelta),
+        );
+        applyTo = Math.min(
+          line.to,
+          Math.max(applyFrom, to + fetchMetrics.tailDelta),
+        );
+      } else {
+        const editRange = lspRangeToOffsets(view.state.doc, targetRange);
+        applyFrom = Math.min(from, editRange.from);
+        applyTo = Math.max(to, editRange.to);
+      }
       view.dispatch({
         changes: { from: applyFrom, to: applyTo, insert: newText },
         selection: { anchor: applyFrom + newText.length },
+        annotations: pickedCompletion.of(completion),
       });
     };
   } else if (item.insertText) {
@@ -612,6 +876,73 @@ function toCmCompletion(item: LspCompletionItem): Completion {
   }
 
   return comp;
+}
+
+export async function gotoLspDefinitionAtOffset(
+  options: GotoLspDefinitionOptions,
+): Promise<boolean> {
+  const { client, serverId, rootPath, relPath, doc, offset, view } = options;
+  const status = client.getStatus(serverId);
+  if (status?.state !== "ready" || !status.capabilities?.definitionProvider) {
+    return false;
+  }
+
+  const uri = options.uriOverride ?? relPathToFileUri(rootPath, relPath);
+  const isVirtualDoc = Boolean(
+    options.uriOverride && isNotistVirtualUri(options.uriOverride),
+  );
+
+  await options.flushPending?.();
+  await client.awaitDocumentSynced(serverId, uri);
+
+  const lspPos = offsetToLspPosition(doc, offset);
+  const result = await client.definition(serverId, uri, lspPos);
+  const target = pickFirstDefinition(result);
+  if (!target) return false;
+
+  if (isNotistVirtualUri(target.uri)) {
+    if (target.uri === uri && view) {
+      const targetOffset = lspPositionToOffset(
+        view.state.doc,
+        target.range.start,
+      );
+      view.dispatch({
+        selection: { anchor: targetOffset },
+        effects: EditorView.scrollIntoView(targetOffset, { y: "center" }),
+      });
+      view.focus();
+      return true;
+    }
+    options.onOpenVirtualLocation?.(
+      target.uri,
+      target.range.start.line,
+      target.range.start.character,
+    );
+    return true;
+  }
+
+  const targetRelPath = fileUriToRelPath(rootPath, target.uri);
+  if (targetRelPath === null) return false;
+
+  if (!isVirtualDoc && targetRelPath === relPath && view) {
+    const targetOffset = lspPositionToOffset(
+      view.state.doc,
+      target.range.start,
+    );
+    view.dispatch({
+      selection: { anchor: targetOffset },
+      effects: EditorView.scrollIntoView(targetOffset, { y: "center" }),
+    });
+    view.focus();
+    return true;
+  }
+
+  options.onOpenLocation?.(
+    targetRelPath,
+    target.range.start.line,
+    target.range.start.character,
+  );
+  return true;
 }
 
 function extractHoverText(hover: LspHover): string {
@@ -1293,6 +1624,9 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     { hoverTime: 320 },
   );
 
+  const enableLinkContexts =
+    serverId === "notist" || /\.(?:md|markdown|not)$/i.test(options.relPath);
+
   const completionSource = async (
     context: CompletionContext,
   ): Promise<CompletionResult | null> => {
@@ -1303,38 +1637,33 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
 
     const triggers =
       status.capabilities.completionProvider.triggerCharacters ?? [];
-    const charBefore =
-      context.pos > 0
-        ? context.state.doc.sliceString(context.pos - 1, context.pos)
-        : "";
-    const matchedTrigger = triggers.includes(charBefore)
-      ? charBefore
-      : undefined;
-
-    const word = context.matchBefore(/[\w$-]+/);
-    if (
-      !context.explicit &&
-      !matchedTrigger &&
-      (!word || word.from === word.to)
-    ) {
+    const reqCtx = resolveCompletionRequestContext(
+      context.state.doc,
+      context.pos,
+      triggers,
+      context.explicit,
+      { enableLinkContexts },
+    );
+    if (!reqCtx.shouldTrigger) {
       return null;
     }
 
     await flushPendingFull?.();
+    if (context.aborted) return null;
     const lspPos = offsetToLspPosition(context.state.doc, context.pos);
     const result = await client.completion(
       serverId,
       uri,
       lspPos,
-      matchedTrigger,
+      reqCtx.triggerCharacter,
     );
-    if (!result) return null;
+    if (context.aborted || !result) return null;
 
     const items = Array.isArray(result) ? result : result.items;
     if (!items || items.length === 0) return null;
 
-    // Honor server-provided `textEdit.range.start` (e.g. `#import "../mod` or `#anchor`)
-    // so path and anchor completions filter smoothly across `/` and `.` characters.
+    // Honor server-provided `textEdit.range.start` (e.g. `[[target`, `#import "../mod`, or `#anchor`)
+    // so link, path, and anchor completions filter smoothly across Unicode, spaces, `/`, and `.`.
     let editFrom: number | null = null;
     const firstEdit = items[0]?.textEdit;
     if (firstEdit) {
@@ -1349,73 +1678,43 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
       }
     }
 
+    const from = editFrom ?? reqCtx.fallbackFrom;
     const isPathOrAnchor =
-      matchedTrigger === "/" ||
-      matchedTrigger === "#" ||
+      reqCtx.triggerCharacter === "/" ||
+      reqCtx.triggerCharacter === "#" ||
       items.some((item) => item.kind === 17 || item.kind === 18);
+    const validFor =
+      reqCtx.validFor ?? (isPathOrAnchor ? /^[\w./$-]*$/ : /^[\w$-]*$/);
 
-    const from = editFrom ?? (word ? word.from : context.pos);
+    const editCtx: CompletionTextEditContext = {
+      doc: context.state.doc,
+      pos: context.pos,
+      from,
+    };
     return {
       from,
-      options: items.map(toCmCompletion),
-      validFor: isPathOrAnchor ? /^[\w./$-]*$/ : /^[\w$-]*$/,
+      options: items.map((item) => toCmCompletion(item, editCtx)),
+      validFor,
     };
   };
 
   const runGotoDefinition = async (
     view: EditorView,
     offset: number,
-  ): Promise<boolean> => {
-    await flushPendingFull?.();
-    const lspPos = offsetToLspPosition(view.state.doc, offset);
-    const result = await client.definition(serverId, uri, lspPos);
-    const target = pickFirstDefinition(result);
-    if (!target) return false;
-
-    if (isNotistVirtualUri(target.uri)) {
-      if (target.uri === uri) {
-        const targetOffset = lspPositionToOffset(
-          view.state.doc,
-          target.range.start,
-        );
-        view.dispatch({
-          selection: { anchor: targetOffset },
-          effects: EditorView.scrollIntoView(targetOffset, { y: "center" }),
-        });
-        view.focus();
-        return true;
-      }
-      options.onOpenVirtualLocation?.(
-        target.uri,
-        target.range.start.line,
-        target.range.start.character,
-      );
-      return true;
-    }
-
-    const targetRelPath = fileUriToRelPath(options.rootPath, target.uri);
-    if (targetRelPath === null) return false;
-
-    if (!isVirtualDoc && targetRelPath === options.relPath) {
-      const targetOffset = lspPositionToOffset(
-        view.state.doc,
-        target.range.start,
-      );
-      view.dispatch({
-        selection: { anchor: targetOffset },
-        effects: EditorView.scrollIntoView(targetOffset, { y: "center" }),
-      });
-      view.focus();
-      return true;
-    }
-
-    options.onOpenLocation?.(
-      targetRelPath,
-      target.range.start.line,
-      target.range.start.character,
-    );
-    return true;
-  };
+  ): Promise<boolean> =>
+    gotoLspDefinitionAtOffset({
+      client,
+      serverId,
+      rootPath: options.rootPath,
+      relPath: options.relPath,
+      uriOverride: options.uriOverride,
+      doc: view.state.doc,
+      offset,
+      view,
+      flushPending: flushPendingFull,
+      onOpenLocation: options.onOpenLocation,
+      onOpenVirtualLocation: options.onOpenVirtualLocation,
+    });
 
   const setSignatureHelpEffect = StateEffect.define<{
     pos: number;

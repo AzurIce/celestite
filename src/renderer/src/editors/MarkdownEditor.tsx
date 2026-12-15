@@ -10,8 +10,14 @@ import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
-import { createLspExtension } from "./cm/lspExtension";
-import { openEditorLink } from "./cm/linkNavigation";
+import {
+  createLspExtension,
+  gotoLspDefinitionAtOffset,
+} from "./cm/lspExtension";
+import {
+  openEditorLink,
+  type EditorLinkClickContext,
+} from "./cm/linkNavigation";
 import { createMarkdownLinkNavigationExtension } from "./cm/markdownLinkNavigation";
 import { createMarkdownLivePreviewExtension } from "./cm/markdownPreview";
 import { markdownEditorTheme } from "./cm/theme";
@@ -40,14 +46,36 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     return doc ? getDocPath(doc) : "";
   });
 
-  const navigateLink = (target: string) => {
+  const navigateLink = (target: string, clickCtx?: EditorLinkClickContext) => {
+    const server = lspServer();
+    const rootPath = props.ctx.workspace.rootPath();
+    const path = docPath();
     void openEditorLink({
       target,
-      docPath: docPath(),
+      docPath: path,
       workspace: props.ctx.workspace,
       openLocation: (relPath, line, character) =>
         props.ctx.openLocation(relPath, line, character),
       currentContent: props.ctx.doc()?.content,
+      tryLspDefinition:
+        server && rootPath && path && clickCtx?.view && clickCtx.pos != null
+          ? () =>
+              gotoLspDefinitionAtOffset({
+                client: lspClient,
+                serverId: server.id,
+                rootPath,
+                relPath: path,
+                doc: clickCtx.view!.state.doc,
+                offset: clickCtx.pos!,
+                view: clickCtx.view,
+                onOpenLocation: (targetRelPath, line, character) => {
+                  props.ctx.openLocation(targetRelPath, line, character);
+                },
+                onOpenVirtualLocation: (targetUri, line, character) => {
+                  props.ctx.openVirtualLocation?.(targetUri, line, character);
+                },
+              })
+          : undefined,
       onError: (message) => lspClient.flashStatusNotice(message),
     }).catch((err) => {
       console.error("Failed to open link:", target, err);
@@ -108,11 +136,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const previewExtension = createMemo(() =>
     createMarkdownLivePreviewExtension({
       docPath: docPath(),
-      onNavigate: (target) => {
-        if (/^https?:\/\//i.test(target)) {
-          window.open(target, "_blank", "noopener,noreferrer");
-        }
-      },
+      onNavigate: navigateLink,
     }),
   );
 

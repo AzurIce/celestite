@@ -8,6 +8,7 @@ import {
   openEditorLink,
   parseEditorLink,
 } from "./linkNavigation";
+import { findWikiLinksInLine } from "./markdownLinkNavigation";
 
 function mouseEvent(
   overrides: Partial<
@@ -226,6 +227,108 @@ describe("openEditorLink local navigation", () => {
 
     expect(opened).toEqual([
       { path: "notes/current.md", line: 2, character: 0 },
+    ]);
+  });
+
+  test("prefers LSP definition when ready and skips fallback lookup", async () => {
+    const opened: Array<{ path: string; line: number; character: number }> = [];
+    let lspCalled = false;
+    const workspace = {
+      rootPath: () => "/vault",
+      documents: [],
+      ensureDocumentByPath: async () => undefined,
+    } as unknown as WorkspaceState;
+
+    const ok = await openEditorLink({
+      target: "毕设Draft#三个关键问题",
+      docPath: "index.md",
+      workspace,
+      tryLspDefinition: async () => {
+        lspCalled = true;
+        opened.push({
+          path: "history/2026-06 开题/Rua/毕设Draft.md",
+          line: 2,
+          character: 0,
+        });
+        return true;
+      },
+      openLocation: (path, line, character) => {
+        opened.push({ path, line, character });
+      },
+    });
+
+    expect(ok).toBe(true);
+    expect(lspCalled).toBe(true);
+    expect(opened).toEqual([
+      {
+        path: "history/2026-06 开题/Rua/毕设Draft.md",
+        line: 2,
+        character: 0,
+      },
+    ]);
+  });
+
+  test("falls back cleanly to shortest-unique-suffix lookup and scrolls to Chinese #anchor", async () => {
+    const opened: Array<{ path: string; line: number; character: number }> = [];
+    const targetDoc = {
+      id: "doc-draft",
+      name: "毕设Draft.md",
+      folder: "history/2026-06 开题/Rua",
+      loaded: true,
+      savedContent: "# 毕设Draft\n\n## 三个关键问题\n\n内容\n",
+      content: "# 毕设Draft\n\n## 三个关键问题\n\n内容\n",
+    };
+    const workspace = {
+      rootPath: () => "/vault",
+      documents: [targetDoc],
+      ensureDocumentByPath: async () => undefined,
+    } as unknown as WorkspaceState;
+
+    const okBare = await openEditorLink({
+      target: "毕设Draft#三个关键问题",
+      docPath: "index.md",
+      workspace,
+      tryLspDefinition: async () => false,
+      openLocation: (path, line, character) => {
+        opened.push({ path, line, character });
+      },
+    });
+    const okSuffix = await openEditorLink({
+      target: "Rua/毕设Draft#三个关键问题",
+      docPath: "index.md",
+      workspace,
+      tryLspDefinition: async () => false,
+      openLocation: (path, line, character) => {
+        opened.push({ path, line, character });
+      },
+    });
+
+    expect(okBare).toBe(true);
+    expect(okSuffix).toBe(true);
+    expect(opened).toEqual([
+      {
+        path: "history/2026-06 开题/Rua/毕设Draft.md",
+        line: 2,
+        character: 0,
+      },
+      {
+        path: "history/2026-06 开题/Rua/毕设Draft.md",
+        line: 2,
+        character: 0,
+      },
+    ]);
+  });
+});
+
+describe("findWikiLinksInLine", () => {
+  test("extracts WikiLink spans and targets with anchors and display aliases", () => {
+    expect(
+      findWikiLinksInLine(
+        "参考 [[毕设Draft#三个关键问题]] 与 [[Rua/毕设Draft#三个关键问题|开题草稿]]。",
+      ),
+    ).toEqual([
+      { from: 3, to: 21, target: "毕设Draft#三个关键问题" },
+      { from: 24, to: 51, target: "Rua/毕设Draft#三个关键问题" },
     ]);
   });
 });

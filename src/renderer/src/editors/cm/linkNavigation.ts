@@ -17,7 +17,19 @@ export interface ParsedEditorLink {
   extensionFallback?: boolean;
   /** Whether a bare filename should be searched across the vault. */
   basenameSearch?: boolean;
+  /** Relative suffix path (e.g. `毕设Draft` or `Rua/毕设Draft`) eligible for vault suffix lookup. */
+  suffixSearch?: string;
 }
+
+export interface EditorLinkClickContext {
+  view?: EditorView;
+  pos?: number | null;
+}
+
+export type EditorLinkNavigateHandler = (
+  target: string,
+  context?: EditorLinkClickContext,
+) => void;
 
 export interface OpenEditorLinkOptions {
   target: string;
@@ -26,6 +38,8 @@ export interface OpenEditorLinkOptions {
   openLocation: (relPath: string, line: number, character: number) => void;
   /** Unsaved source for the current document, used for same-file anchors. */
   currentContent?: string;
+  /** Optional LSP `textDocument/definition` resolver attempted first for local links. */
+  tryLspDefinition?: () => Promise<boolean>;
   onError?: (message: string) => void;
 }
 
@@ -97,15 +111,38 @@ export function interceptLinkModifierMouseDown(event: MouseEvent): boolean {
   return true;
 }
 
+export function getEditorLinkClickPos(
+  view: EditorView,
+  event: MouseEvent,
+): number | null {
+  const fromCoords = view.posAtCoords({ x: event.clientX, y: event.clientY });
+  if (fromCoords !== null) return fromCoords;
+  const link = findLinkElement(event.target);
+  if (link && view.contentDOM.contains(link)) {
+    try {
+      return view.posAtDOM(link);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function handleEditorLinkClick(
   event: MouseEvent,
-  onNavigate?: (target: string) => void,
+  onNavigate?: EditorLinkNavigateHandler,
+  view?: EditorView,
 ): boolean {
   const target = getEditorLinkTarget(event);
   if (!target) return false;
   event.preventDefault();
   event.stopImmediatePropagation();
-  if (isLinkModifierClick(event)) onNavigate?.(target);
+  if (isLinkModifierClick(event)) {
+    onNavigate?.(
+      target,
+      view ? { view, pos: getEditorLinkClickPos(view, event) } : undefined,
+    );
+  }
   return true;
 }
 
@@ -115,13 +152,13 @@ export function handleEditorLinkClick(
  */
 export function installEditorLinkNavigation(
   view: EditorView,
-  onNavigate?: (target: string) => void,
+  onNavigate?: EditorLinkNavigateHandler,
 ): () => void {
   const onMouseDown = (event: MouseEvent) => {
     interceptLinkModifierMouseDown(event);
   };
   const onClick = (event: MouseEvent) => {
-    handleEditorLinkClick(event, onNavigate);
+    handleEditorLinkClick(event, onNavigate, view);
   };
 
   view.dom.addEventListener("mousedown", onMouseDown, true);
@@ -228,6 +265,15 @@ export function parseEditorLink(
   const baseName = path.split("/").pop() ?? "";
   const dot = baseName.lastIndexOf(".");
   const hasExtension = dot > 0 && dot < baseName.length - 1;
+  const normalizedSuffix =
+    decodedPath.length > 0 &&
+    decodedPath !== "." &&
+    decodedPath !== ".." &&
+    !decodedPath.startsWith("/") &&
+    !decodedPath.startsWith("./") &&
+    !decodedPath.startsWith("../")
+      ? normalizeWorkspaceLinkPath(decodedPath)
+      : null;
   return {
     kind: "local",
     path,
@@ -239,6 +285,7 @@ export function parseEditorLink(
       decodedPath !== ".." &&
       !decodedPath.startsWith("/") &&
       !decodedPath.includes("/"),
+    suffixSearch: normalizedSuffix ?? undefined,
   };
 }
 
@@ -354,21 +401,39 @@ function basename(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
-async function findLoadedDocumentByBasename(
+function buildSuffixCandidates(target: string): string[] {
+  const norm = target.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!norm) return [];
+  const baseName = norm.split("/").pop() ?? "";
+  const dot = baseName.lastIndexOf(".");
+  const hasExtension = dot > 0 && dot < baseName.length - 1;
+  const raw = hasExtension
+    ? [norm]
+    : [norm, ...LINK_EXTENSIONS.map((extension) => `${norm}${extension}`)];
+  return raw.map((candidate) =>
+    isCaseInsensitiveFs() ? candidate.toLowerCase() : candidate,
+  );
+}
+
+function matchesSuffixCandidates(
+  filePath: string,
+  candidates: readonly string[],
+): boolean {
+  const norm = isCaseInsensitiveFs() ? filePath.toLowerCase() : filePath;
+  return candidates.some(
+    (candidate) => norm === candidate || norm.endsWith(`/${candidate}`),
+  );
+}
+
+async function findLoadedDocumentBySuffix(
   workspace: WorkspaceState,
   target: string,
   preferredDir: string,
 ): Promise<string | null> {
-  const names = new Set(
-    [
-      target,
-      ...LINK_EXTENSIONS.map((extension) => `${target}${extension}`),
-    ].map((name) => (isCaseInsensitiveFs() ? name.toLowerCase() : name)),
-  );
+  const candidates = buildSuffixCandidates(target);
+  if (candidates.length === 0) return null;
   const matches = workspace.documents
-    .filter((doc) =>
-      names.has(isCaseInsensitiveFs() ? doc.name.toLowerCase() : doc.name),
-    )
+    .filter((doc) => matchesSuffixCandidates(getDocumentPath(doc), candidates))
     .sort((a, b) => {
       const aDir = a.folder;
       const bDir = b.folder;
@@ -383,7 +448,7 @@ async function findLoadedDocumentByBasename(
   return matches[0] ? getDocumentPath(matches[0]) : null;
 }
 
-async function findWorkspaceDocumentByBasename(
+async function findWorkspaceDocumentBySuffix(
   workspace: WorkspaceState,
   target: string,
   preferredDir: string,
@@ -391,19 +456,20 @@ async function findWorkspaceDocumentByBasename(
   const rootPath = workspace.rootPath();
   if (!rootPath) return null;
 
-  const loaded = await findLoadedDocumentByBasename(
+  const loaded = await findLoadedDocumentBySuffix(
     workspace,
     target,
     preferredDir,
   );
   if (loaded) return loaded;
 
-  const wantedNames = new Set(
-    [
-      target,
-      ...LINK_EXTENSIONS.map((extension) => `${target}${extension}`),
-    ].map((name) => (isCaseInsensitiveFs() ? name.toLowerCase() : name)),
-  );
+  if (typeof window === "undefined" || !window.celestite?.listDir) {
+    return null;
+  }
+
+  const candidates = buildSuffixCandidates(target);
+  if (candidates.length === 0) return null;
+
   const queue = [""];
   const visited = new Set<string>();
   let searched = 0;
@@ -421,9 +487,7 @@ async function findWorkspaceDocumentByBasename(
       .filter(
         (entry) =>
           entry.kind === "file" &&
-          wantedNames.has(
-            isCaseInsensitiveFs() ? entry.name.toLowerCase() : entry.name,
-          ),
+          matchesSuffixCandidates(entry.path, candidates),
       )
       .sort((a, b) => {
         const aPreferred = samePath(a.folder, preferredDir) ? 0 : 1;
@@ -462,12 +526,14 @@ async function resolveLocalLinkDocument(
     if (workspace.rootPath() === null) return null;
   }
 
-  if (link.basenameSearch) {
+  const suffixTarget =
+    link.suffixSearch ?? (link.basenameSearch ? basename(link.path) : null);
+  if (suffixTarget) {
     const slash = docPath.lastIndexOf("/");
     const preferredDir = slash >= 0 ? docPath.slice(0, slash) : "";
-    const match = await findWorkspaceDocumentByBasename(
+    const match = await findWorkspaceDocumentBySuffix(
       workspace,
-      basename(link.path),
+      suffixTarget,
       preferredDir,
     );
     if (!match) return null;
@@ -494,6 +560,16 @@ export async function openEditorLink(
 
   const rootPath = options.workspace.rootPath();
   if (!rootPath) return false;
+
+  if (options.tryLspDefinition) {
+    try {
+      const handled = await options.tryLspDefinition();
+      if (handled) return true;
+    } catch {
+      // Fall back cleanly to local vault + anchor resolution if LSP fails
+    }
+    if (options.workspace.rootPath() !== rootPath) return false;
+  }
 
   const resolved = await resolveLocalLinkDocument(
     options.workspace,
