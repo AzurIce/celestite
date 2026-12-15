@@ -299,28 +299,30 @@ class NotistHtmlWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const el = document.createElement(this.isBlock ? "div" : "span");
-
-    const enterSourceMode = () => {
-      const pos = view.posAtDOM(el);
-      if (this.isBlock) {
-        const relTop =
-          el.getBoundingClientRect().top -
-          view.scrollDOM.getBoundingClientRect().top;
-        this.onBeforeEnter?.(pos, relTop);
-      }
-      view.dispatch({
-        selection: { anchor: pos },
-        effects: setFocusEffect.of(true),
-        scrollIntoView: false,
-      });
-      view.contentDOM.focus({ preventScroll: true });
-    };
-
     if (this.isBlock) {
+      // Outer wrapper uses padding instead of vertical margin so CM6's
+      // `getBoundingClientRect().height` height map includes vertical spacing.
+      const wrap = document.createElement("div");
+      wrap.className = "cm-notist-block-wrap";
+
+      const el = document.createElement("div");
       el.className = this.isInteractiveBlock
         ? "cm-notist-block-widget cm-notist-block-interactive"
         : "cm-notist-block-widget";
+
+      const enterSourceMode = () => {
+        const pos = view.posAtDOM(wrap);
+        const relTop =
+          wrap.getBoundingClientRect().top -
+          view.scrollDOM.getBoundingClientRect().top;
+        this.onBeforeEnter?.(pos, relTop);
+        view.dispatch({
+          selection: { anchor: pos },
+          effects: setFocusEffect.of(true),
+          scrollIntoView: false,
+        });
+        view.contentDOM.focus({ preventScroll: true });
+      };
 
       const toolbar = document.createElement("div");
       toolbar.className = "cm-notist-block-toolbar";
@@ -346,8 +348,9 @@ class NotistHtmlWidget extends WidgetType {
       body.className = "cm-notist-block-body";
       body.innerHTML = this.html;
       el.appendChild(body);
+      wrap.appendChild(el);
 
-      attachWidgetHeightCache(el, body, this.slotId, this.heightCache);
+      attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
 
       body.addEventListener("click", (e) => {
         const target = findNotistHrefInEvent(e);
@@ -370,25 +373,38 @@ class NotistHtmlWidget extends WidgetType {
           enterSourceMode();
         });
       }
-    } else {
-      el.className = "cm-notist-inline-widget";
-      el.innerHTML = this.html;
 
-      el.addEventListener("click", (e) => {
-        const target = findNotistHrefInEvent(e);
-        if (target) {
-          e.preventDefault();
-          e.stopPropagation();
-          this.onNavigate?.(target);
-        }
-      });
-
-      el.addEventListener("mousedown", (e) => {
-        if (eventTargetsInteractiveControl(e)) return;
-        e.preventDefault();
-        enterSourceMode();
-      });
+      return wrap;
     }
+
+    const el = document.createElement("span");
+    el.className = "cm-notist-inline-widget";
+    el.innerHTML = this.html;
+
+    const enterInlineSourceMode = () => {
+      const pos = view.posAtDOM(el);
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: setFocusEffect.of(true),
+        scrollIntoView: false,
+      });
+      view.contentDOM.focus({ preventScroll: true });
+    };
+
+    el.addEventListener("click", (e) => {
+      const target = findNotistHrefInEvent(e);
+      if (target) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onNavigate?.(target);
+      }
+    });
+
+    el.addEventListener("mousedown", (e) => {
+      if (eventTargetsInteractiveControl(e)) return;
+      e.preventDefault();
+      enterInlineSourceMode();
+    });
 
     return el;
   }
@@ -425,12 +441,22 @@ class NotistErrorWidget extends WidgetType {
       ? "cm-notist-widget-error cm-notist-widget-error-block"
       : "cm-notist-widget-error cm-notist-widget-error-inline";
     el.textContent = this.message;
+
+    const root = this.isBlock
+      ? (() => {
+          const wrap = document.createElement("div");
+          wrap.className = "cm-notist-widget-error-wrap";
+          wrap.appendChild(el);
+          return wrap;
+        })()
+      : el;
+
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      const pos = view.posAtDOM(el);
+      const pos = view.posAtDOM(root);
       if (this.isBlock) {
         const relTop =
-          el.getBoundingClientRect().top -
+          root.getBoundingClientRect().top -
           view.scrollDOM.getBoundingClientRect().top;
         this.onBeforeEnter?.(pos, relTop);
       }
@@ -441,7 +467,7 @@ class NotistErrorWidget extends WidgetType {
       });
       view.contentDOM.focus({ preventScroll: true });
     });
-    return el;
+    return root;
   }
 
   ignoreEvent(event: Event): boolean {
@@ -481,6 +507,9 @@ class NotistLivePreviewTrayWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-notist-preview-tray-wrap";
+
     const tray = document.createElement("div");
     tray.className = this.stale
       ? "cm-notist-preview-tray cm-notist-preview-tray-stale"
@@ -526,7 +555,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-preview-tray-body";
       body.innerHTML = this.html;
-      attachWidgetHeightCache(tray, body, this.slotId, this.heightCache);
+      attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
       body.addEventListener("click", (e) => {
         const target = findNotistHrefInEvent(e);
         if (target) {
@@ -538,7 +567,8 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       tray.appendChild(body);
     }
 
-    return tray;
+    wrap.appendChild(tray);
+    return wrap;
   }
 
   destroy(dom: HTMLElement): void {
@@ -1137,6 +1167,7 @@ const notistLivePreviewTheme = EditorView.theme({
     lineHeight: "1.6",
     paddingLeft: "14px !important",
     paddingRight: "14px !important",
+    cursor: "text",
   },
   ".cm-notist-codeblock-start": {
     borderTopLeftRadius: "6px",
@@ -1181,9 +1212,13 @@ const notistLivePreviewTheme = EditorView.theme({
     borderBottomRightRadius: "6px",
     paddingBottom: "6px !important",
   },
+  ".cm-notist-block-wrap": {
+    margin: "0",
+    padding: "10px 0",
+  },
   ".cm-notist-block-widget": {
     position: "relative",
-    margin: "10px 0",
+    margin: "0",
     borderRadius: "8px",
     border: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-chrome)",
@@ -1298,9 +1333,13 @@ const notistLivePreviewTheme = EditorView.theme({
     border: "1px solid rgba(224, 82, 82, 0.3)",
     borderRadius: "6px",
   },
+  ".cm-notist-widget-error-wrap": {
+    margin: "0",
+    padding: "6px 0",
+  },
   ".cm-notist-widget-error-block": {
     padding: "8px 12px",
-    margin: "6px 0",
+    margin: "0",
     whiteSpace: "pre-wrap",
   },
   ".cm-notist-widget-error-inline": {
@@ -1318,7 +1357,6 @@ const notistLivePreviewTheme = EditorView.theme({
     paddingRight: "14px !important",
   },
   ".cm-notist-widget-source-start": {
-    marginTop: "8px !important",
     paddingTop: "10px !important",
     borderTop: "1px solid var(--border)",
     borderTopLeftRadius: "8px",
@@ -1328,7 +1366,6 @@ const notistLivePreviewTheme = EditorView.theme({
     paddingBottom: "10px !important",
   },
   ".cm-notist-widget-source-standalone": {
-    marginBottom: "8px !important",
     borderBottom: "1px solid var(--border)",
     borderBottomLeftRadius: "8px",
     borderBottomRightRadius: "8px",
@@ -1341,8 +1378,12 @@ const notistLivePreviewTheme = EditorView.theme({
     borderRadius: "4px",
     padding: "1px 4px",
   },
+  ".cm-notist-preview-tray-wrap": {
+    margin: "0",
+    padding: "0 0 10px 0",
+  },
   ".cm-notist-preview-tray": {
-    margin: "0 0 10px 0",
+    margin: "0",
     borderRadius: "0 0 8px 8px",
     border: "1px solid var(--border)",
     borderTop: "1px solid var(--border-subtle)",
@@ -1590,7 +1631,7 @@ export function createNotistLivePreviewExtension(
           const target = e.target as HTMLElement | null;
           if (
             target?.closest(
-              ".cm-notist-block-widget, .cm-notist-widget-error-block, .cm-notist-preview-tray, .cm-md-table-card, .cm-md-table-source-header, .cm-md-table-source-tray",
+              ".cm-notist-block-wrap, .cm-notist-block-widget, .cm-notist-widget-error-wrap, .cm-notist-widget-error-block, .cm-notist-preview-tray-wrap, .cm-notist-preview-tray, .cm-md-table-block, .cm-md-table-card, .cm-md-table-source-header-wrap, .cm-md-table-source-header, .cm-md-table-source-tray-wrap, .cm-md-table-source-tray",
             )
           ) {
             return;

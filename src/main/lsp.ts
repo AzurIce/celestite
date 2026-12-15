@@ -1,18 +1,17 @@
 import {
-  execFile,
   spawn,
+  type ChildProcess,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { BrowserWindow, ipcMain } from "electron";
 import {
   DEFAULT_WORKSPACE_SETTINGS,
   IPC_CHANNELS,
   type WorkspaceSettings,
-} from "@shared/ipc";
+} from "../shared/ipc";
 import {
   resolveLspServerConfigs,
   type LspFileEvent,
@@ -24,9 +23,7 @@ import {
   type LspServerInfo,
   type LspServerState,
   type LspServerStatus,
-} from "@shared/lsp";
-
-const execFileAsync = promisify(execFile);
+} from "../shared/lsp";
 
 const HEADER_SEPARATOR = Buffer.from("\r\n\r\n", "ascii");
 const MAX_BUFFER_BYTES = 128 * 1024 * 1024;
@@ -36,7 +33,10 @@ const SHUTDOWN_TIMEOUT_MS = 1_500;
 const CRASH_WINDOW_MS = 60_000;
 const MAX_CRASHES_IN_WINDOW = 3;
 const MAX_LOG_ENTRIES = 600;
-const DIRENV_TIMEOUT_MS = 15_000;
+const DIRENV_TIMEOUT_MS = 60_000;
+const DIRENV_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
+const DIRENV_PROGRESS_THROTTLE_MS = 250;
+const DIRENV_PROGRESS_MAX_CHARS = 72;
 
 export interface JsonRpcMessage {
   jsonrpc?: string;
@@ -678,10 +678,69 @@ function summarizeRpcResult(method: string, result: unknown): string {
   return "ok";
 }
 
-async function resolveVaultEnv(
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/g;
+
+/**
+ * Sanitizes a raw stderr line emitted by `direnv` / `nix-direnv` / `nix` into
+ * a concise, single-line status message safe for the StatusBar.
+ */
+export function sanitizeDirenvProgressLine(
+  rawLine: string,
+  maxLen = DIRENV_PROGRESS_MAX_CHARS,
+): string | null {
+  if (!rawLine) return null;
+  const segments = rawLine.split("\r");
+  let chosen = "";
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const candidate = segments[i]
+      .replace(ANSI_OSC_RE, "")
+      .replace(ANSI_CSI_RE, "")
+      .replace(CONTROL_CHAR_RE, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (candidate) {
+      chosen = candidate;
+      break;
+    }
+  }
+  if (!chosen) return null;
+
+  // Strip noisy direnv prefix while keeping meaningful activity text
+  const withoutPrefix = chosen.replace(/^(?:nix-direnv|direnv):\s*/i, "");
+  // Skip the huge final env diff summary line (`direnv: export +PATH +...`)
+  if (/^export\s+[+-~]/.test(withoutPrefix)) {
+    return null;
+  }
+
+  const text = withoutPrefix || chosen;
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+export interface ResolveVaultEnvOptions {
+  timeoutMs?: number;
+  throttleMs?: number;
+  onProgress?: (message: string) => void;
+  accessFn?: (filePath: string) => Promise<void>;
+  spawnFn?: (
+    command: string,
+    args: readonly string[],
+    options: {
+      cwd: string;
+      env: NodeJS.ProcessEnv;
+      stdio: ["ignore", "pipe", "pipe"];
+      windowsHide: boolean;
+    },
+  ) => ChildProcess;
+}
+
+export async function resolveVaultEnv(
   rootPath: string,
   useDirenv: boolean,
   onLog: (level: LspLogLevel, message: string) => void,
+  options: ResolveVaultEnvOptions = {},
 ): Promise<NodeJS.ProcessEnv> {
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
   if (!useDirenv) {
@@ -689,22 +748,162 @@ async function resolveVaultEnv(
     return baseEnv;
   }
 
+  const accessFn = options.accessFn ?? ((p: string) => access(p));
   const envrcPath = join(rootPath, ".envrc");
   try {
-    await access(envrcPath);
+    await accessFn(envrcPath);
   } catch {
     onLog("info", "No .envrc in vault root; using inherited process.env");
     return baseEnv;
   }
 
+  const onProgress = options.onProgress;
+  const throttleMs = options.throttleMs ?? DIRENV_PROGRESS_THROTTLE_MS;
+  const timeoutMs = options.timeoutMs ?? DIRENV_TIMEOUT_MS;
+  const spawnFn =
+    options.spawnFn ??
+    ((cmd, args, opts) => spawn(cmd, args, opts) as ChildProcess);
+
+  onProgress?.("Loading direnv environment…");
+
   const startedAt = Date.now();
   try {
-    const { stdout } = await execFileAsync("direnv", ["export", "json"], {
-      cwd: rootPath,
-      env: baseEnv,
-      timeout: DIRENV_TIMEOUT_MS,
-      maxBuffer: 4 * 1024 * 1024,
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const child = spawnFn("direnv", ["export", "json"], {
+        cwd: rootPath,
+        env: baseEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+
+      const stdoutChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBuf = "";
+      let lastStderrLine = "";
+      let settled = false;
+
+      let lastProgressAt = 0;
+      let pendingProgress: string | null = null;
+      let progressTimer: ReturnType<typeof setTimeout> | null = null;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearTimers = () => {
+        clearTimeout(timeoutTimer);
+        if (progressTimer !== null) {
+          clearTimeout(progressTimer);
+          progressTimer = null;
+        }
+        if (killTimer !== null) {
+          clearTimeout(killTimer);
+          killTimer = null;
+        }
+      };
+
+      const finish = (err?: Error, out = "") => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        if (err) reject(err);
+        else resolve(out);
+      };
+
+      const emitProgress = (line: string) => {
+        if (!onProgress || settled) return;
+        const now = Date.now();
+        const elapsed = now - lastProgressAt;
+        if (lastProgressAt === 0 || elapsed >= throttleMs) {
+          lastProgressAt = now;
+          pendingProgress = null;
+          if (progressTimer !== null) {
+            clearTimeout(progressTimer);
+            progressTimer = null;
+          }
+          onProgress(line);
+        } else {
+          pendingProgress = line;
+          if (progressTimer === null) {
+            progressTimer = setTimeout(() => {
+              progressTimer = null;
+              if (settled || !pendingProgress) return;
+              const nextLine = pendingProgress;
+              pendingProgress = null;
+              lastProgressAt = Date.now();
+              onProgress(nextLine);
+            }, throttleMs - elapsed);
+          }
+        }
+      };
+
+      const handleStderrLine = (raw: string) => {
+        const sanitized = sanitizeDirenvProgressLine(raw);
+        if (!sanitized) return;
+        lastStderrLine = sanitized;
+        emitProgress(sanitized);
+      };
+
+      const timeoutTimer = setTimeout(() => {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore kill failure
+        }
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Ignore kill failure
+          }
+        }, 1_000);
+        finish(new Error(`direnv export json timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > DIRENV_MAX_STDOUT_BYTES) {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Ignore
+          }
+          finish(new Error("direnv stdout exceeded maximum buffer size"));
+          return;
+        }
+        stdoutChunks.push(chunk);
+      });
+
+      child.stderr?.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        if (!text) return;
+        stderrBuf += text;
+        const parts = stderrBuf.split(/\r?\n|\r/);
+        stderrBuf = parts.pop() ?? "";
+        for (const part of parts) {
+          handleStderrLine(part);
+        }
+      });
+
+      child.on("error", (err) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      });
+
+      child.on("close", (code, signal) => {
+        if (stderrBuf.trim()) {
+          handleStderrLine(stderrBuf);
+          stderrBuf = "";
+        }
+        if (code === 0) {
+          finish(undefined, Buffer.concat(stdoutChunks).toString("utf8"));
+        } else {
+          const detail = lastStderrLine ? `: ${lastStderrLine}` : "";
+          finish(
+            new Error(
+              `direnv exited with ${signal ?? code ?? "unknown"}${detail}`,
+            ),
+          );
+        }
+      });
     });
+
     const trimmed = stdout.trim();
     if (!trimmed) {
       onLog(
@@ -738,6 +937,19 @@ async function resolveVaultEnv(
   return baseEnv;
 }
 
+export interface LspManagerDeps {
+  resolveVaultEnv?: (
+    rootPath: string,
+    useDirenv: boolean,
+    onLog: (level: LspLogLevel, message: string) => void,
+    onProgress: (message: string) => void,
+  ) => Promise<NodeJS.ProcessEnv>;
+  resolveCommandPath?: (
+    command: string,
+    envPath: string | undefined,
+  ) => Promise<string | null>;
+}
+
 export class LspManager {
   private rootPath: string | null = null;
   private settings: WorkspaceSettings = { ...DEFAULT_WORKSPACE_SETTINGS };
@@ -746,17 +958,29 @@ export class LspManager {
   private envCache: {
     key: string;
     promise: Promise<NodeJS.ProcessEnv>;
+    listeners: Set<(message: string) => void>;
+    latestProgress?: string;
+    settled: boolean;
   } | null = null;
   private logs: LspLogEntry[] = [];
   private nextLogId = 1;
   private emitter: LspManagerEmitter;
+  private readonly resolveEnvFn: NonNullable<LspManagerDeps["resolveVaultEnv"]>;
+  private readonly resolveCommandFn: NonNullable<
+    LspManagerDeps["resolveCommandPath"]
+  >;
 
-  constructor(emitter?: Partial<LspManagerEmitter>) {
+  constructor(emitter?: Partial<LspManagerEmitter>, deps?: LspManagerDeps) {
     this.emitter = {
       onNotification: emitter?.onNotification ?? (() => {}),
       onStatusChanged: emitter?.onStatusChanged ?? (() => {}),
       onLog: emitter?.onLog ?? (() => {}),
     };
+    this.resolveEnvFn =
+      deps?.resolveVaultEnv ??
+      ((rootPath, useDirenv, onLog, onProgress) =>
+        resolveVaultEnv(rootPath, useDirenv, onLog, { onProgress }));
+    this.resolveCommandFn = deps?.resolveCommandPath ?? resolveCommandPath;
   }
 
   setEmitter(emitter: LspManagerEmitter): void {
@@ -923,17 +1147,46 @@ export class LspManager {
   private getEnvForRoot(
     rootPath: string,
     serverId: string,
+    onProgress: (message: string) => void,
   ): Promise<NodeJS.ProcessEnv> {
     const key = `${rootPath}::${this.settings.lspUseDirenv ? "1" : "0"}`;
     if (this.envCache && this.envCache.key === key) {
+      if (!this.envCache.settled) {
+        if (this.envCache.latestProgress) {
+          onProgress(this.envCache.latestProgress);
+        }
+        this.envCache.listeners.add(onProgress);
+      }
       return this.envCache.promise;
     }
-    const promise = resolveVaultEnv(
+
+    const listeners = new Set<(message: string) => void>([onProgress]);
+    const cacheEntry: NonNullable<LspManager["envCache"]> = {
+      key,
+      promise: Promise.resolve({ ...process.env }),
+      listeners,
+      settled: false,
+    };
+
+    const promise = this.resolveEnvFn(
       rootPath,
       this.settings.lspUseDirenv,
       (level, message) => this.log(serverId, level, message),
-    );
-    this.envCache = { key, promise };
+      (message) => {
+        if (cacheEntry.settled) return;
+        cacheEntry.latestProgress = message;
+        for (const listener of cacheEntry.listeners) {
+          listener(message);
+        }
+      },
+    ).finally(() => {
+      cacheEntry.settled = true;
+      cacheEntry.listeners.clear();
+      cacheEntry.latestProgress = undefined;
+    });
+
+    cacheEntry.promise = promise;
+    this.envCache = cacheEntry;
     return promise;
   }
 
@@ -988,22 +1241,41 @@ export class LspManager {
     const rootPath = this.rootPath;
 
     const startTask = (async (): Promise<LspServerStatus> => {
+      const setStartupStage = (message: string) => {
+        if (this.workspaceEpoch !== startEpoch || entry.state !== "starting") {
+          return;
+        }
+        if (entry.message === message) return;
+        entry.message = message;
+        this.emitStatus(entry);
+      };
+
       entry.state = "starting";
       entry.message = undefined;
       this.clearRuntimeMeta(entry);
       this.emitStatus(entry);
 
-      const env = await this.getEnvForRoot(rootPath, serverId);
+      const env = await this.getEnvForRoot(rootPath, serverId, (msg) => {
+        setStartupStage(msg);
+      });
       if (this.workspaceEpoch !== startEpoch || !entry.config.enabled) {
         entry.state = "idle";
+        entry.message = undefined;
         this.emitStatus(entry);
         return this.toStatus(entry);
       }
 
-      const resolvedBin = await resolveCommandPath(
+      setStartupStage(`Resolving ${entry.config.command}…`);
+      const resolvedBin = await this.resolveCommandFn(
         entry.config.command,
         env.PATH,
       );
+      if (this.workspaceEpoch !== startEpoch || !entry.config.enabled) {
+        entry.state = "idle";
+        entry.message = undefined;
+        this.emitStatus(entry);
+        return this.toStatus(entry);
+      }
       if (!resolvedBin) {
         let hint = `Command "${entry.config.command}" not found in PATH`;
         if (entry.config.command === "notist") {
@@ -1026,6 +1298,7 @@ export class LspManager {
         return this.toStatus(entry);
       }
 
+      setStartupStage(`Starting ${entry.config.command}…`);
       this.log(
         serverId,
         "info",
@@ -1124,6 +1397,7 @@ export class LspManager {
       entry.pid = proc.getPid();
 
       try {
+        setStartupStage("Initializing LSP…");
         const rootUri = pathToFileURL(rootPath).href;
         const initStartedAt = Date.now();
         const initResult = (await proc.request(

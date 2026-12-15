@@ -598,6 +598,7 @@ const markdownLivePreviewTheme = EditorView.theme({
     lineHeight: "1.6",
     paddingLeft: "14px !important",
     paddingRight: "14px !important",
+    cursor: "text",
   },
   ".cm-md-codeblock-start": {
     borderTopLeftRadius: "6px",

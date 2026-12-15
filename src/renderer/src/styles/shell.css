@@ -1795,6 +1795,7 @@ input:focus-visible,
   height: 5px;
   border-radius: 50%;
   background: var(--indicator-soft);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 .tab-close {
@@ -1813,11 +1814,13 @@ input:focus-visible,
 }
 
 .tab-item:hover .tab-close,
-.tab-item.is-active .tab-close {
+.tab-item.is-active:not(.is-dirty) .tab-close,
+.tab-item .tab-close:focus-visible {
   opacity: 1;
 }
 
-.tab-item:hover .tab-dirty-dot {
+.tab-item:hover .tab-dirty-dot,
+.tab-item:has(.tab-close:focus-visible) .tab-dirty-dot {
   opacity: 0;
 }
 
@@ -3319,6 +3322,15 @@ input:focus-visible,
 
 .lsp-status-btn {
   gap: 5px;
+  min-width: 0;
+  max-width: 280px;
+}
+
+.lsp-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lsp-status-dot {
@@ -3337,7 +3349,26 @@ input:focus-visible,
 
 .lsp-status-dot.is-starting {
   background: var(--text-secondary);
-  opacity: 0.75;
+  opacity: 0.8;
+  animation: lsp-dot-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes lsp-dot-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lsp-status-dot.is-starting {
+    animation: none;
+  }
 }
 
 .lsp-status-dot.is-unavailable {
@@ -5004,10 +5035,17 @@ input:focus-visible,
   align-items: center;
   gap: 5px;
   color: var(--text-muted);
-  max-width: 240px;
+  min-width: 0;
+  max-width: 260px;
+  flex-shrink: 1;
+}
+
+.status-progress-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .status-notice {

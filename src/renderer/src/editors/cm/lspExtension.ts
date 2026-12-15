@@ -1026,8 +1026,23 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
       private unsubDiag: (() => void) | null = null;
       private pendingDiags: LspDiagnostic[] | null = null;
       private diagFlushScheduled = false;
+      private readonly onWindowBlur: () => void;
+      private readonly onWindowKeyUp: (event: KeyboardEvent) => void;
 
       constructor(private readonly view: EditorView) {
+        this.onWindowBlur = () => {
+          this.view.dom.classList.remove("cm-lsp-mod-down");
+        };
+        this.onWindowKeyUp = (event: KeyboardEvent) => {
+          if (
+            (IS_MAC && event.key === "Meta") ||
+            (!IS_MAC && event.key === "Control")
+          ) {
+            this.view.dom.classList.remove("cm-lsp-mod-down");
+          }
+        };
+        window.addEventListener("blur", this.onWindowBlur);
+        window.addEventListener("keyup", this.onWindowKeyUp);
         const sendFullChange = () => {
           if (this.destroyed) return Promise.resolve();
           const p = client.changeDocument(serverId, uri, [
@@ -1153,6 +1168,9 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
         closeActiveOverlay = null;
         this.unsubDiag?.();
         this.unsubDiag = null;
+        window.removeEventListener("blur", this.onWindowBlur);
+        window.removeEventListener("keyup", this.onWindowKeyUp);
+        this.view.dom.classList.remove("cm-lsp-mod-down");
         if (!isVirtualDoc) {
           client.closeDocument(serverId, uri);
         }
@@ -1644,9 +1662,20 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
   };
 
   const definitionHandlers = EditorView.domEventHandlers({
+    mousemove(event, view) {
+      const modPressed = IS_MAC ? event.metaKey : event.ctrlKey;
+      if (!modPressed && view.dom.classList.contains("cm-lsp-mod-down")) {
+        view.dom.classList.remove("cm-lsp-mod-down");
+      }
+      return false;
+    },
     mousedown(event, view) {
       const modPressed = IS_MAC ? event.metaKey : event.ctrlKey;
-      if (!modPressed || event.button !== 0 || event.altKey || event.shiftKey) {
+      if (!modPressed) {
+        view.dom.classList.remove("cm-lsp-mod-down");
+        return false;
+      }
+      if (event.button !== 0 || event.altKey || event.shiftKey) {
         return false;
       }
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
@@ -1667,7 +1696,13 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
         (IS_MAC && event.key === "Meta") ||
         (!IS_MAC && event.key === "Control")
       ) {
-        view.dom.classList.add("cm-lsp-mod-down");
+        const status = client.getStatus(serverId);
+        if (
+          status?.state === "ready" &&
+          status.capabilities?.definitionProvider
+        ) {
+          view.dom.classList.add("cm-lsp-mod-down");
+        }
       }
       return false;
     },

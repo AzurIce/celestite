@@ -6,6 +6,11 @@ import {
   type WorkspaceState,
 } from "../store/workspace";
 import { withShortcutHint } from "./shortcuts";
+import {
+  formatStatusBarLspLabel,
+  formatStatusBarLspTooltip,
+  resolveStatusBarLsp,
+} from "./statusBarLsp";
 import type { TabManager } from "./tabs";
 
 interface StatusBarProps {
@@ -42,21 +47,13 @@ export function StatusBar(props: StatusBarProps) {
   });
 
   const activeLsp = createMemo(() => {
-    const relPath = activeRelPath();
     const provider = props.tabs.activeProvider();
-    if (!relPath || !provider || provider.loadsText === false) return null;
-    const server = lspClient.getServerForPath(
-      relPath,
-      props.workspace.settings(),
-    );
-    if (!server) return null;
-    const status = lspClient.statuses()[server.id];
-    const state = status?.state ?? "idle";
-    return {
-      server,
-      state,
-      message: status?.message,
-    };
+    return resolveStatusBarLsp({
+      activeRelPath: activeRelPath(),
+      activeLoadsText: Boolean(provider && provider.loadsText !== false),
+      settings: props.workspace.settings(),
+      statuses: lspClient.statuses(),
+    });
   });
 
   const vaultDiagnostics = createMemo(() =>
@@ -163,32 +160,16 @@ export function StatusBar(props: StatusBarProps) {
 
         <Show when={activeLsp()}>
           {(info) => {
-            const label = () => {
-              const s = info();
-              if (s.state === "starting") return `${s.server.name}…`;
-              if (s.state === "unavailable")
-                return `${s.server.name} (not found)`;
-              if (s.state === "error") return `${s.server.name} (error)`;
-              return s.server.name;
-            };
-            const tooltip = () => {
-              const s = info();
-              const cmd = [s.server.command, ...s.server.args].join(" ");
-              if (s.state === "unavailable") {
-                return `${s.message ?? `${s.server.command} not found`} — Click to inspect LSP logs & configure`;
-              }
-              if (s.state === "error") {
-                return `${s.server.name} error: ${s.message ?? "stopped"} — Click to inspect LSP logs`;
-              }
-              if (s.state === "ready") {
-                return `${s.server.name} (${cmd}) · Ready — Click to inspect LSP logs or restart`;
-              }
-              return `${s.server.name} (${cmd}) · ${s.state} — Click to inspect LSP logs`;
-            };
+            const label = () => formatStatusBarLspLabel(info());
+            const tooltip = () => formatStatusBarLspTooltip(info());
             return (
               <button
                 type="button"
-                class="status-btn lsp-status-btn"
+                class={{
+                  "status-btn": true,
+                  "lsp-status-btn": true,
+                  "is-starting": info().state === "starting",
+                }}
                 title={tooltip()}
                 onClick={() => {
                   const s = info();
@@ -213,7 +194,7 @@ export function StatusBar(props: StatusBarProps) {
                     "is-error": info().state === "error",
                   }}
                 />
-                <span>{label()}</span>
+                <span class="lsp-status-label">{label()}</span>
               </button>
             );
           }}
@@ -221,12 +202,14 @@ export function StatusBar(props: StatusBarProps) {
 
         <Show when={activeProgressItem()}>
           {(prog) => (
-            <span
-              class="status-item status-progress"
-              title={`${prog().serverId}: ${prog().title}${prog().message ? ` — ${prog().message}` : ""}`}
+            <button
+              type="button"
+              class="status-btn status-progress"
+              title={`${prog().serverId}: ${prog().title}${prog().message ? ` — ${prog().message}` : ""}${prog().percentage !== undefined ? ` (${Math.round(prog().percentage!)}%)` : ""}`}
+              onClick={() => props.onOpenLspLogs?.(prog().serverId)}
             >
               <span class="lsp-status-dot is-starting" />
-              <span>
+              <span class="status-progress-text">
                 {prog().title}
                 <Show when={prog().message}> · {prog().message}</Show>
                 <Show when={prog().percentage !== undefined}>
@@ -234,7 +217,7 @@ export function StatusBar(props: StatusBarProps) {
                   {Math.round(prog().percentage!)}%
                 </Show>
               </span>
-            </span>
+            </button>
           )}
         </Show>
 

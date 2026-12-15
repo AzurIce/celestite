@@ -300,6 +300,7 @@ export function TabBar(props: TabBarProps) {
                     class={{
                       "tab-item": true,
                       "is-active": isActive(),
+                      "is-dirty": dirty(),
                       "is-preview": tab.preview,
                       "is-dragging": isDragging(),
                       "is-drop-before": dropBefore(),

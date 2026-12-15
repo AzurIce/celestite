@@ -210,11 +210,17 @@ class MermaidBlockWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    // Outer wrapper uses padding instead of vertical margin so CM6's
+    // `getBoundingClientRect().height` height map includes vertical spacing.
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-mermaid-block-wrap";
+
     const root = document.createElement("div");
     root.className = "cm-md-mermaid-block";
+    wrap.appendChild(root);
 
     const enterEditMode = () => {
-      this.onEnterBlock(view, this.blockId, root);
+      this.onEnterBlock(view, this.blockId, wrap);
     };
 
     const toolbar = document.createElement("div");
@@ -259,7 +265,7 @@ class MermaidBlockWidget extends WidgetType {
     }
 
     root.appendChild(canvas);
-    attachHeightCache(root, canvas, this.blockId, this.heightCache);
+    attachHeightCache(wrap, canvas, this.blockId, this.heightCache);
 
     root.addEventListener("mousedown", (e) => {
       const target = e.target as HTMLElement | null;
@@ -270,7 +276,7 @@ class MermaidBlockWidget extends WidgetType {
       enterEditMode();
     });
 
-    return root;
+    return wrap;
   }
 
   destroy(dom: HTMLElement): void {
@@ -297,8 +303,12 @@ class MermaidErrorWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-mermaid-error-wrap";
+
     const el = document.createElement("div");
     el.className = "cm-md-mermaid-error";
+    wrap.appendChild(el);
 
     const title = document.createElement("div");
     title.className = "cm-md-mermaid-error-title";
@@ -312,10 +322,10 @@ class MermaidErrorWidget extends WidgetType {
 
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      this.onEnterBlock(view, this.blockId, el);
+      this.onEnterBlock(view, this.blockId, wrap);
     });
 
-    return el;
+    return wrap;
   }
 
   ignoreEvent(event: Event): boolean {
@@ -351,10 +361,14 @@ class MermaidPreviewTrayWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-mermaid-tray-wrap";
+
     const tray = document.createElement("div");
     tray.className = this.stale
       ? "cm-md-mermaid-tray cm-md-mermaid-tray-stale"
       : "cm-md-mermaid-tray";
+    wrap.appendChild(tray);
 
     const header = document.createElement("div");
     header.className = "cm-md-mermaid-tray-header";
@@ -396,7 +410,7 @@ class MermaidPreviewTrayWidget extends WidgetType {
     }
 
     if (body.childNodes.length > 0) {
-      attachHeightCache(tray, body, this.blockId, this.heightCache);
+      attachHeightCache(wrap, body, this.blockId, this.heightCache);
       tray.appendChild(body);
     }
 
@@ -407,7 +421,7 @@ class MermaidPreviewTrayWidget extends WidgetType {
       e.preventDefault();
     });
 
-    return tray;
+    return wrap;
   }
 
   destroy(dom: HTMLElement): void {
@@ -421,9 +435,13 @@ class MermaidPreviewTrayWidget extends WidgetType {
 }
 
 const mermaidPreviewTheme = EditorView.theme({
+  ".cm-md-mermaid-block-wrap": {
+    margin: "0",
+    padding: "8px 0",
+  },
   ".cm-md-mermaid-block": {
     position: "relative",
-    margin: "8px 0",
+    margin: "0",
     padding: "16px 14px",
     borderRadius: "8px",
     border: "1px solid var(--border-subtle)",
@@ -490,8 +508,12 @@ const mermaidPreviewTheme = EditorView.theme({
     padding: "12px 0",
     userSelect: "none",
   },
+  ".cm-md-mermaid-error-wrap": {
+    margin: "0",
+    padding: "8px 0",
+  },
   ".cm-md-mermaid-error": {
-    margin: "8px 0",
+    margin: "0",
     padding: "10px 14px",
     borderRadius: "8px",
     fontFamily: "var(--font-mono)",
@@ -524,7 +546,6 @@ const mermaidPreviewTheme = EditorView.theme({
     paddingRight: "14px !important",
   },
   ".cm-md-mermaid-source-start": {
-    marginTop: "8px !important",
     paddingTop: "10px !important",
     borderTop: "1px solid var(--border)",
     borderTopLeftRadius: "8px",
@@ -536,8 +557,12 @@ const mermaidPreviewTheme = EditorView.theme({
   ".cm-md-mermaid-fence": {
     color: "var(--text-muted)",
   },
+  ".cm-md-mermaid-tray-wrap": {
+    margin: "0",
+    padding: "0 0 10px 0",
+  },
   ".cm-md-mermaid-tray": {
-    margin: "0 0 10px 0",
+    margin: "0",
     borderRadius: "0 0 8px 8px",
     border: "1px solid var(--border)",
     borderTop: "1px solid var(--border-subtle)",
@@ -961,7 +986,7 @@ export function createMermaidPreviewExtension(): Extension {
           const target = e.target as HTMLElement | null;
           if (
             target?.closest(
-              ".cm-md-mermaid-block, .cm-md-mermaid-error, .cm-md-mermaid-tray",
+              ".cm-md-mermaid-block-wrap, .cm-md-mermaid-block, .cm-md-mermaid-error-wrap, .cm-md-mermaid-error, .cm-md-mermaid-tray-wrap, .cm-md-mermaid-tray",
             )
           ) {
             return;

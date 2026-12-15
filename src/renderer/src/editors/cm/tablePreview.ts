@@ -60,6 +60,7 @@ interface TableDomState {
   renderedCells: string[][] | null;
   docPath: string;
   view: EditorView;
+  cardEl: HTMLElement;
   activeCell: ActiveCellCoord | null;
   cellElements: HTMLTableCellElement[][];
   toolbarEl: HTMLElement;
@@ -459,6 +460,9 @@ class TableSourceHeaderWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table-source-header-wrap";
+
     const bar = document.createElement("div");
     bar.className = "cm-md-table-source-header";
 
@@ -489,8 +493,9 @@ class TableSourceHeaderWidget extends WidgetType {
     );
     actions.appendChild(backBtn);
     bar.appendChild(actions);
+    wrap.appendChild(bar);
 
-    return bar;
+    return wrap;
   }
 
   ignoreEvent(): boolean {
@@ -517,6 +522,9 @@ class TableSourcePreviewTrayWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table-source-tray-wrap";
+
     const tray = document.createElement("div");
     tray.className = "cm-md-table-source-tray";
 
@@ -571,7 +579,8 @@ class TableSourcePreviewTrayWidget extends WidgetType {
     tableEl.appendChild(tbody);
     body.appendChild(tableEl);
     tray.appendChild(body);
-    return tray;
+    wrap.appendChild(tray);
+    return wrap;
   }
 
   ignoreEvent(): boolean {
@@ -676,9 +685,15 @@ class InteractiveTableWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
+    // Outer wrapper uses padding instead of vertical margin so CM6's
+    // `getBoundingClientRect().height` height map includes vertical spacing.
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table-block";
+
     const root = document.createElement("div");
     root.className = "cm-md-table-card";
     root.dataset.tableFrom = String(this.table.from);
+    wrap.appendChild(root);
 
     const toolbar = document.createElement("div");
     toolbar.className = "cm-md-table-toolbar";
@@ -706,6 +721,7 @@ class InteractiveTableWidget extends WidgetType {
       renderedCells: extractNotistTableCellHtml(this.renderedHtml),
       docPath: this.docPath,
       view,
+      cardEl: root,
       activeCell: null,
       cellElements: [],
       toolbarEl: toolbar,
@@ -713,7 +729,7 @@ class InteractiveTableWidget extends WidgetType {
       composing: false,
       isUpdatingFromInput: false,
     };
-    tableDomStates.set(root, state);
+    tableDomStates.set(wrap, state);
 
     baseActions.appendChild(
       createToolbarButton("+ Row", "Append row at bottom", () => {
@@ -765,7 +781,7 @@ class InteractiveTableWidget extends WidgetType {
     this.populateTableStructure(root, tableEl, state);
     this.consumePendingFocus(root, state);
 
-    return root;
+    return wrap;
   }
 
   updateDOM(dom: HTMLElement, view: EditorView): boolean {
@@ -775,24 +791,25 @@ class InteractiveTableWidget extends WidgetType {
     const prevTable = state.table;
     const nextTable = this.table;
     const nextRenderedCells = extractNotistTableCellHtml(this.renderedHtml);
+    const card = state.cardEl;
 
     state.view = view;
     state.table = nextTable;
     state.renderedCells = nextRenderedCells;
     state.docPath = this.docPath;
-    dom.dataset.tableFrom = String(nextTable.from);
+    card.dataset.tableFrom = String(nextTable.from);
 
     const sameShape =
       prevTable.rows.length === nextTable.rows.length &&
       prevTable.columnCount === nextTable.columnCount;
 
     if (!sameShape) {
-      const tableEl = dom.querySelector("table.cm-md-table");
+      const tableEl = card.querySelector("table.cm-md-table");
       if (!tableEl) return false;
       state.activeCell = null;
-      dom.classList.remove("is-editing");
-      this.populateTableStructure(dom, tableEl as HTMLTableElement, state);
-      this.consumePendingFocus(dom, state);
+      card.classList.remove("is-editing");
+      this.populateTableStructure(card, tableEl as HTMLTableElement, state);
+      this.consumePendingFocus(card, state);
       return true;
     }
 
@@ -835,8 +852,8 @@ class InteractiveTableWidget extends WidgetType {
       }
     }
 
-    this.refreshContextToolbar(dom, state);
-    this.consumePendingFocus(dom, state);
+    this.refreshContextToolbar(card, state);
+    this.consumePendingFocus(card, state);
     return true;
   }
 
@@ -1296,9 +1313,13 @@ function isSelectionInsideSpan(
 }
 
 const tablePreviewTheme = EditorView.theme({
+  ".cm-md-table-block": {
+    margin: "0",
+    padding: "12px 0",
+  },
   ".cm-md-table-card": {
     position: "relative",
-    margin: "12px 0",
+    margin: "0",
     borderRadius: "8px",
     border: "1px solid var(--border-subtle)",
     backgroundColor: "var(--bg-canvas)",
@@ -1467,12 +1488,16 @@ const tablePreviewTheme = EditorView.theme({
     fontSize: "12px",
   },
   /* Source mode card for tables (normal document-flow wrapped lines) */
+  ".cm-md-table-source-header-wrap": {
+    margin: "0",
+    padding: "10px 0 0 0",
+  },
   ".cm-md-table-source-header": {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
     gap: "8px",
-    marginTop: "10px",
+    margin: "0",
     padding: "5px 12px",
     borderRadius: "8px 8px 0 0",
     border: "1px solid var(--border)",
@@ -1508,8 +1533,12 @@ const tablePreviewTheme = EditorView.theme({
   ".cm-md-table-source-end": {
     paddingBottom: "8px !important",
   },
+  ".cm-md-table-source-tray-wrap": {
+    margin: "0",
+    padding: "0 0 12px 0",
+  },
   ".cm-md-table-source-tray": {
-    margin: "0 0 12px 0",
+    margin: "0",
     borderRadius: "0 0 8px 8px",
     border: "1px solid var(--border)",
     borderTop: "1px solid var(--border-subtle)",
