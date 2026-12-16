@@ -9,6 +9,7 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  isolateHistory,
 } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import {
@@ -30,6 +31,7 @@ import {
   type ChangeSet,
   type Extension,
   type Transaction,
+  type TransactionSpec,
 } from "@codemirror/state";
 import {
   crosshairCursor,
@@ -103,6 +105,42 @@ export function computeMinimalTextChange(
     from: start,
     to: prevEnd,
     insert: next.slice(start, nextEnd),
+  };
+}
+
+/**
+ * Builds an isolated external-reload transaction spec applying the minimal
+ * change from `state.doc` to `nextContent`.
+ *
+ * Uses `isolateHistory.of("full")` (instead of `Transaction.addToHistory.of(false)`)
+ * so the disk reload becomes its own clean undo step without corrupting prior
+ * undo entries, while `ExternalReloadAnnotation` prevents `onChange` / LSP from
+ * treating the reload as a user edit or falsely marking the tab dirty.
+ */
+export function createExternalReloadTransactionSpec(
+  state: EditorState,
+  nextContent: string,
+): TransactionSpec | null {
+  const current = state.doc.toString();
+  const diff = computeMinimalTextChange(current, nextContent);
+  if (!diff) return null;
+
+  const changeSet = state.changes(diff);
+  const prevMain = state.selection.main;
+  const mappedAnchor = Math.max(
+    0,
+    Math.min(changeSet.mapPos(prevMain.anchor, 1), nextContent.length),
+  );
+  const mappedHead = Math.max(
+    0,
+    Math.min(changeSet.mapPos(prevMain.head, 1), nextContent.length),
+  );
+
+  return {
+    changes: diff,
+    selection: { anchor: mappedAnchor, head: mappedHead },
+    scrollIntoView: false,
+    annotations: [ExternalReloadAnnotation.of(true), isolateHistory.of("full")],
   };
 }
 

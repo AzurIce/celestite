@@ -74,6 +74,63 @@ export function decideExternalReconcile(
   return { action: "conflict", diskContent };
 }
 
+export interface ExternalReloadGuardSnapshot {
+  composing: boolean;
+  docText: string;
+}
+
+export type ExternalReloadGuard = () => ExternalReloadGuardSnapshot;
+
+export type AutomaticReloadSafetyResult =
+  | { allow: true }
+  | {
+      allow: false;
+      reason: "dirty" | "edit-in-flight" | "composing" | "editor-diverged";
+      latestEditorText?: string;
+    };
+
+/**
+ * Verifies all invariants required before silently applying an automatic
+ * external disk reload over an open document:
+ * 1. The store document is still clean (`!dirty`).
+ * 2. No local edits occurred while the async `readFile()` was in flight.
+ * 3. No mounted editor is currently mid-IME composition (`!composing`).
+ * 4. Every mounted editor's live buffer still equals `prevSavedContent`.
+ */
+export function evaluateAutomaticReloadSafety(params: {
+  dirty: boolean;
+  editVersionBeforeRead: number;
+  editVersionAfterRead: number;
+  prevSavedContent: string;
+  guardSnapshots: readonly ExternalReloadGuardSnapshot[];
+}): AutomaticReloadSafetyResult {
+  if (params.dirty) {
+    return { allow: false, reason: "dirty" };
+  }
+  if (params.editVersionAfterRead !== params.editVersionBeforeRead) {
+    return { allow: false, reason: "edit-in-flight" };
+  }
+  for (const snap of params.guardSnapshots) {
+    if (snap.composing) {
+      return {
+        allow: false,
+        reason: "composing",
+        ...(snap.docText !== params.prevSavedContent
+          ? { latestEditorText: snap.docText }
+          : {}),
+      };
+    }
+    if (snap.docText !== params.prevSavedContent) {
+      return {
+        allow: false,
+        reason: "editor-diverged",
+        latestEditorText: snap.docText,
+      };
+    }
+  }
+  return { allow: true };
+}
+
 /**
  * Determines whether a document at `docPath` could have been affected by a
  * `WorkspaceChangeEvent` (direct file match, ancestor folder rename/replace,

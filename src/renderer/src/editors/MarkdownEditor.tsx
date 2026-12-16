@@ -6,7 +6,7 @@ import { createMemo, onSettled, Show } from "solid-js";
 import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
-import { getDocPath } from "../store/workspace";
+import { getDocPath, isDocDirty } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import type { TextMetrics } from "./cm/extensions";
@@ -197,6 +197,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           }}
           onMetrics={handleMetrics}
           subscribeRemoteChanges={props.ctx.workspace.onDocContentChanged}
+          isDirty={() => isDocDirty(doc())}
+          registerExternalReloadGuard={
+            props.ctx.workspace.registerExternalReloadGuard
+          }
+          onAutomaticReloadBlocked={
+            props.ctx.workspace.markExternalReloadConflict
+          }
           getViewState={props.ctx.getViewState}
           setViewState={props.ctx.setViewState}
         />

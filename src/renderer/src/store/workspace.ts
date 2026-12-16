@@ -1,5 +1,12 @@
 import type { ChangeSet } from "@codemirror/state";
-import { createMemo, createSignal, createStore, flush } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createStore,
+  flush,
+  getOwner,
+  onCleanup,
+} from "solid-js";
 import {
   DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -27,10 +34,23 @@ import { parseNotistVirtualUri } from "../lsp/virtualUri";
 import { getNotistClient } from "../notist/client";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 import {
+  decideDraftRestore,
+  getUnsavedDraft,
+  hasUnsavedDraft as hasStoredUnsavedDraft,
+  removeUnsavedDraft,
+  removeUnsavedDraftsUnderFolder,
+  renameUnsavedDraft,
+  renameUnsavedDraftsUnderFolder,
+  syncLoadedDocumentDrafts,
+  type DraftStorageLike,
+} from "./draftStorage";
+import {
   buildPrioritizedWatchedDirs,
   decideExternalReconcile,
+  evaluateAutomaticReloadSafety,
   isDocPathAffectedByEvent,
   isFileNotFoundError,
+  type ExternalReloadGuard,
 } from "./externalSync";
 
 export interface ResolvedScope extends VaultScope {
@@ -44,6 +64,10 @@ export interface DocChangeBroadcast {
   content: string;
   /** True when the change originated from an external disk reload rather than a user edit. */
   externalReload?: boolean;
+  /** True for explicit user-initiated reloads/discards that bypass automatic-reload guards. */
+  force?: boolean;
+  /** Expected clean editor text before applying an automatic external reload. */
+  expectedPrevContent?: string;
 }
 
 export interface UpdateContentOptions {
@@ -299,7 +323,26 @@ function sameGitStatus(a: GitStatusSnapshot, b: GitStatusSnapshot): boolean {
   return true;
 }
 
-export function createWorkspaceState() {
+export interface CreateWorkspaceStateOptions {
+  /** Override backing storage for unsaved draft persistence (defaults to window.sessionStorage). */
+  draftStorage?: DraftStorageLike | null;
+  /** Debounce delay (ms) for persisting dirty drafts during typing. */
+  draftPersistDelayMs?: number;
+}
+
+const activeDraftFlushers = new Set<() => void>();
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    for (const flushDrafts of activeDraftFlushers) {
+      flushDrafts();
+    }
+  });
+}
+
+export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
+  const draftStorage = options?.draftStorage;
+  const draftPersistDelayMs = options?.draftPersistDelayMs ?? 200;
   const [rootPath, setRootPath] = createSignal<string | null>(null);
   const [workspaceName, setWorkspaceName] = createSignal<string>("");
   const [workspaceDisplayPath, setWorkspaceDisplayPath] =
@@ -334,12 +377,99 @@ export function createWorkspaceState() {
   const inflightFileLoads = new Map<string, Promise<void>>();
   const inflightReconciles = new Map<string, Promise<void>>();
   const pendingReconciles = new Set<string>();
+  const inflightSaves = new Map<string, Promise<boolean>>();
+  const localEditVersions = new Map<string, number>();
+  const externalReloadGuards = new Map<string, Set<ExternalReloadGuard>>();
   const lastKnownMediaStat = new Map<
     string,
     { size: number; mtimeMs: number }
   >();
   let openDocIdsProvider: (() => ReadonlySet<string>) | null = null;
   const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearDraftPersistTimer = () => {
+    if (draftPersistTimer !== null) {
+      clearTimeout(draftPersistTimer);
+      draftPersistTimer = null;
+    }
+  };
+
+  const flushUnsavedDraftsNow = () => {
+    clearDraftPersistTimer();
+    const currentRoot = rootPath();
+    if (!currentRoot) return;
+    const loadedDocs = documents
+      .filter((d) => d.loaded && !d.virtualUri && !d.readOnly)
+      .map((d) => ({
+        path: getDocPath(d),
+        content: d.content,
+        savedContent: d.savedContent,
+        dirty: isDocDirty(d),
+      }));
+    syncLoadedDocumentDrafts(currentRoot, loadedDocs, draftStorage);
+  };
+
+  const scheduleDraftPersist = () => {
+    clearDraftPersistTimer();
+    draftPersistTimer = setTimeout(() => {
+      draftPersistTimer = null;
+      flushUnsavedDraftsNow();
+    }, draftPersistDelayMs);
+  };
+
+  const hasUnsavedDraft = (relPath: string): boolean => {
+    const currentRoot = rootPath();
+    if (!currentRoot || !relPath) return false;
+    return hasStoredUnsavedDraft(currentRoot, relPath, draftStorage);
+  };
+
+  activeDraftFlushers.add(flushUnsavedDraftsNow);
+  if (getOwner()) {
+    onCleanup(() => {
+      clearDraftPersistTimer();
+      clearAllAutoSaveTimers();
+      activeDraftFlushers.delete(flushUnsavedDraftsNow);
+    });
+  }
+
+  const registerExternalReloadGuard = (
+    docId: string,
+    guard: ExternalReloadGuard,
+  ): (() => void) => {
+    let bucket = externalReloadGuards.get(docId);
+    if (!bucket) {
+      bucket = new Set();
+      externalReloadGuards.set(docId, bucket);
+    }
+    bucket.add(guard);
+    return () => {
+      const current = externalReloadGuards.get(docId);
+      if (!current) return;
+      current.delete(guard);
+      if (current.size === 0) {
+        externalReloadGuards.delete(docId);
+      }
+    };
+  };
+
+  const markExternalReloadConflict = (
+    docId: string,
+    diskContent: string,
+    localContent?: string,
+  ): void => {
+    clearAutoSaveTimer(docId);
+    setDocuments((draft) => {
+      const target = draft.find((d) => d.id === docId);
+      if (!target || target.virtualUri) return;
+      if (localContent !== undefined && localContent !== target.content) {
+        target.content = localContent;
+      }
+      target.externalConflictContent = diskContent;
+      target.deletedOnDisk = false;
+    });
+    scheduleDraftPersist();
+  };
 
   const setOpenDocIdsProvider = (provider: () => ReadonlySet<string>) => {
     openDocIdsProvider = provider;
@@ -697,10 +827,13 @@ export function createWorkspaceState() {
 
   const applyWorkspaceSnapshot = (snapshot: WorkspaceSnapshot) => {
     clearAllAutoSaveTimers();
+    clearDraftPersistTimer();
     inflightDirLoads.clear();
     inflightFileLoads.clear();
     inflightReconciles.clear();
     pendingReconciles.clear();
+    inflightSaves.clear();
+    localEditVersions.clear();
     lastKnownMediaStat.clear();
     loadedFolders.clear();
     loadedFolders.add("");
@@ -923,10 +1056,13 @@ export function createWorkspaceState() {
 
   const closeWorkspace = async (): Promise<void> => {
     clearAllAutoSaveTimers();
+    clearDraftPersistTimer();
     inflightDirLoads.clear();
     inflightFileLoads.clear();
     inflightReconciles.clear();
     pendingReconciles.clear();
+    inflightSaves.clear();
+    localEditVersions.clear();
     lastKnownMediaStat.clear();
     loadedFolders.clear();
     setDirLoadTick((n) => n + 1);
@@ -1107,6 +1243,20 @@ export function createWorkspaceState() {
 
         const relPath = getDocPath(doc);
         if (doc.loaded) {
+          // Wait for any in-flight save on this document to finish first so a
+          // self-save watcher echo for version N never races with newer edits
+          // N+1 or observes a stale savedContent baseline.
+          const inflightSave = inflightSaves.get(docId);
+          if (inflightSave) {
+            await inflightSave.catch(() => false);
+            if (rootPath() !== expectedRoot) break;
+          }
+
+          const preReadDoc = getDocument(docId);
+          if (!preReadDoc || preReadDoc.virtualUri || !preReadDoc.loaded) break;
+          const editVersionBeforeRead = localEditVersions.get(docId) ?? 0;
+          const prevSavedContent = preReadDoc.savedContent;
+
           let diskContent: string;
           try {
             diskContent = await window.celestite.readFile(relPath);
@@ -1128,11 +1278,58 @@ export function createWorkspaceState() {
           }
 
           if (rootPath() !== expectedRoot) break;
+
+          // If a save started while readFile() was in flight, wait for it and
+          // re-run reconciliation rather than acting on a stale disk snapshot.
+          const postReadSave = inflightSaves.get(docId);
+          if (postReadSave) {
+            await postReadSave.catch(() => false);
+            pendingReconciles.add(docId);
+            continue;
+          }
+
           const latest = getDocument(docId);
           if (!latest || latest.virtualUri || !latest.loaded) break;
 
+          // If a save completed while readFile() was in flight, our baseline
+          // advanced past the disk read; re-read instead of acting on stale data.
+          if (latest.savedContent !== prevSavedContent) {
+            pendingReconciles.add(docId);
+            continue;
+          }
+
           const decision = decideExternalReconcile(latest, diskContent);
           if (decision.action === "reload") {
+            const guards = externalReloadGuards.get(docId);
+            const guardSnapshots = guards
+              ? Array.from(guards).map((guard) => guard())
+              : [];
+            const safety = evaluateAutomaticReloadSafety({
+              dirty: isDocDirty(latest),
+              editVersionBeforeRead,
+              editVersionAfterRead: localEditVersions.get(docId) ?? 0,
+              prevSavedContent: latest.savedContent,
+              guardSnapshots,
+            });
+            if (!safety.allow) {
+              clearAutoSaveTimer(docId);
+              setDocuments((draft) => {
+                const target = draft.find((d) => d.id === docId);
+                if (target) {
+                  if (
+                    safety.latestEditorText !== undefined &&
+                    safety.latestEditorText !== target.content
+                  ) {
+                    target.content = safety.latestEditorText;
+                  }
+                  target.externalConflictContent = decision.content;
+                  target.deletedOnDisk = false;
+                }
+              });
+              scheduleDraftPersist();
+              continue;
+            }
+
             clearAutoSaveTimer(docId);
             setDocuments((draft) => {
               const target = draft.find((d) => d.id === docId);
@@ -1144,6 +1341,7 @@ export function createWorkspaceState() {
                 target.diskRevision = (target.diskRevision ?? 0) + 1;
               }
             });
+            removeUnsavedDraft(expectedRoot, relPath, draftStorage);
             for (const listener of docContentChangeListeners) {
               listener({
                 docId,
@@ -1169,6 +1367,7 @@ export function createWorkspaceState() {
                 target.diskRevision = (target.diskRevision ?? 0) + 1;
               }
             });
+            removeUnsavedDraft(expectedRoot, relPath, draftStorage);
             getLspClient().syncExternalContent(
               expectedRoot,
               relPath,
@@ -1303,11 +1502,13 @@ export function createWorkspaceState() {
         target.diskRevision = (target.diskRevision ?? 0) + 1;
       }
     });
+    removeUnsavedDraft(expectedRoot, relPath, draftStorage);
     for (const listener of docContentChangeListeners) {
       listener({
         docId,
         content: diskContent,
         externalReload: true,
+        force: true,
       });
     }
     getLspClient().syncExternalContent(
@@ -1329,6 +1530,7 @@ export function createWorkspaceState() {
         target.externalConflictContent = null;
       }
     });
+    flushUnsavedDraftsNow();
   };
 
   const removeOrphanedDocument = (docId: string): void => {
@@ -1472,15 +1674,39 @@ export function createWorkspaceState() {
     const inflight = inflightFileLoads.get(docId);
     if (inflight) return inflight;
 
+    const expectedRoot = rootPath();
     const relPath = getDocPath(doc);
     const task = window.celestite
       .readFile(relPath)
-      .then((content) => {
+      .then((diskContent) => {
+        if (expectedRoot && rootPath() !== expectedRoot) return;
+        const savedDraft =
+          expectedRoot && !doc.readOnly
+            ? getUnsavedDraft(expectedRoot, relPath, draftStorage)
+            : null;
+        let restoredContent = diskContent;
+        let restoredSavedContent = diskContent;
+        let restoredConflict: string | null = null;
+        if (savedDraft) {
+          const decision = decideDraftRestore(savedDraft, diskContent);
+          if (decision.action === "clear-stale") {
+            removeUnsavedDraft(expectedRoot!, relPath, draftStorage);
+          } else if (decision.action === "restore-dirty") {
+            restoredContent = decision.content;
+            restoredSavedContent = decision.savedContent;
+            restoredConflict = null;
+          } else {
+            restoredContent = decision.content;
+            restoredSavedContent = decision.savedContent;
+            restoredConflict = decision.externalConflictContent;
+          }
+        }
         setDocuments((draft) => {
           const target = draft.find((d) => d.id === docId);
           if (target && !target.loaded) {
-            target.savedContent = content;
-            target.content = content;
+            target.savedContent = restoredSavedContent;
+            target.content = restoredContent;
+            target.externalConflictContent = restoredConflict;
             target.loaded = true;
           }
         });
@@ -1625,6 +1851,10 @@ export function createWorkspaceState() {
       const doc = draft.find((d) => d.id === docId);
       if (doc) doc.name = cleaned;
     });
+    const currentRoot = rootPath();
+    if (currentRoot) {
+      renameUnsavedDraft(currentRoot, oldPath, newPath, draftStorage);
+    }
     void refreshGitStatus();
     return true;
   };
@@ -1718,6 +1948,15 @@ export function createWorkspaceState() {
     }
 
     rewriteFolderPrefix(oldPath, newPath);
+    const currentRoot = rootPath();
+    if (currentRoot) {
+      renameUnsavedDraftsUnderFolder(
+        currentRoot,
+        oldPath,
+        newPath,
+        draftStorage,
+      );
+    }
     void refreshGitStatus();
     return true;
   };
@@ -1727,12 +1966,17 @@ export function createWorkspaceState() {
     const target = documents.find((d) => d.id === docId);
     if (!target || target.virtualUri || target.readOnly) return [];
 
+    const relPath = getDocPath(target);
     try {
-      await window.celestite.deleteEntry(getDocPath(target));
+      await window.celestite.deleteEntry(relPath);
     } catch {
       return [];
     }
 
+    const currentRoot = rootPath();
+    if (currentRoot) {
+      removeUnsavedDraft(currentRoot, relPath, draftStorage);
+    }
     setDocuments((draft) => draft.filter((d) => d.id !== docId));
     void refreshGitStatus();
     return [docId];
@@ -1744,6 +1988,11 @@ export function createWorkspaceState() {
       await window.celestite.deleteEntry(folderPath);
     } catch {
       return [];
+    }
+
+    const currentRoot = rootPath();
+    if (currentRoot) {
+      removeUnsavedDraftsUnderFolder(currentRoot, folderPath, draftStorage);
     }
 
     const removedIds = documents
@@ -1827,6 +2076,10 @@ export function createWorkspaceState() {
         const target = draft.find((d) => d.id === drag.docId);
         if (target) target.folder = targetFolder;
       });
+      const currentRoot = rootPath();
+      if (currentRoot) {
+        renameUnsavedDraft(currentRoot, oldPath, newPath, draftStorage);
+      }
       expandAncestors(targetFolder);
       void refreshGitStatus();
       return true;
@@ -1842,6 +2095,15 @@ export function createWorkspaceState() {
     }
 
     rewriteFolderPrefix(oldPath, newPath);
+    const currentRoot = rootPath();
+    if (currentRoot) {
+      renameUnsavedDraftsUnderFolder(
+        currentRoot,
+        oldPath,
+        newPath,
+        draftStorage,
+      );
+    }
     expandAncestors(targetFolder);
     void refreshGitStatus();
     return true;
@@ -1948,10 +2210,19 @@ export function createWorkspaceState() {
   ) => {
     const existing = getDocument(docId);
     if (!existing || existing.readOnly || existing.virtualUri) return;
+    localEditVersions.set(docId, (localEditVersions.get(docId) ?? 0) + 1);
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
       if (target) target.content = content;
     });
+    const currentRoot = rootPath();
+    if (currentRoot && existing.loaded) {
+      if (content === existing.savedContent) {
+        removeUnsavedDraft(currentRoot, getDocPath(existing), draftStorage);
+      } else {
+        scheduleDraftPersist();
+      }
+    }
     for (const listener of docContentChangeListeners) {
       listener({
         docId,
@@ -1980,6 +2251,10 @@ export function createWorkspaceState() {
 
   const discardDocument = (docId: string) => {
     clearAutoSaveTimer(docId);
+    const existing = getDocument(docId);
+    if (!existing || !existing.loaded) return;
+    const restoredContent = existing.savedContent;
+    const relPath = getDocPath(existing);
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
       if (target && target.loaded) {
@@ -1987,37 +2262,79 @@ export function createWorkspaceState() {
         target.externalConflictContent = null;
       }
     });
+    const currentRoot = rootPath();
+    if (currentRoot && !existing.virtualUri) {
+      removeUnsavedDraft(currentRoot, relPath, draftStorage);
+    }
+    for (const listener of docContentChangeListeners) {
+      listener({
+        docId,
+        content: restoredContent,
+        externalReload: true,
+        force: true,
+      });
+    }
   };
 
   const saveDocument = async (docId: string): Promise<boolean> => {
     clearAutoSaveTimer(docId);
-    const doc = getDocument(docId);
-    if (!doc || !doc.loaded || !rootPath() || doc.readOnly || doc.virtualUri) {
-      return false;
-    }
-    const contentToSave = doc.content;
-    const relPath = getDocPath(doc);
-    const wasDeleted = Boolean(doc.deletedOnDisk);
-    try {
-      await window.celestite.writeFile(relPath, contentToSave);
-    } catch (err) {
-      console.error("Failed to save file:", relPath, err);
-      return false;
-    }
-    setDocuments((draft) => {
-      const target = draft.find((d) => d.id === docId);
-      if (target) {
-        target.savedContent = contentToSave;
-        target.externalConflictContent = null;
-        target.deletedOnDisk = false;
+    const expectedRoot = rootPath();
+    if (!expectedRoot) return false;
+
+    const prevSave = inflightSaves.get(docId);
+    const run = (async (): Promise<boolean> => {
+      if (prevSave) {
+        await prevSave.catch(() => false);
+      }
+      if (rootPath() !== expectedRoot) return false;
+      const doc = getDocument(docId);
+      if (!doc || !doc.loaded || doc.readOnly || doc.virtualUri) {
+        return false;
+      }
+      const contentToSave = doc.content;
+      const relPath = getDocPath(doc);
+      const wasDeleted = Boolean(doc.deletedOnDisk);
+      try {
+        await window.celestite.writeFile(relPath, contentToSave);
+      } catch (err) {
+        console.error("Failed to save file:", relPath, err);
+        return false;
+      }
+      if (rootPath() !== expectedRoot) return false;
+      let stillDirty = false;
+      setDocuments((draft) => {
+        const target = draft.find((d) => d.id === docId);
+        if (target) {
+          target.savedContent = contentToSave;
+          target.externalConflictContent = null;
+          target.deletedOnDisk = false;
+          stillDirty = target.content !== contentToSave;
+        }
+      });
+      if (stillDirty) {
+        flushUnsavedDraftsNow();
+      } else {
+        removeUnsavedDraft(expectedRoot, relPath, draftStorage);
+      }
+      if (wasDeleted) {
+        void loadFolder(doc.folder, true);
+      }
+      getLspClient().notifySaved(
+        expectedRoot,
+        relPath,
+        contentToSave,
+        settings(),
+      );
+      void refreshGitStatus();
+      return true;
+    })().finally(() => {
+      if (inflightSaves.get(docId) === run) {
+        inflightSaves.delete(docId);
       }
     });
-    if (wasDeleted) {
-      void loadFolder(doc.folder, true);
-    }
-    getLspClient().notifySaved(rootPath(), relPath, contentToSave, settings());
-    void refreshGitStatus();
-    return true;
+
+    inflightSaves.set(docId, run);
+    return run;
   };
 
   const saveAllDirtyDocuments = async (options?: {
@@ -2181,6 +2498,10 @@ export function createWorkspaceState() {
     reloadDocumentFromDisk,
     keepLocalDocumentEdits,
     removeOrphanedDocument,
+    registerExternalReloadGuard,
+    markExternalReloadConflict,
+    flushUnsavedDraftsNow,
+    hasUnsavedDraft,
     refreshGitStatus,
     isFolderLoading,
     loadFolder,

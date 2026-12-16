@@ -6,12 +6,12 @@ import {
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createEffect, onSettled } from "solid-js";
+import type { ExternalReloadGuard } from "../../store/externalSync";
 import type { DocChangeBroadcast } from "../../store/workspace";
 import {
-  computeMinimalTextChange,
   computeTextMetrics,
   createCoreTextExtensions,
-  ExternalReloadAnnotation,
+  createExternalReloadTransactionSpec,
   isProgrammaticDocSync,
   RemoteSyncAnnotation,
   type TextChangeEvent,
@@ -37,6 +37,16 @@ interface CodeMirrorSurfaceProps {
   subscribeRemoteChanges?: (
     listener: (event: DocChangeBroadcast) => void,
   ) => () => void;
+  isDirty?: () => boolean;
+  registerExternalReloadGuard?: (
+    docId: string,
+    guard: ExternalReloadGuard,
+  ) => () => void;
+  onAutomaticReloadBlocked?: (
+    docId: string,
+    diskContent: string,
+    localContent: string,
+  ) => void;
   getViewState?: <T>() => T | undefined;
   setViewState?: <T>(state: T) => void;
 }
@@ -95,34 +105,42 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     props.onLocationConsumed?.(target.seq);
   };
 
-  const applyExternalContent = (nextContent: string) => {
+  const applyExternalContent = (
+    nextContent: string,
+    options?: {
+      force?: boolean;
+      expectedPrevContent?: string;
+      docId?: string;
+    },
+  ) => {
     if (!view) return;
     const current = view.state.doc.toString();
-    const diff = computeMinimalTextChange(current, nextContent);
-    if (!diff) return;
+    const reloadSpec = createExternalReloadTransactionSpec(
+      view.state,
+      nextContent,
+    );
+    if (!reloadSpec) return;
+
+    if (!options?.force) {
+      const blockedByCompose = view.composing;
+      const blockedByDirty = Boolean(props.isDirty?.());
+      const blockedByDivergedDoc =
+        options?.expectedPrevContent !== undefined &&
+        current !== options.expectedPrevContent;
+      if (blockedByCompose || blockedByDirty || blockedByDivergedDoc) {
+        props.onAutomaticReloadBlocked?.(
+          options?.docId ?? props.docId,
+          nextContent,
+          current,
+        );
+        return;
+      }
+    }
 
     const prevScrollTop = view.scrollDOM.scrollTop;
     const prevScrollLeft = view.scrollDOM.scrollLeft;
-    const changeSet = view.state.changes(diff);
-    const prevMain = view.state.selection.main;
-    const mappedAnchor = Math.max(
-      0,
-      Math.min(changeSet.mapPos(prevMain.anchor, 1), nextContent.length),
-    );
-    const mappedHead = Math.max(
-      0,
-      Math.min(changeSet.mapPos(prevMain.head, 1), nextContent.length),
-    );
 
-    view.dispatch({
-      changes: diff,
-      selection: { anchor: mappedAnchor, head: mappedHead },
-      scrollIntoView: false,
-      annotations: [
-        ExternalReloadAnnotation.of(true),
-        Transaction.addToHistory.of(false),
-      ],
-    });
+    view.dispatch(reloadSpec);
 
     requestAnimationFrame(() => {
       if (!view) return;
@@ -162,66 +180,49 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     const hasMatchingCachedDoc = Boolean(
       cached && cached.kind === "codemirror" && cached.docId === mountedDocId,
     );
-    const canRestoreSnapshot =
-      hasMatchingCachedDoc && cached!.state.doc.toString() === props.content;
 
-    if (canRestoreSnapshot) {
-      featureCompartment = cached!.featureCompartment;
-      listenerCompartment = cached!.listenerCompartment;
+    if (hasMatchingCachedDoc && cached) {
+      featureCompartment = cached.featureCompartment;
+      listenerCompartment = cached.listenerCompartment;
     }
 
     const initialExtensions = props.extensions ?? [];
     appliedExtensions = initialExtensions;
 
-    const initialSelection =
-      !canRestoreSnapshot && hasMatchingCachedDoc && cached
-        ? {
-            anchor: Math.max(
-              0,
-              Math.min(
-                cached.state.selection.main.anchor,
-                props.content.length,
-              ),
-            ),
-            head: Math.max(
-              0,
-              Math.min(cached.state.selection.main.head, props.content.length),
-            ),
-          }
-        : undefined;
-
-    const initialState = canRestoreSnapshot
-      ? cached!.state
-      : EditorState.create({
-          doc: props.content,
-          ...(initialSelection ? { selection: initialSelection } : {}),
-          extensions: [
-            ...createCoreTextExtensions(),
-            featureCompartment.of(initialExtensions),
-            listenerCompartment.of(updateListenerExt),
-          ],
-        });
+    const initialState =
+      hasMatchingCachedDoc && cached
+        ? cached.state
+        : EditorState.create({
+            doc: props.content,
+            extensions: [
+              ...createCoreTextExtensions(),
+              featureCompartment.of(initialExtensions),
+              listenerCompartment.of(updateListenerExt),
+            ],
+          });
 
     view = new EditorView({
       state: initialState,
       parent: hostEl,
     });
 
-    if (canRestoreSnapshot && cached) {
-      // Rebind dynamic compartments on restored state so callbacks point to this mounted surface
+    if (hasMatchingCachedDoc && cached) {
+      // Always restore cached state (preserving full undo/redo history). Rebind
+      // dynamic compartments first so listeners/LSP point to this mounted surface,
+      // then dispatch an isolated external-reload diff if content changed while inactive.
       view.dispatch({
         effects: [
           featureCompartment.reconfigure(initialExtensions),
           listenerCompartment.reconfigure(updateListenerExt),
         ],
       });
-      requestAnimationFrame(() => {
-        if (!view) return;
-        view.scrollDOM.scrollTop = cached.scrollTop;
-        view.scrollDOM.scrollLeft = cached.scrollLeft;
-      });
-    } else if (hasMatchingCachedDoc && cached) {
-      // Document changed externally while tab was inactive; preserve scroll viewport
+      const catchUpSpec = createExternalReloadTransactionSpec(
+        view.state,
+        props.content,
+      );
+      if (catchUpSpec) {
+        view.dispatch(catchUpSpec);
+      }
       requestAnimationFrame(() => {
         if (!view) return;
         view.scrollDOM.scrollTop = cached.scrollTop;
@@ -232,12 +233,24 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     props.onMetrics?.(computeTextMetrics(view.state));
     applyLocationTarget(props.targetLocation);
 
+    const unregisterReloadGuard = props.registerExternalReloadGuard?.(
+      mountedDocId,
+      () => ({
+        composing: Boolean(view?.composing),
+        docText: view?.state.doc.toString() ?? "",
+      }),
+    );
+
     // Apply incremental edits from sibling split panes or external disk reloads
     const unsubscribeRemote = props.subscribeRemoteChanges?.((event) => {
       if (!view) return;
       if (event.docId !== mountedDocId) return;
       if (event.externalReload) {
-        applyExternalContent(event.content);
+        applyExternalContent(event.content, {
+          force: Boolean(event.force),
+          expectedPrevContent: event.expectedPrevContent,
+          docId: mountedDocId,
+        });
         return;
       }
       if (props.tabId && event.sourceTabId === props.tabId) return;
@@ -274,6 +287,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     });
 
     return () => {
+      unregisterReloadGuard?.();
       unsubscribeRemote?.();
       if (view && props.setViewState) {
         props.setViewState<CmViewSnapshot>({
@@ -299,11 +313,12 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     { defer: true },
   );
 
-  // Sync external document updates (e.g. disk refresh / discard) without disturbing undo stack
+  // Sync external document updates (e.g. disk refresh / discard) as isolated undoable reloads
   createEffect(
     () => props.content,
     (nextContent) => {
-      applyExternalContent(nextContent);
+      if (!view || view.composing) return;
+      applyExternalContent(nextContent, { force: true });
     },
   );
 

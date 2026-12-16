@@ -1161,11 +1161,26 @@ export function createTabManager(
 
     setLayoutState(nextLayout);
 
-    // Preload active tab in every restored visible pane
+    // Preload active tab in every restored visible pane, plus any background tab
+    // that has a persisted unsaved draft so dirty dots and unsaved edits recover immediately.
+    const preloadedDocIds = new Set<string>();
     for (const pane of Object.values(nextLayout.panes)) {
       const active = pane.tabs.find((t) => t.id === pane.activeTabId);
       if (active) {
+        preloadedDocIds.add(active.target.docId);
         ensureLoadedForProvider(active.target.docId, active.editorId);
+      }
+      for (const tab of pane.tabs) {
+        if (preloadedDocIds.has(tab.target.docId)) continue;
+        const doc = workspace.getDocument(tab.target.docId);
+        if (
+          doc &&
+          !doc.virtualUri &&
+          workspace.hasUnsavedDraft(getDocPath(doc))
+        ) {
+          preloadedDocIds.add(tab.target.docId);
+          ensureLoadedForProvider(tab.target.docId, tab.editorId);
+        }
       }
     }
   };

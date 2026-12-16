@@ -445,8 +445,25 @@ export default function App() {
     };
 
     const handleBeforeUnload = () => {
+      workspace.flushUnsavedDraftsNow();
       flushPendingSessionSave(true);
     };
+
+    const handlePageHide = () => {
+      workspace.flushUnsavedDraftsNow();
+      flushPendingSessionSave(true);
+    };
+
+    if (import.meta.hot) {
+      import.meta.hot.on("vite:beforeFullReload", () => {
+        workspace.flushUnsavedDraftsNow();
+        flushPendingSessionSave(true);
+      });
+      import.meta.hot.dispose(() => {
+        workspace.flushUnsavedDraftsNow();
+        flushPendingSessionSave(true);
+      });
+    }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.activeElement?.hasAttribute("data-shortcut-recorder")) {
@@ -536,8 +553,10 @@ export default function App() {
     window.addEventListener("blur", handleWindowBlur);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handlePageHide);
     window.addEventListener("keydown", handleKeyDown, true);
     return () => {
+      workspace.flushUnsavedDraftsNow();
       flushPendingSessionSave(true);
       unsubSwitch();
       unsubClosed();
@@ -550,6 +569,7 @@ export default function App() {
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("keydown", handleKeyDown, true);
       terminal.dispose();
     };

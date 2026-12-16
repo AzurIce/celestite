@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { EditorState, Transaction } from "@codemirror/state";
+import { EditorState } from "@codemirror/state";
 import { createRoot, flush } from "solid-js";
 import {
   DEFAULT_WORKSPACE_SETTINGS,
@@ -10,7 +10,7 @@ import {
 } from "../../../shared/ipc";
 import {
   computeMinimalTextChange,
-  ExternalReloadAnnotation,
+  createExternalReloadTransactionSpec,
   isProgrammaticDocSync,
   RemoteSyncAnnotation,
 } from "../editors/cm/extensions";
@@ -20,9 +20,15 @@ import type { EditorProviderDefinition } from "../workbench/types";
 import { createEditorResolver } from "../workbench/resolver";
 import { createTabManager } from "../workbench/tabs";
 import {
+  getDraftStorageKey,
+  getUnsavedDraft,
+  type DraftStorageLike,
+} from "./draftStorage";
+import {
   buildPrioritizedWatchedDirs,
   collectParentDirChain,
   decideExternalReconcile,
+  evaluateAutomaticReloadSafety,
   isDocPathAffectedByEvent,
 } from "./externalSync";
 import {
@@ -127,16 +133,9 @@ describe("externalSync pure helpers", () => {
       doc: prev,
       selection: { anchor: prev.indexOf("line3") },
     });
-    const changeSet = state.changes(diff!);
-    const mappedPos = changeSet.mapPos(state.selection.main.anchor, 1);
-    const tr = state.update({
-      changes: diff!,
-      selection: { anchor: mappedPos },
-      annotations: [
-        ExternalReloadAnnotation.of(true),
-        Transaction.addToHistory.of(false),
-      ],
-    });
+    const spec = createExternalReloadTransactionSpec(state, next);
+    expect(spec).not.toBeNull();
+    const tr = state.update(spec!);
 
     expect(tr.state.doc.toString()).toBe(next);
     expect(tr.state.selection.main.anchor).toBe(next.indexOf("line3"));
@@ -597,6 +596,403 @@ describe("Workspace & TabManager external file sync integration", () => {
       );
     } finally {
       dispose();
+    }
+  });
+
+  it("blocks automatic reload on async readFile TOCTOU race and localEditVersion advance", async () => {
+    const { harness, workspace, tabs, dispose } = await mountWorkspaceAndTabs({
+      "race.md": "v1",
+      "edit-revert.md": "v1",
+    });
+    try {
+      const docA = workspace.documents.find((d) => d.name === "race.md")!;
+      const docB = workspace.documents.find(
+        (d) => d.name === "edit-revert.md",
+      )!;
+      tabs.openFile(docA.id);
+      await workspace.ensureDocumentLoaded(docA.id);
+      tabs.openFile(docB.id);
+      await workspace.ensureDocumentLoaded(docB.id);
+      flush();
+
+      const broadcasts: DocChangeBroadcast[] = [];
+      workspace.onDocContentChanged((ev) => broadcasts.push(ev));
+
+      // Intercept readFile with deferred promises to simulate slow disk I/O
+      let resolveReadA!: (content: string) => void;
+      let resolveReadB!: (content: string) => void;
+      const origReadFile = harness.api.readFile;
+      harness.api.readFile = (relPath: string) => {
+        if (relPath === "race.md") {
+          return new Promise<string>((resolve) => {
+            resolveReadA = resolve;
+          });
+        }
+        if (relPath === "edit-revert.md") {
+          return new Promise<string>((resolve) => {
+            resolveReadB = resolve;
+          });
+        }
+        return origReadFile(relPath);
+      };
+
+      // 1. Doc A is clean when reconcile starts, then user types before readFile resolves
+      const reconcileA = workspace.reconcileDocumentFromDisk(docA.id);
+      workspace.updateContent(docA.id, "v1 + active typing");
+      flush();
+      resolveReadA("external overwrite");
+      await reconcileA;
+      flush();
+
+      const afterA = workspace.getDocument(docA.id)!;
+      expect(afterA.content).toBe("v1 + active typing");
+      expect(afterA.savedContent).toBe("v1");
+      expect(isDocDirty(afterA)).toBe(true);
+      expect(afterA.externalConflictContent).toBe("external overwrite");
+
+      // 2. Doc B is clean when reconcile starts; user types and backspaces during readFile
+      //    so doc is back to "v1", yet localEditVersion advanced -> still blocks silent overwrite!
+      const reconcileB = workspace.reconcileDocumentFromDisk(docB.id);
+      workspace.updateContent(docB.id, "v1x");
+      workspace.updateContent(docB.id, "v1");
+      flush();
+      resolveReadB("external overwrite B");
+      await reconcileB;
+      flush();
+
+      const afterB = workspace.getDocument(docB.id)!;
+      expect(afterB.content).toBe("v1");
+      expect(afterB.savedContent).toBe("v1");
+      expect(afterB.externalConflictContent).toBe("external overwrite B");
+
+      // Zero automatic externalReload broadcasts occurred
+      expect(broadcasts.filter((b) => b.externalReload)).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("prevents auto-save version N watcher echo from overwriting or cleaning newer keystrokes N+1", async () => {
+    const { harness, workspace, tabs, dispose } = await mountWorkspaceAndTabs({
+      "autosave.md": "v0",
+    });
+    try {
+      const doc = workspace.documents.find((d) => d.name === "autosave.md")!;
+      tabs.openFile(doc.id);
+      await workspace.ensureDocumentLoaded(doc.id);
+      flush();
+
+      // User types version N ("v1")
+      workspace.updateContent(doc.id, "v1");
+      flush();
+      expect(isDocDirty(workspace.getDocument(doc.id)!)).toBe(true);
+
+      const broadcasts: DocChangeBroadcast[] = [];
+      workspace.onDocContentChanged((ev) => broadcasts.push(ev));
+
+      // Intercept writeFile so disk receives "v1" immediately while IPC promise stays in flight
+      let resolveWrite!: () => void;
+      harness.api.writeFile = async (relPath: string, content: string) => {
+        harness.files.set(relPath, content);
+        await new Promise<void>((resolve) => {
+          resolveWrite = resolve;
+        });
+      };
+
+      const savePromise = workspace.saveDocument(doc.id);
+
+      // While save of N ("v1") is in flight:
+      // 1. User keeps typing N+1 ("v1 + next keystroke")
+      workspace.updateContent(doc.id, "v1 + next keystroke");
+      flush();
+
+      // 2. Watcher fires for version N ("v1") on disk!
+      const watcherReconcile = workspace.reconcileDocumentFromDisk(doc.id);
+
+      // Now the in-flight save IPC resolves
+      resolveWrite();
+      const [saved] = await Promise.all([savePromise, watcherReconcile]);
+      flush();
+
+      expect(saved).toBe(true);
+      const latest = workspace.getDocument(doc.id)!;
+      expect(latest.content).toBe("v1 + next keystroke");
+      expect(latest.savedContent).toBe("v1");
+      expect(isDocDirty(latest)).toBe(true);
+      expect(latest.externalConflictContent).toBeNull();
+      expect(broadcasts.filter((b) => b.externalReload)).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("blocks automatic reload during IME composition or when live editor text diverged from saved baseline", async () => {
+    const { harness, workspace, tabs, dispose } = await mountWorkspaceAndTabs({
+      "ime.md": "hello",
+      "diverged.md": "base",
+    });
+    try {
+      const imeDoc = workspace.documents.find((d) => d.name === "ime.md")!;
+      const divDoc = workspace.documents.find((d) => d.name === "diverged.md")!;
+      tabs.openFile(imeDoc.id);
+      await workspace.ensureDocumentLoaded(imeDoc.id);
+      tabs.openFile(divDoc.id);
+      await workspace.ensureDocumentLoaded(divDoc.id);
+      flush();
+
+      const broadcasts: DocChangeBroadcast[] = [];
+      workspace.onDocContentChanged((ev) => broadcasts.push(ev));
+
+      // Pure helper check
+      expect(
+        evaluateAutomaticReloadSafety({
+          dirty: false,
+          editVersionBeforeRead: 0,
+          editVersionAfterRead: 0,
+          prevSavedContent: "hello",
+          guardSnapshots: [{ composing: true, docText: "hello" }],
+        }),
+      ).toEqual({ allow: false, reason: "composing" });
+
+      // 1. Mounted CM6 editor reports active IME composition (`view.composing === true`)
+      let composing = true;
+      const unregIme = workspace.registerExternalReloadGuard(imeDoc.id, () => ({
+        composing,
+        docText: "hello",
+      }));
+
+      harness.files.set("ime.md", "external during ime");
+      await workspace.reconcileDocumentFromDisk(imeDoc.id);
+      flush();
+
+      const afterIme = workspace.getDocument(imeDoc.id)!;
+      expect(afterIme.content).toBe("hello");
+      expect(afterIme.savedContent).toBe("hello");
+      expect(afterIme.externalConflictContent).toBe("external during ime");
+
+      // 2. Mounted CM6 editor reports live text not yet equal to savedContent
+      const unregDiv = workspace.registerExternalReloadGuard(divDoc.id, () => ({
+        composing: false,
+        docText: "base + unflushed",
+      }));
+
+      harness.files.set("diverged.md", "external disk text");
+      await workspace.reconcileDocumentFromDisk(divDoc.id);
+      flush();
+
+      const afterDiv = workspace.getDocument(divDoc.id)!;
+      expect(afterDiv.content).toBe("base + unflushed");
+      expect(afterDiv.savedContent).toBe("base");
+      expect(isDocDirty(afterDiv)).toBe(true);
+      expect(afterDiv.externalConflictContent).toBe("external disk text");
+
+      expect(broadcasts.filter((b) => b.externalReload)).toHaveLength(0);
+
+      // Once composition finishes and user explicitly clicks Reload from disk, reload succeeds
+      composing = false;
+      const reloaded = await workspace.reloadDocumentFromDisk(imeDoc.id);
+      flush();
+      expect(reloaded).toBe(true);
+      expect(workspace.getDocument(imeDoc.id)!.content).toBe(
+        "external during ime",
+      );
+      expect(
+        workspace.getDocument(imeDoc.id)!.externalConflictContent,
+      ).toBeNull();
+      expect(
+        broadcasts.some(
+          (b) => b.docId === imeDoc.id && b.externalReload && b.force,
+        ),
+      ).toBe(true);
+
+      unregIme();
+      unregDiv();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("preserves unsaved drafts in sessionStorage across renderer reloads (unchanged disk, changed disk, and clean-after-save)", async () => {
+    const storageMap = new Map<string, string>();
+    const mockSessionStorage: DraftStorageLike = {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      setItem: (k, v) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k) => {
+        storageMap.delete(k);
+      },
+    };
+
+    const rootPath = "/tmp/celestite-hmr-vault";
+    const diskFiles: Record<string, string> = {
+      "active.md": "active v1",
+      "conflict.md": "conflict v1",
+      "bg.md": "bg v1",
+      "stale.md": "stale v1",
+    };
+
+    const mountWithSharedSession = async () => {
+      const harness = createMockDiskHarness(rootPath, { ...diskFiles });
+      // Wire disk reads/writes directly to shared diskFiles object
+      harness.api.readFile = async (relPath: string) => {
+        if (!(relPath in diskFiles)) {
+          const err = new Error(`ENOENT: ${relPath}`) as NodeJS.ErrnoException;
+          err.code = "ENOENT";
+          throw err;
+        }
+        return diskFiles[relPath];
+      };
+      harness.api.writeFile = async (relPath: string, content: string) => {
+        diskFiles[relPath] = content;
+      };
+      (globalThis as { window: { celestite: CelestiteApi } }).window = {
+        celestite: harness.api,
+      };
+
+      let disposeRoot!: () => void;
+      let workspace!: ReturnType<typeof createWorkspaceState>;
+      let tabs!: ReturnType<typeof createTabManager>;
+
+      createRoot((dispose) => {
+        disposeRoot = dispose;
+        workspace = createWorkspaceState({
+          draftStorage: mockSessionStorage,
+          draftPersistDelayMs: 5,
+        });
+        const resolver = createEditorResolver(dummyProviders);
+        tabs = createTabManager(resolver, workspace);
+        workspace.setOpenDocIdsProvider(() => tabs.getOpenDocIds());
+      });
+
+      await workspace.openWorkspace(rootPath);
+      flush();
+
+      return { workspace, tabs, dispose: disposeRoot };
+    };
+
+    // --- Session 1: User edits 4 tabs before Vite HMR / Ctrl+R reload ---
+    const s1 = await mountWithSharedSession();
+    try {
+      for (const name of ["active.md", "conflict.md", "bg.md", "stale.md"]) {
+        const doc = s1.workspace.documents.find((d) => d.name === name)!;
+        s1.tabs.openFile(doc.id);
+        await s1.workspace.ensureDocumentLoaded(doc.id);
+      }
+      flush();
+
+      const active1 = s1.workspace.documents.find(
+        (d) => d.name === "active.md",
+      )!;
+      const conflict1 = s1.workspace.documents.find(
+        (d) => d.name === "conflict.md",
+      )!;
+      const bg1 = s1.workspace.documents.find((d) => d.name === "bg.md")!;
+      const stale1 = s1.workspace.documents.find((d) => d.name === "stale.md")!;
+
+      s1.workspace.updateContent(active1.id, "active v1 + unsaved typing");
+      s1.workspace.updateContent(conflict1.id, "conflict v1 + unsaved typing");
+      s1.workspace.updateContent(bg1.id, "bg v1 + background unsaved");
+      s1.workspace.updateContent(stale1.id, "stale already synced on disk");
+      flush();
+
+      // Synchronous flush on beforeunload / pagehide / HMR dispose
+      s1.workspace.flushUnsavedDraftsNow();
+      expect(
+        getUnsavedDraft(rootPath, "active.md", mockSessionStorage)?.content,
+      ).toBe("active v1 + unsaved typing");
+      expect(
+        getUnsavedDraft(rootPath, "bg.md", mockSessionStorage)?.content,
+      ).toBe("bg v1 + background unsaved");
+    } finally {
+      s1.dispose();
+    }
+
+    // While renderer is reloading:
+    // - active.md & bg.md are unchanged on disk
+    // - conflict.md ALSO changed externally on disk
+    // - stale.md now matches the draft content on disk
+    diskFiles["conflict.md"] = "conflict external v2";
+    diskFiles["stale.md"] = "stale already synced on disk";
+
+    // --- Session 2: Fresh renderer boot restores tabs & drafts ---
+    const s2 = await mountWithSharedSession();
+    try {
+      // Restore tabs with active.md active and bg.md/conflict.md/stale.md in background
+      s2.tabs.restoreTabs(
+        [
+          { path: "active.md", editorId: "plain-text", preview: false },
+          { path: "conflict.md", editorId: "plain-text", preview: false },
+          { path: "bg.md", editorId: "plain-text", preview: false },
+          { path: "stale.md", editorId: "plain-text", preview: false },
+        ],
+        "active.md",
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      flush();
+
+      const active2 = s2.workspace.documents.find(
+        (d) => d.name === "active.md",
+      )!;
+      const conflict2 = s2.workspace.documents.find(
+        (d) => d.name === "conflict.md",
+      )!;
+      const bg2 = s2.workspace.documents.find((d) => d.name === "bg.md")!;
+      const stale2 = s2.workspace.documents.find((d) => d.name === "stale.md")!;
+
+      // 1. Unchanged disk -> restored seamlessly as dirty with ZERO lost keystrokes
+      expect(active2.loaded).toBe(true);
+      expect(active2.content).toBe("active v1 + unsaved typing");
+      expect(active2.savedContent).toBe("active v1");
+      expect(isDocDirty(active2)).toBe(true);
+      expect(active2.externalConflictContent).toBeNull();
+
+      // 2. Background dirty tab -> preloaded automatically & recovered!
+      expect(bg2.loaded).toBe(true);
+      expect(bg2.content).toBe("bg v1 + background unsaved");
+      expect(bg2.savedContent).toBe("bg v1");
+      expect(isDocDirty(bg2)).toBe(true);
+
+      // 3. Disk ALSO changed during reload -> draft preserved + conflict banner shown!
+      expect(conflict2.loaded).toBe(true);
+      expect(conflict2.content).toBe("conflict v1 + unsaved typing");
+      expect(conflict2.savedContent).toBe("conflict v1");
+      expect(isDocDirty(conflict2)).toBe(true);
+      expect(conflict2.externalConflictContent).toBe("conflict external v2");
+
+      // 4. Disk matches draft content -> stale draft cleared cleanly!
+      expect(stale2.loaded).toBe(true);
+      expect(stale2.content).toBe("stale already synced on disk");
+      expect(isDocDirty(stale2)).toBe(false);
+      expect(
+        getUnsavedDraft(rootPath, "stale.md", mockSessionStorage),
+      ).toBeNull();
+
+      // 5. Saving active.md removes its draft immediately
+      expect(await s2.workspace.saveDocument(active2.id)).toBe(true);
+      flush();
+      expect(isDocDirty(s2.workspace.getDocument(active2.id)!)).toBe(false);
+      expect(
+        getUnsavedDraft(rootPath, "active.md", mockSessionStorage),
+      ).toBeNull();
+
+      // 6. Reverting bg.md back to clean removes its draft immediately
+      s2.workspace.updateContent(bg2.id, "bg v1");
+      flush();
+      expect(isDocDirty(s2.workspace.getDocument(bg2.id)!)).toBe(false);
+      expect(getUnsavedDraft(rootPath, "bg.md", mockSessionStorage)).toBeNull();
+
+      // 7. Reloading conflict.md from disk clears the last draft and removes storage key
+      expect(await s2.workspace.reloadDocumentFromDisk(conflict2.id)).toBe(
+        true,
+      );
+      flush();
+      expect(
+        getUnsavedDraft(rootPath, "conflict.md", mockSessionStorage),
+      ).toBeNull();
+      expect(storageMap.has(getDraftStorageKey(rootPath))).toBe(false);
+    } finally {
+      s2.dispose();
     }
   });
 });
