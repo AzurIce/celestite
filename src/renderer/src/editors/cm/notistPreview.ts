@@ -1289,7 +1289,7 @@ const notistLivePreviewTheme = EditorView.theme({
     color: "var(--text-primary)",
   },
   ".cm-notist-inline-widget": {
-    display: "inline-block",
+    display: "inline",
     verticalAlign: "baseline",
     cursor: "pointer",
     maxWidth: "100%",

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const CM_DIR = resolve(import.meta.dir);
+const RENDERER_DIR = resolve(import.meta.dir, "../../..");
 const WORKBENCH_DIR = resolve(import.meta.dir, "../../workbench");
 const STYLES_DIR = resolve(import.meta.dir, "../../styles");
 
@@ -77,6 +78,39 @@ describe("CodeMirror block widget & fenced code block geometry invariants", () =
       'window.addEventListener("keyup", this.onWindowKeyUp)',
     );
     expect(lspSrc).toContain("mousemove(event, view)");
+  });
+
+  test("inline Notist widgets flow inline while preserving block image layout", () => {
+    const notistSrc = readSource(resolve(CM_DIR, "notistPreview.ts"));
+
+    const inlineWidgetBlock = extractThemeBlock(
+      notistSrc,
+      ".cm-notist-inline-widget",
+    );
+    expect(inlineWidgetBlock).toContain('display: "inline"');
+    expect(inlineWidgetBlock).not.toContain('display: "inline-block"');
+
+    const inlineImageBlock = extractThemeBlock(
+      notistSrc,
+      ".cm-notist-inline-widget img",
+    );
+    expect(inlineImageBlock).toContain('display: "block"');
+    expect(inlineImageBlock).toContain('maxWidth: "100%"');
+    expect(inlineImageBlock).toContain('height: "auto"');
+  });
+
+  test("renderer CSP script-src permits unsafe-eval and wasm-unsafe-eval for typst.ts", () => {
+    const indexHtml = readSource(resolve(RENDERER_DIR, "index.html"));
+    const cspMatch = indexHtml.match(
+      /http-equiv="Content-Security-Policy"[\s\S]*?content="([^"]+)"/,
+    );
+    expect(cspMatch).not.toBeNull();
+    const directives = cspMatch![1].split(";").map((part) => part.trim());
+    const scriptSrc = directives.find((part) => part.startsWith("script-src "));
+    expect(scriptSrc).toBeDefined();
+    const tokens = scriptSrc!.split(/\s+/);
+    expect(tokens).toContain("'unsafe-eval'");
+    expect(tokens).toContain("'wasm-unsafe-eval'");
   });
 });
 
