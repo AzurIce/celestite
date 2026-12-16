@@ -472,6 +472,21 @@ function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
 
   const layout = sanitizeDockLayout(obj.layout);
   const editorLayout = sanitizeEditorLayout(obj.editorLayout);
+  const rawTerminal =
+    obj.terminal && typeof obj.terminal === "object"
+      ? (obj.terminal as Record<string, unknown>)
+      : null;
+  const terminal = rawTerminal
+    ? {
+        open: Boolean(rawTerminal.open),
+        height:
+          typeof rawTerminal.height === "number" &&
+          Number.isFinite(rawTerminal.height)
+            ? Math.max(140, Math.min(900, Math.round(rawTerminal.height)))
+            : 260,
+        maximized: Boolean(rawTerminal.maximized),
+      }
+    : undefined;
 
   const result: WorkspaceSessionState = {
     expandedFolders,
@@ -483,6 +498,7 @@ function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
   };
   if (layout) result.layout = layout;
   if (editorLayout) result.editorLayout = editorLayout;
+  if (terminal) result.terminal = terminal;
   return result;
 }
 
@@ -881,6 +897,10 @@ export class WorkspaceService {
         }
       },
     });
+  }
+
+  getRootPath(): string | null {
+    return this.rootRealPath;
   }
 
   private runPersistedStateMutation<T>(

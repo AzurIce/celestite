@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/celestite-pty-host"]
+resolver = "2"

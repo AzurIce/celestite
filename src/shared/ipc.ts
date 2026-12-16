@@ -5,6 +5,14 @@ import type {
   LspServerStatus,
 } from "./lsp";
 import type {
+  PersistedTerminalLayout,
+  TerminalCreateOptions,
+  TerminalDataEvent,
+  TerminalExitEvent,
+  TerminalHostStatusEvent,
+  TerminalSessionInfo,
+} from "./terminal";
+import type {
   VaultAppearance,
   VaultColorId,
   VaultIconSpec,
@@ -15,6 +23,12 @@ import type {
 } from "./vaultRail";
 
 export type {
+  PersistedTerminalLayout,
+  TerminalCreateOptions,
+  TerminalDataEvent,
+  TerminalExitEvent,
+  TerminalHostStatusEvent,
+  TerminalSessionInfo,
   VaultAppearance,
   VaultColorId,
   VaultIconSpec,
@@ -64,6 +78,16 @@ export const IPC_CHANNELS = {
   LSP_NOTIFICATION: "lsp:notification",
   LSP_STATUS_CHANGED: "lsp:status-changed",
   LSP_LOG: "lsp:log",
+  TERMINAL_CREATE: "terminal:create",
+  TERMINAL_LIST: "terminal:list",
+  TERMINAL_WRITE: "terminal:write",
+  TERMINAL_RESIZE: "terminal:resize",
+  TERMINAL_ACK: "terminal:ack",
+  TERMINAL_KILL: "terminal:kill",
+  TERMINAL_KILL_ALL: "terminal:kill-all",
+  TERMINAL_DATA: "terminal:data",
+  TERMINAL_EXIT: "terminal:exit",
+  TERMINAL_HOST_STATUS: "terminal:host-status",
 } as const;
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -77,6 +101,7 @@ export type ShortcutActionId =
   | "openFolder"
   | "openSettings"
   | "toggleSidebar"
+  | "toggleTerminal"
   | "switchEditorView"
   | "goToSymbol";
 
@@ -89,6 +114,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   openFolder: "Mod+O",
   openSettings: "Mod+,",
   toggleSidebar: "Mod+B",
+  toggleTerminal: "Ctrl+`",
   switchEditorView: "Mod+E",
   goToSymbol: "Mod+T",
 };
@@ -245,6 +271,8 @@ export interface WorkspaceSessionState {
   /** Whether the Scopes tree section is collapsed for this vault */
   scopeTreeCollapsed?: boolean;
   layout?: PersistedDockLayout;
+  /** Bottom auxiliary terminal panel layout state */
+  terminal?: PersistedTerminalLayout;
 }
 
 export const EMPTY_WORKSPACE_SESSION_STATE: WorkspaceSessionState = {
@@ -362,5 +390,19 @@ export interface CelestiteApi {
       listener: (status: LspServerStatus) => void,
     ) => () => void;
     onLog: (listener: (entry: LspLogEntry) => void) => () => void;
+  };
+  terminal: {
+    create: (options?: TerminalCreateOptions) => Promise<TerminalSessionInfo>;
+    list: () => Promise<TerminalSessionInfo[]>;
+    write: (sessionId: string, data: string) => void;
+    resize: (sessionId: string, cols: number, rows: number) => void;
+    ack: (sessionId: string, bytes: number) => void;
+    kill: (sessionId: string) => Promise<void>;
+    killAll: () => Promise<void>;
+    onData: (listener: (event: TerminalDataEvent) => void) => () => void;
+    onExit: (listener: (event: TerminalExitEvent) => void) => () => void;
+    onHostStatus: (
+      listener: (status: TerminalHostStatusEvent) => void,
+    ) => () => void;
   };
 }

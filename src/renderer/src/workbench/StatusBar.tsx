@@ -16,6 +16,9 @@ import type { TabManager } from "./tabs";
 interface StatusBarProps {
   tabs: TabManager;
   workspace: WorkspaceState;
+  terminalOpen?: boolean;
+  terminalCount?: number;
+  onToggleTerminal?: () => void;
   onOpenProblems?: () => void;
   onOpenLspLogs?: (serverId: string | null) => void;
   onOpenLspSettings?: () => void;
@@ -272,6 +275,28 @@ export function StatusBar(props: StatusBarProps) {
               </button>
             </Show>
           )}
+        </Show>
+
+        <Show when={props.onToggleTerminal}>
+          <button
+            type="button"
+            class={{
+              "status-btn": true,
+              "is-terminal-open": Boolean(props.terminalOpen),
+            }}
+            title={withShortcutHint(
+              "Toggle terminal",
+              props.workspace.settings().shortcuts.toggleTerminal,
+            )}
+            onClick={() => props.onToggleTerminal?.()}
+          >
+            <span>
+              Terminal
+              <Show when={(props.terminalCount ?? 0) > 0}>
+                {` (${props.terminalCount})`}
+              </Show>
+            </span>
+          </button>
         </Show>
 
         <button

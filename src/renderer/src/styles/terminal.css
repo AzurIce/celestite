@@ -1,0 +1,323 @@
+@import "@xterm/xterm/css/xterm.css";
+
+/* ── Bottom Auxiliary Terminal Panel ────────────────────────────────── */
+
+.workspace-main.is-terminal-maximized > .editor-grid {
+  display: none;
+}
+
+.terminal-panel {
+  display: none;
+  position: relative;
+  flex-shrink: 0;
+  flex-direction: column;
+  min-height: 140px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.terminal-panel.is-open {
+  display: flex;
+}
+
+.terminal-panel.is-maximized {
+  border-top: none;
+}
+
+.terminal-panel.is-resizing {
+  user-select: none;
+}
+
+.terminal-panel.is-resizing .terminal-body {
+  pointer-events: none;
+}
+
+/* 7px hit target over the 1px top hairline */
+.terminal-resize-sash {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 7px;
+  cursor: row-resize;
+  z-index: 20;
+  touch-action: none;
+}
+
+.terminal-resize-sash::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 2px;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+
+.terminal-resize-sash:hover::after,
+.terminal-panel.is-resizing .terminal-resize-sash::after {
+  background: var(--indicator-soft);
+}
+
+.terminal-header {
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+}
+
+.terminal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.terminal-header-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.terminal-tab-list {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.terminal-tab-list::-webkit-scrollbar {
+  height: 0;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 180px;
+  padding: 0 5px 0 7px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.terminal-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.terminal-tab.is-active {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.terminal-tab.is-exited .terminal-tab-title {
+  color: var(--text-muted);
+}
+
+.terminal-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+
+.terminal-tab-dot.is-running {
+  background: var(--git-added);
+}
+
+.terminal-tab-dot.is-exited {
+  background: var(--text-muted);
+  opacity: 0.65;
+}
+
+.terminal-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.terminal-tab:hover .terminal-tab-close,
+.terminal-tab.is-active .terminal-tab-close,
+.terminal-tab-close:focus-visible {
+  opacity: 1;
+}
+
+.terminal-tab-close:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.terminal-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.terminal-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.terminal-icon-btn:disabled {
+  opacity: 0.4;
+}
+
+.terminal-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  margin-right: 4px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.terminal-action-btn:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.terminal-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--git-conflict);
+  background: var(--bg-code-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.terminal-error-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-retry-btn,
+.terminal-start-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.terminal-retry-btn:hover,
+.terminal-start-btn:hover {
+  background: var(--bg-active);
+}
+
+.terminal-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.terminal-viewport {
+  display: none;
+  position: absolute;
+  inset: 0;
+  padding: 6px 8px 4px 10px;
+}
+
+.terminal-viewport.is-active {
+  display: block;
+}
+
+.terminal-xterm-host {
+  width: 100%;
+  height: 100%;
+}
+
+.terminal-xterm-host .xterm {
+  height: 100%;
+}
+
+.terminal-xterm-host .xterm-viewport {
+  background-color: transparent !important;
+}
+
+.terminal-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* Status bar active terminal indicator */
+.status-btn.is-terminal-open {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}

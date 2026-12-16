@@ -10,6 +10,7 @@ import {
 } from "electron";
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
 import { LspManager, registerLspIpc } from "./lsp";
+import { registerTerminalIpc, TerminalManager } from "./terminal";
 import {
   registerMediaProtocol,
   registerWorkspaceIpc,
@@ -19,6 +20,10 @@ import {
 const isDev = !app.isPackaged;
 const lspManager = new LspManager();
 const workspaceService = new WorkspaceService(lspManager);
+const terminalManager = new TerminalManager(
+  () => workspaceService.getRootPath(),
+  app.getVersion(),
+);
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -49,6 +54,7 @@ function registerIpcHandlers(): void {
 
   registerWorkspaceIpc(workspaceService);
   registerLspIpc(lspManager);
+  registerTerminalIpc(terminalManager);
 }
 
 function createMainWindow(): BrowserWindow {
@@ -152,6 +158,7 @@ void app.whenReady().then(() => {
 });
 
 app.on("before-quit", () => {
+  terminalManager.dispose();
   lspManager.dispose();
   workspaceService.dispose();
 });

@@ -8,6 +8,8 @@ import {
   getDocPath,
   getParentFolder,
 } from "./store/workspace";
+import { createTerminalController } from "./terminal/controller";
+import { TerminalPanel } from "./terminal/TerminalPanel";
 import { WORKBENCH_VIEWS } from "./views";
 import { DockDropZone } from "./workbench/DockDropZone";
 import { DockPanel } from "./workbench/DockPanel";
@@ -36,6 +38,15 @@ export default function App() {
   const tabs = createTabManager(resolver, workspace);
   workspace.setOpenDocIdsProvider(() => tabs.getOpenDocIds());
   const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
+  const terminal = createTerminalController({
+    getDefaultCwd: () => {
+      const root = workspace.rootPath();
+      if (!root) return undefined;
+      const scope = workspace.activeScopePath();
+      return scope ? `${root}/${scope}` : root;
+    },
+    getToggleShortcut: () => workspace.settings().shortcuts.toggleTerminal,
+  });
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [settingsSection, setSettingsSection] =
@@ -77,6 +88,7 @@ export default function App() {
       scopeViewMode: workspace.scopeViewMode(),
       scopeTreeCollapsed: workspace.scopeTreeCollapsed(),
       layout: layout.serializeLayout(),
+      terminal: terminal.serializeLayout(),
     };
   };
 
@@ -152,6 +164,7 @@ export default function App() {
     const resolved =
       mode === "system" ? (prefersDark ? "dark" : "light") : mode;
     document.documentElement.dataset.theme = resolved;
+    terminal.applyTheme(resolved);
   };
 
   createEffect(
@@ -332,6 +345,10 @@ export default function App() {
         getLspClient().resetWorkspace();
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
+        void terminal.resetAllSessions().then(() => {
+          if (myEpoch !== sessionRestoreEpoch) return;
+          terminal.restoreLayout(sessionState.terminal);
+        });
 
         // Warm-start `notist` LSP on vault open (if enabled) so full-vault diagnostics
         // and workspace/symbol are ready immediately without waiting to open a file.
@@ -372,6 +389,8 @@ export default function App() {
       getNotistClient().resetWorkspace();
       getLspClient().resetWorkspace();
       tabs.closeAllTabs();
+      void terminal.resetAllSessions();
+      terminal.closePanel();
     });
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
       tabs.closeTabsForDocs(ids);
@@ -438,6 +457,17 @@ export default function App() {
       const action = matchShortcutAction(e, workspace.settings().shortcuts);
       if (!action) return;
 
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const inTerminal = Boolean(targetEl?.closest(".terminal-panel"));
+      if (inTerminal) {
+        if (action === "toggleTerminal") {
+          e.preventDefault();
+          e.stopPropagation();
+          terminal.togglePanel();
+        }
+        return;
+      }
+
       if (settingsOpen()) {
         if (action === "openSettings") {
           e.preventDefault();
@@ -448,6 +478,11 @@ export default function App() {
       }
 
       switch (action) {
+        case "toggleTerminal":
+          e.preventDefault();
+          e.stopPropagation();
+          terminal.togglePanel();
+          break;
         case "save":
           e.preventDefault();
           e.stopPropagation();
@@ -516,6 +551,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("keydown", handleKeyDown, true);
+      terminal.dispose();
     };
   });
 
@@ -552,12 +588,27 @@ export default function App() {
           onRequestSwitchVault={requestSwitchWorkspace}
         />
 
-        <div class="workspace-main">
+        <div
+          class={{
+            "workspace-main": true,
+            "is-terminal-maximized": terminal.open() && terminal.maximized(),
+          }}
+        >
           <EditorGrid
             tabs={tabs}
             workspace={workspace}
             onRequestCloseTabs={requestCloseTabs}
             onOpenReferencesView={() => layout.openView("references")}
+          />
+
+          <TerminalPanel
+            terminal={terminal}
+            toggleShortcut={workspace.settings().shortcuts.toggleTerminal}
+            onFocusTerminal={() => {
+              if (workspace.settings().autoSave === "onBlur") {
+                void workspace.saveAllDirtyDocuments({ skipConflicts: true });
+              }
+            }}
           />
         </div>
 
@@ -590,6 +641,9 @@ export default function App() {
       <StatusBar
         tabs={tabs}
         workspace={workspace}
+        terminalOpen={terminal.open()}
+        terminalCount={terminal.sessions().length}
+        onToggleTerminal={() => terminal.togglePanel()}
         onOpenProblems={() => layout.openView("problems")}
         onOpenLspLogs={(serverId) => openLspLogs(serverId)}
         onOpenLspSettings={() => openSettings("lsp")}

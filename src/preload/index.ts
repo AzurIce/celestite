@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from "electron";
 import {
   IPC_CHANNELS,
   type CelestiteApi,
+  type TerminalDataEvent,
+  type TerminalExitEvent,
+  type TerminalHostStatusEvent,
   type WorkspaceChangeEvent,
 } from "@shared/ipc";
 import type {
@@ -125,6 +128,53 @@ const api: CelestiteApi = {
       ipcRenderer.on(IPC_CHANNELS.LSP_LOG, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.LSP_LOG, handler);
+      };
+    },
+  },
+  terminal: {
+    create: (options) =>
+      ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_CREATE, options),
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_LIST),
+    write: (sessionId, data) => {
+      ipcRenderer.send(IPC_CHANNELS.TERMINAL_WRITE, sessionId, data);
+    },
+    resize: (sessionId, cols, rows) => {
+      ipcRenderer.send(IPC_CHANNELS.TERMINAL_RESIZE, sessionId, cols, rows);
+    },
+    ack: (sessionId, bytes) => {
+      ipcRenderer.send(IPC_CHANNELS.TERMINAL_ACK, sessionId, bytes);
+    },
+    kill: (sessionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_KILL, sessionId),
+    killAll: () => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_KILL_ALL),
+    onData: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: TerminalDataEvent,
+      ) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.TERMINAL_DATA, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.TERMINAL_DATA, handler);
+      };
+    },
+    onExit: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: TerminalExitEvent,
+      ) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.TERMINAL_EXIT, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.TERMINAL_EXIT, handler);
+      };
+    },
+    onHostStatus: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        status: TerminalHostStatusEvent,
+      ) => listener(status);
+      ipcRenderer.on(IPC_CHANNELS.TERMINAL_HOST_STATUS, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.TERMINAL_HOST_STATUS, handler);
       };
     },
   },

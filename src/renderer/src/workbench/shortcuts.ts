@@ -45,6 +45,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     defaultBinding: DEFAULT_SHORTCUTS.toggleSidebar,
   },
   {
+    id: "toggleTerminal",
+    label: "Toggle terminal",
+    description: "Show or hide the bottom terminal panel",
+    defaultBinding: DEFAULT_SHORTCUTS.toggleTerminal,
+  },
+  {
     id: "switchEditorView",
     label: "Switch editor view",
     description: "Cycle between available views for the active file",

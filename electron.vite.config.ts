@@ -1,5 +1,12 @@
-import { cpSync, existsSync, mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { defineConfig } from "electron-vite";
 import solid from "@solidjs/vite-plugin";
 
@@ -8,6 +15,38 @@ const OOXML_WASM_FILES = [
   "pptx_parser_bg.wasm",
   "xlsx_parser_bg.wasm",
 ] as const;
+
+function copyPtyHostBinary() {
+  return {
+    name: "copy-pty-host-binary",
+    closeBundle() {
+      const binName =
+        process.platform === "win32"
+          ? "celestite-pty-host.exe"
+          : "celestite-pty-host";
+      const candidates = [
+        process.env.CARGO_TARGET_DIR
+          ? join(process.env.CARGO_TARGET_DIR, "release", binName)
+          : "",
+        resolve("target/release", binName),
+        join(homedir(), ".cache/celestite-target/release", binName),
+        process.env.CARGO_TARGET_DIR
+          ? join(process.env.CARGO_TARGET_DIR, "debug", binName)
+          : "",
+        resolve("target/debug", binName),
+      ].filter(Boolean);
+
+      const src = candidates.find((p) => existsSync(p));
+      if (!src) return;
+      const outDir = resolve("out/bin");
+      mkdirSync(outDir, { recursive: true });
+      const dest = join(outDir, binName);
+      const tmpDest = `${dest}.tmp-${process.pid}`;
+      copyFileSync(src, tmpDest);
+      renameSync(tmpDest, dest);
+    },
+  };
+}
 
 function copyPdfJsAssets() {
   return {
@@ -49,6 +88,7 @@ export default defineConfig({
         "@shared": resolve("src/shared"),
       },
     },
+    plugins: [copyPtyHostBinary()],
   },
   preload: {
     resolve: {
