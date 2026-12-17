@@ -1,7 +1,11 @@
 import type { EditorView } from "@codemirror/view";
 import type { WorkspaceState } from "../../store/workspace";
 
-const LINK_EXTENSIONS = [".md", ".markdown", ".not"] as const;
+import { noteExtensions, languages } from "../../../../shared/languages";
+
+const LINK_EXTENSIONS = [...noteExtensions, ...languages.notist.extensions].map(
+  (ext) => "." + ext,
+);
 const LINK_SEARCH_SKIP_DIRS = new Set([".git", ".celestite", "node_modules"]);
 const LINK_SEARCH_MAX_DIRS = 1000;
 

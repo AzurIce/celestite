@@ -161,6 +161,7 @@ export class LspClient {
   private readonly statusNoticeSignal = createSignal<string | null>(null);
 
   private readonly openDocs = new Map<string, TrackedOpenDoc>();
+  private readonly semanticListeners = new Map<string, Set<() => void>>();
   private readonly diagListeners = new Map<string, Set<DiagnosticsListener>>();
   private readonly diagOwners = new Map<string, string>();
   private statusNoticeTimer: number | null = null;
@@ -231,6 +232,8 @@ export class LspClient {
     };
     this.statusesSignal[1](this.statusCache);
 
+    if (prevState !== status.state) this.refreshSemanticTokens(status.serverId);
+
     // If a server just became ready, replay any open docs not yet synced
     if (status.state === "ready" && prevState !== "ready") {
       this.replayOpenDocsForServer(status.serverId);
@@ -281,7 +284,9 @@ export class LspClient {
     });
 
     window.celestite.lsp.onNotification((event) => {
-      if (event.method === "textDocument/publishDiagnostics") {
+      if (event.method === "workspace/semanticTokens/refresh") {
+        this.refreshSemanticTokens(event.serverId);
+      } else if (event.method === "textDocument/publishDiagnostics") {
         const params = event.params as LspPublishDiagnosticsParams | undefined;
         if (!params || typeof params.uri !== "string") return;
         const list = Array.isArray(params.diagnostics)
@@ -399,8 +404,13 @@ export class LspClient {
       for (const item of list) {
         map[item.serverId] = item;
       }
+      const previous = this.statusCache;
       this.statusCache = map;
       this.statusesSignal[1](map);
+      for (const id of this.semanticListeners.keys()) {
+        if (previous[id]?.state !== map[id]?.state)
+          this.refreshSemanticTokens(id);
+      }
     } catch {
       // Ignore if IPC not ready
     }
@@ -583,6 +593,21 @@ export class LspClient {
       else if (sev === 2) warnings += 1;
     }
     return { errors, warnings };
+  }
+
+  private refreshSemanticTokens(serverId: string) {
+    this.semanticListeners.get(serverId)?.forEach((listener) => listener());
+  }
+
+  subscribeSemanticRefresh(serverId: string, listener: () => void): () => void {
+    const listeners =
+      this.semanticListeners.get(serverId) ?? new Set<() => void>();
+    this.semanticListeners.set(serverId, listeners);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) this.semanticListeners.delete(serverId);
+    };
   }
 
   subscribeDiagnostics(uri: string, listener: DiagnosticsListener): () => void {

@@ -1,13 +1,11 @@
 # Notist & Markdown 编辑器设计：三类编辑范式
 
-Celestite 为 `.md` / `.markdown` 文档提供两个基于 CodeMirror 6 的视图：
+Celestite 为 `.md`、`.markdown`、`.nmd` 和 `.notmd` 文档提供两个基于 CodeMirror 6 的视图。
 
-- **`Notist` 视图（默认）**：由外部 `notist lsp` 驱动（`notist/editorDecor` + `notist/evalWidgets` + `notist/renderDocument` + `notist/readPackageAsset` + `notist/readVirtualDocument`），支持完整的 Notist 语法（`#import`、`#fn(...)`、`@{ ... }` / `@!Page { ... }` 属性与页面元数据、`p"..."` 路径、Wikilink、数学公式、包级 Web Components 等）。
-- **`Markdown` 视图（轻量备选）**：纯本地 `@codemirror/lang-markdown` + Lezer 语法树驱动，不依赖外部 LSP。
+- **Notist** 是默认视图。正文和示例使用本地 Notist Markdown 语法。外部 `notist lsp` 通过 `notist/editorDecor`、`notist/evalWidgets`、`notist/renderDocument`、`notist/readPackageAsset` 和 `notist/readVirtualDocument` 支持实时预览、组件求值、包资源和虚拟文档。
+- **Markdown** 视图使用标准 Markdown 语法。实时预览、链接定位和编辑命令继续使用 `@codemirror/lang-markdown` 的 Lezer 树。
 
-两个视图遵循同一套编辑哲学，并共享相同的资源解析和表格交互控件。
-
----
+两个视图共享资源解析、表格控件及[本地高亮系统](highlighting.md)。Tree-sitter 根据围栏标记解析代码，独立 `.not` 文件与 `not` 围栏共用解析器。示例中的 Markdown 可以包含 Notist 调用，嵌套标题和图片保留源码。高亮独立于实时预览，LSP 未启动时也能使用。
 
 ## 一、核心原则
 

@@ -2,6 +2,18 @@
 
 Electron + SolidJS + TypeScript (+ 预留 Rust workspace) 桌面应用骨架，针对 NixOS 开发环境配置。
 
+## 粘贴图片
+
+在 Markdown 或 Notist 编辑器中用 `Ctrl+V`（macOS 用 `⌘V`）粘贴截图或图片。Celestite 会把图片保存到当前知识库的 `.celestite/assets/`，并在光标处插入相对于笔记的图片链接。
+
+在 **Settings → Files → Pasted images** 中可以选择已有文件夹，或输入相对于知识库根目录的路径，例如 `assets/images`。首次粘贴时会自动创建目录。清空设置后，图片保存在各自笔记所在的目录。撤销粘贴会移除链接，已保存的图片仍保留在磁盘上。
+
+## 代码高亮
+
+Notist、Markdown 和纯文本编辑器内置 Tree-sitter 高亮，离线打开即可使用。Celestite 按文件名、后缀和脚本首行识别语言，包括 `Dockerfile`、`Makefile`、`go.mod`、`go.work`、`COMMIT_EDITMSG` 和无后缀的 Python 脚本。笔记里的代码块用 `not`、`md`、`html`、`js`、`sql` 等标记选择语法。HTML 和 Vue 组件内的脚本与样式会继续按各自的语言高亮，例如 `<script lang="ts">` 和 `<style lang="scss">`。
+
+在 **Settings → Editor → Code highlighting** 选择仅本地语法 **Syntax**、语法加语义 **Combined**（默认）或仅使用可用的语义结果 **Semantic**。没有可用的语言服务器时，三种模式都保留本地颜色。详见[高亮系统](docs/highlighting.md)。
+
 ## 目录结构
 
 ```text

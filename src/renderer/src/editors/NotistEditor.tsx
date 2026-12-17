@@ -8,7 +8,10 @@ import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getNotistClient } from "../notist/client";
 import { getDocPath, isDocDirty } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
+import { syntaxLanguage } from "../highlighting/syntax";
+import { semanticMode } from "../highlighting/semantic";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
+import { createImagePasteExtension } from "./cm/imagePaste";
 import type { TextMetrics } from "./cm/extensions";
 import {
   createLspExtension,
@@ -154,13 +157,24 @@ export function NotistEditor(props: NotistEditorProps) {
     ];
   });
 
+  const imagePaste = createImagePasteExtension(
+    props.ctx.workspace,
+    docPath,
+    (message) => lspClient.flashStatusNotice(message),
+  );
+  const mode = createMemo(
+    () => props.ctx.workspace.settings().semanticHighlighting,
+  );
   const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
 
   const extensions = createMemo(() => {
     const size = tabSize();
     return [
+      semanticMode.of(mode()),
+      imagePaste,
       ...lspExtensions(),
       ...previewExtensions(),
+      syntaxLanguage.of("notist_markdown"),
       baseNotistMermaidExtension,
       EditorView.lineWrapping,
       markdownEditorTheme,

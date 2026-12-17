@@ -1,0 +1,551 @@
+import { ChangeSet, Text } from "@codemirror/state";
+import { describe, expect, spyOn, test } from "bun:test";
+import type { LanguageId } from "../../../shared/languages";
+import { SyntaxDocument } from "./document";
+import { loadGrammar } from "./grammars";
+import type { Highlight } from "./tokens";
+
+function asText(source: string) {
+  return Text.of(source.split("\n"));
+}
+
+async function parse(
+  language: LanguageId,
+  source: string,
+  viewport = { from: 0, to: source.length },
+) {
+  const document = new SyntaxDocument(language, asText(source));
+  try {
+    return await document.highlight([viewport]);
+  } finally {
+    document.dispose();
+  }
+}
+
+function labels(source: string, tokens: Highlight[]) {
+  return tokens.map(({ from, to, kind }) => [source.slice(from, to), kind]);
+}
+
+for (const language of ["notist_markdown", "markdown"] as const) {
+  describe(language, () => {
+    test("highlights Notist, Markdown, HTML and JS examples offline, including a final fence without a line break", async () => {
+      const source = [
+        "```not",
+        "fn greet(name: String) -> Inline;",
+        "```",
+        "```md",
+        '#import "./lib.not" as ui',
+        "## Example",
+        '#ui.greet("world")',
+        "```",
+        "```html",
+        '<section id="test"><style>.foo { color: red }</style><script>let id = 43;</script></section>',
+        "```",
+        "```JS title=demo",
+        "const n = 42;",
+        "```",
+      ].join("\n");
+      const tokens = labels(source, await parse(language, source));
+      for (const item of [
+        ["fn", "keyword"],
+        ["greet", "function"],
+        ["name", "parameter"],
+        ["String", "type"],
+        ["#import", "keyword"],
+        ["Example", "title"],
+        ["ui.greet", "function"],
+        ["section", "type"],
+        ["id", "parameter"],
+        ["color", "property"],
+        ["let", "keyword"],
+        ["43", "number"],
+        ["const", "keyword"],
+        ["42", "number"],
+      ])
+        expect(tokens).toContainEqual(item);
+    });
+
+    test("excludes quote prefixes from injections, including a nested section and a multibyte identifier", async () => {
+      const source =
+        "> ## 🪴\n> ```not\n> // 🍊\n> fn 你好() -> Inline;\n> ```";
+      const tokens = await parse(language, source);
+      expect(labels(source, tokens)).toContainEqual(["你好", "function"]);
+      expect(labels(source, tokens)).toContainEqual(["// 🍊", "comment"]);
+      expect(
+        tokens.filter(
+          (t) => t.kind === "marker" && source.slice(t.from, t.to) === "> ",
+        ),
+      ).toHaveLength(5);
+    });
+
+    test("highlights inline markup inside tables and leaves unknown fences alone", async () => {
+      const source = [
+        "| Name | Link |",
+        "| --- | --- |",
+        "| **Bold** | [x](./doc) |",
+        "",
+        "```unknown",
+        "const n = 42;",
+        "```",
+        "",
+        "```mermaid",
+        "graph TD;",
+        "```",
+      ].join("\n");
+      const tokens = labels(source, await parse(language, source));
+      expect(tokens).toContainEqual(["**Bold**", "strong"]);
+      expect(tokens).toContainEqual(["./doc", "url"]);
+      expect(
+        tokens.some(([s]) => s === "const" || s === "42" || s === "graph"),
+      ).toBeFalse();
+    });
+
+    test("uses UTF-16 viewport bounds and clips nested captures after resolving them", async () => {
+      const source =
+        "🍊\n\n" + "中文\n\n".repeat(130) + "```js\nconst n = 42;\n```";
+      const from = source.indexOf("const"),
+        to = from + 5;
+      const tokens = await parse(language, source, { from, to });
+      expect(tokens.at(-1)).toEqual({ from, to, kind: "keyword" });
+      expect(tokens.every((t) => t.from >= from && t.to <= to)).toBeTrue();
+    });
+  });
+}
+
+test("standalone .not handles nested comments, Unicode identifiers, paths and injected Markdown", async () => {
+  const comment = "/* 🍊\n /* nested */ */";
+  const source =
+    comment +
+    '\nfn 你好(name: String) -> Path { p"./图.png" }\nfn greet(name:String) -> Inline { [Hello **world** #text(name)!] }';
+  const tokens = labels(source, await parse("notist", source));
+  for (const item of [
+    [comment, "comment"],
+    ["你好", "function"],
+    ["name", "parameter"],
+    ['p"./图.png"', "path"],
+    ["**world**", "strong"],
+    ["text", "function"],
+  ])
+    expect(tokens).toContainEqual(item);
+});
+
+test("Notist Markdown reenters block and inline parsing from a multiline call", async () => {
+  const source = '#ui.fold("hello", true)[\n## Example\n#text("ok")\n]';
+  const tokens = labels(source, await parse("notist_markdown", source));
+  expect(tokens).toContainEqual(["ui.fold", "function"]);
+  expect(tokens).toContainEqual(["Example", "title"]);
+  expect(tokens).toContainEqual(["text", "function"]);
+});
+
+test("tagged templates combine string fragments but keep substitutions in JavaScript", async () => {
+  const source =
+    'const view = html`<section id="${key}"><script>let x = 44</script></section>`;';
+  const tokens = labels(source, await parse("javascript", source));
+  expect(tokens).toContainEqual(["section", "type"]);
+  expect(tokens).toContainEqual(["id", "parameter"]);
+  expect(tokens).toContainEqual(["key", "variable"]);
+  expect(tokens).toContainEqual(["44", "number"]);
+});
+
+test("TypeScript, TSX and C++ retain highlights inherited from their base query", async () => {
+  for (const [id, source, items] of [
+    [
+      "typescript",
+      "function f(n: number) { return 42; }",
+      [
+        ["function", "keyword"],
+        ["n", "parameter"],
+        ["number", "type"],
+        ["42", "number"],
+      ],
+    ],
+    [
+      "tsx",
+      "const f = (x: string) => <div>{x}</div>",
+      [
+        ["const", "keyword"],
+        ["string", "type"],
+        ["div", "type"],
+      ],
+    ],
+    [
+      "cpp",
+      "int f() { return 42; }",
+      [
+        ["return", "keyword"],
+        ["42", "number"],
+      ],
+    ],
+  ] as const) {
+    const tokens = labels(source, await parse(id, source));
+    for (const item of items) expect(tokens).toContainEqual(item);
+  }
+});
+
+describe("incremental syntax trees", () => {
+  test("matches a fresh parse after composed multi-line changes, a fence language change, scroll and undo", async () => {
+    const language = "notist_markdown";
+    let doc = asText(
+      "## 文档 🍊\n\n> ```not\n> fn 你好() -> Inline;\n> ```\n\nHi *?*``\n\n```html\n<script>let n = 42;</script>\n```",
+    );
+    const document = new SyntaxDocument(language, doc);
+    const full = () => ({ from: 0, to: doc.length });
+    const check = async (viewport = full()) => {
+      expect(await document.highlight([viewport])).toEqual(
+        await parse(language, doc.toString(), viewport),
+      );
+    };
+    const apply = (changes: ChangeSet) => {
+      document.apply(ChangeSet.fromJSON(changes.toJSON()));
+      doc = changes.apply(doc);
+    };
+    try {
+      await check();
+      const first = ChangeSet.of(
+        [
+          { from: 0, insert: "🍉\n\n" },
+          { from: doc.toString().indexOf("()") + 1, insert: "name: String" },
+        ],
+        doc.length,
+      );
+      const next = first.apply(doc);
+      const p = next.toString().indexOf("42");
+      const second = ChangeSet.of(
+        { from: p, to: p + 2, insert: "1 + 2\n + 3" },
+        next.length,
+      );
+      const changes = first.compose(second);
+      const undo = changes.invert(doc);
+      apply(changes);
+      await check();
+      await check({ from: 0, to: 12 });
+      await check({ from: doc.length - 25, to: doc.length });
+      await check();
+      apply(undo);
+      await check();
+      const i = doc.toString().indexOf("not");
+      const end = doc.toString().indexOf(";") + 1;
+      apply(
+        ChangeSet.of(
+          { from: i, to: end, insert: "ts\n> const n: number = 45;" },
+          doc.length,
+        ),
+      );
+      await check();
+      expect(
+        labels(doc.toString(), await document.highlight([full()])),
+      ).toContainEqual(["number", "type"]);
+      const delimiter = doc.toString().indexOf("*?*") + 3;
+      apply(
+        ChangeSet.of(
+          { from: delimiter, to: delimiter + 2, insert: "(" },
+          doc.length,
+        ),
+      );
+      await check();
+      apply(ChangeSet.of({ from: 0, to: doc.length }, doc.length));
+      await check();
+      apply(ChangeSet.of({ from: 0, insert: "\n\n# Reopened" }, 0));
+      await check();
+    } finally {
+      document.dispose();
+    }
+  });
+
+  test("views sharing a parser have independent trees and can close while a query is pending", async () => {
+    const source = "```js\nconst n = 1;\n```";
+    const view = new SyntaxDocument("notist_markdown", asText(source));
+    const first = view.highlight([{ from: 0, to: source.length }]);
+    const second = parse("javascript", "function test() {}");
+    view.dispose();
+    expect(await first).toEqual([]);
+    expect(labels("function test() {}", await second)).toContainEqual([
+      "test",
+      "function",
+    ]);
+  });
+});
+
+test("local queries exclude shadowed builtins even if the declaration is above the visible area", async () => {
+  for (const language of ["javascript", "typescript", "tsx"] as const) {
+    const source =
+      "function f(window) {\n  window.close();\n}\nwindow.close();";
+    const from = source.indexOf("window.close");
+    const tokens = labels(
+      source,
+      await parse(language, source, { from, to: source.length }),
+    );
+    expect(tokens.filter(([s]) => s === "window")).toEqual([
+      ["window", "variable"],
+      ["window", "keyword"],
+    ]);
+  }
+});
+
+test("folded content between two visible parts of one injection produces no marks", async () => {
+  const source =
+    "```js\nconst a = 13;\n" +
+    "let hidden = 99;\n".repeat(300) +
+    "const b = 42;\n```";
+  const viewports = [
+    { from: 0, to: source.indexOf("let") },
+    { from: source.indexOf("const b"), to: source.length },
+  ];
+  const document = new SyntaxDocument("notist_markdown", asText(source));
+  try {
+    const tokens = await document.highlight(viewports);
+    expect(
+      tokens.every(
+        (t) => t.to <= viewports[0].to || t.from >= viewports[1].from,
+      ),
+    ).toBeTrue();
+    expect(
+      labels(source, tokens).filter(([, kind]) => kind === "number"),
+    ).toEqual([
+      ["13", "number"],
+      ["42", "number"],
+    ]);
+  } finally {
+    document.dispose();
+  }
+});
+
+test("generic .not identifiers don't mask the color of qualified calls or types", async () => {
+  const source = 'fn run() -> ui.Label { ui.greet(name: "word") }';
+  const tokens = labels(source, await parse("notist", source));
+  expect(tokens).toContainEqual(["ui.greet", "function"]);
+  expect(tokens).toContainEqual(["ui.Label", "type"]);
+  expect(tokens.filter(([, kind]) => kind === "variable")).toHaveLength(0);
+});
+
+test("Notist document and element annotations use inline syntax without a server", async () => {
+  const source = '@!Page { title: "Test" }\n\n@{ width: 320 } ![alt](img.png)';
+  const tokens = labels(source, await parse("notist_markdown", source));
+  for (const item of [
+    ["Page", "type"],
+    ["title", "property"],
+    ["width", "property"],
+    ["320", "number"],
+    ["img.png", "url"],
+  ])
+    expect(tokens).toContainEqual(item);
+});
+
+test("non-Markdown injections include regex quantifiers and shell snippets", async () => {
+  for (const [language, source] of [
+    ["javascript", "const pattern = /^(ok|test){1,3}$/;"],
+    ["python", 're.compile("^(ok|test){1,3}$")'],
+  ] as const) {
+    const tokens = labels(source, await parse(language, source));
+    expect(tokens).toContainEqual(["|", "operator"]);
+    expect(tokens).toContainEqual(["3", "number"]);
+  }
+  const nix = "let pkg = { installPhase = ''echo 42; export A=3''; }; in pkg";
+  expect(labels(nix, await parse("nix", nix))).toContainEqual([
+    "echo",
+    "function",
+  ]);
+});
+
+test("HTML hosts honor the script language while CSS keeps its own grammar", async () => {
+  for (const id of ["vue", "svelte", "astro", "angular", "html"] as const) {
+    const source =
+      '<script lang="ts">const n: number = 42</script><style>.card { width: 4px }</style>';
+    const tokens = labels(source, await parse(id, source));
+    expect(tokens).toContainEqual(["number", "type"]);
+    expect(tokens).toContainEqual(["width", "property"]);
+  }
+  const source = '<script type="application/json">{"n":1}</script>';
+  expect(labels(source, await parse("html", source))).toContainEqual([
+    '"n"',
+    "string",
+  ]);
+});
+
+test("nested queries work for scripts, templates and recipes", async () => {
+  for (const [id, source, expected] of [
+    ["yaml", "run: |\n  echo hello\n", ["echo", "function"]],
+    [
+      "bash",
+      "cat <<SQL\nSELECT user FROM users;\nSQL\n",
+      ["SELECT", "keyword"],
+    ],
+    ["dockerfile", "FROM alpine\nRUN echo hi\n", ["echo", "function"]],
+    ["make", "all:\n\techo Hello\n", ["echo", "function"]],
+    [
+      "xml",
+      '<root><script>const n = 42;</script><item id="你好"/></root>',
+      ["const", "keyword"],
+    ],
+    ["php", "<section><?php echo 1; ?></section>", ["section", "type"]],
+  ] as const)
+    expect(labels(source, await parse(id, source))).toContainEqual(expected);
+});
+
+test("language-specific queries retain meaningful names and diff colors", async () => {
+  for (const [id, source, expected] of [
+    [
+      "clojure",
+      "(defn greet [name] (println name))",
+      [
+        ["defn", "keyword"],
+        ["greet", "function"],
+        ["println", "function"],
+      ],
+    ],
+    [
+      "haskell",
+      "foo :: Int -> Int\nfoo x = x + 1",
+      [
+        ["foo", "function"],
+        ["x", "parameter"],
+        ["Int", "type"],
+      ],
+    ],
+    [
+      "diff",
+      "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n",
+      [
+        ["-old", "removed"],
+        ["+new", "added"],
+      ],
+    ],
+    [
+      "c_sharp",
+      "public class Foo {}",
+      [
+        ["public", "keyword"],
+        ["Foo", "type"],
+      ],
+    ],
+    [
+      "sql",
+      "SELECT name FROM users;",
+      [
+        ["SELECT", "keyword"],
+        ["users", "type"],
+      ],
+    ],
+  ] as const) {
+    const tokens = labels(source, await parse(id, source));
+    for (const pair of expected) expect(tokens).toContainEqual(pair);
+  }
+});
+
+test("a broken injected parser leaves the rest of the note colored and can recover", async () => {
+  const source = [
+    "# Heading",
+    "",
+    "```xml",
+    "<book/>",
+    "```",
+    "```js",
+    "const n = 42",
+    "```",
+  ].join("\n");
+  const document = new SyntaxDocument("notist_markdown", asText(source));
+  const viewport = [{ from: 0, to: source.length }];
+  const grammar = await loadGrammar("xml");
+  const failure = spyOn(grammar.parser, "parse").mockImplementationOnce(() => {
+    throw new Error("Parser failed");
+  });
+  const warning = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const tokens = labels(source, await document.highlight(viewport));
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(tokens).toContainEqual(["Heading", "title"]);
+    expect(tokens).toContainEqual(["const", "keyword"]);
+    expect(tokens).not.toContainEqual(["book", "type"]);
+    expect(labels(source, await document.highlight(viewport))).toContainEqual([
+      "book",
+      "type",
+    ]);
+  } finally {
+    failure.mockRestore();
+    warning.mockRestore();
+    document.dispose();
+  }
+});
+
+test("JSDoc tags, types and parameter names appear only inside documentation comments", async () => {
+  const source = [
+    "// @param {boolean} ignored",
+    "/* @param {number} ordinary */",
+    "/** A function.",
+    " * @param {string[]} [names] - names",
+    " * @returns {string} result",
+    " */",
+    "function run() {}",
+  ].join("\n");
+  for (const id of ["javascript", "typescript", "tsx", "jsx"] as const) {
+    const tokens = labels(source, await parse(id, source));
+    expect(tokens.filter(([text]) => text === "@param")).toEqual([
+      ["@param", "keyword"],
+    ]);
+    expect(tokens).toContainEqual(["string[]", "type"]);
+    expect(tokens).toContainEqual(["names", "parameter"]);
+    expect(tokens).toContainEqual(["@returns", "keyword"]);
+    expect(tokens).not.toContainEqual(["boolean", "type"]);
+    expect(tokens).toContainEqual(["run", "function"]);
+  }
+});
+
+test("SCSS in HTML components extends CSS and respects lang and type attributes", async () => {
+  const style =
+    "$accent: #fff; @mixin badge($space) { padding: $space; color: $accent; }";
+  for (const id of ["vue", "svelte", "astro", "angular", "html"] as const) {
+    const source =
+      "<style " +
+      (id === "html" ? 'type="text/scss"' : 'lang="scss"') +
+      ">" +
+      style +
+      "</style>";
+    const tokens = labels(source, await parse(id, source));
+    expect(tokens).toContainEqual(["$accent", "parameter"]);
+    expect(tokens).toContainEqual(["@mixin", "keyword"]);
+    expect(tokens).toContainEqual(["badge", "function"]);
+    expect(tokens).toContainEqual(["padding", "property"]);
+  }
+});
+
+test("Git messages distinguish subjects, trailers and changes", async () => {
+  const source = [
+    "Add notes",
+    "",
+    "Signed-off-by: Author <a@example.org>",
+    "",
+    "# Changes to be committed:",
+    "#\tmodified:   app.scss",
+    "#\tnew file:   go.mod",
+    "#\tdeleted:    old.txt",
+    "",
+  ].join("\n");
+  const tokens = labels(source, await parse("gitcommit", source));
+  for (const item of [
+    ["Add notes", "title"],
+    ["Signed-off-by", "keyword"],
+    ["modified", "modified"],
+    ["new file", "added"],
+    ["deleted", "removed"],
+    ["go.mod", "path"],
+  ])
+    expect(tokens).toContainEqual(item);
+});
+
+test("Go modules and workspaces highlight directives, versions and local replacements", async () => {
+  const mod =
+    "module example.com/app\nrequire example.com/lib v1.2.3\nreplace example.com/lib => ../lib\n";
+  const tokens = labels(mod, await parse("gomod", mod));
+  for (const item of [
+    ["module", "keyword"],
+    ["example.com/app", "namespace"],
+    ["v1.2.3", "string"],
+    ["=>", "operator"],
+    ["../lib", "path"],
+  ])
+    expect(tokens).toContainEqual(item);
+  const work = "go 1.23\nuse ./app\n";
+  const workspace = labels(work, await parse("gowork", work));
+  expect(workspace).toContainEqual(["use", "keyword"]);
+  expect(workspace).toContainEqual(["./app", "path"]);
+});

@@ -1,3 +1,4 @@
+import { pastedImageExtension } from "@shared/pastedImage";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createReadStream, watch, type FSWatcher } from "node:fs";
@@ -202,6 +203,10 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
 
   return {
     theme,
+    semanticHighlighting:
+      obj.semanticHighlighting === "off" || obj.semanticHighlighting === "full"
+        ? obj.semanticHighlighting
+        : DEFAULT_WORKSPACE_SETTINGS.semanticHighlighting,
     editorFontSize,
     markdownMaxWidth,
     tabSize,
@@ -221,6 +226,11 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
         : DEFAULT_WORKSPACE_SETTINGS.showGitStatus,
     shortcuts: sanitizeShortcuts(obj.shortcuts),
     scopes: sanitizeScopes(obj.scopes),
+    pastedImagesDir:
+      obj.pastedImagesDir === ""
+        ? ""
+        : (normalizeScopePath(obj.pastedImagesDir) ??
+          DEFAULT_WORKSPACE_SETTINGS.pastedImagesDir),
     notistComponentsDir: normalizeScopePath(obj.notistComponentsDir) ?? "",
     lspUseDirenv:
       typeof obj.lspUseDirenv === "boolean"
@@ -1467,6 +1477,29 @@ export class WorkspaceService {
     return readFile(abs, "utf8");
   }
 
+  async savePastedImage(
+    rootPath: string,
+    folder: string,
+    mime: string,
+    bytes: Uint8Array,
+  ): Promise<string> {
+    const root = this.requireRoot();
+    if (root !== rootPath) throw new Error("Vault changed during paste");
+    const ext = pastedImageExtension(mime);
+    if (!ext || !(bytes instanceof Uint8Array) || !bytes.length) {
+      throw new Error("Invalid clipboard image");
+    }
+    const dir = await resolveInsideRoot(root, folder, true);
+    await mkdir(dir, { recursive: true });
+    const name = `pasted-${randomUUID()}.${ext}`;
+    const abs = join(dir, name);
+    await writeFile(abs, bytes, { flag: "wx" });
+    this.lspManager?.notifyWatchedFilesChanged([
+      { uri: pathToFileURL(abs).href, type: 1 },
+    ]);
+    return folder ? `${folder}/${name}` : name;
+  }
+
   async writeFileContent(relPath: string, content: string): Promise<void> {
     const root = this.requireRoot();
     const abs = await resolveInsideRoot(root, relPath);
@@ -1600,6 +1633,16 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   );
   ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, (_event, relPath: string) =>
     service.readFileContent(relPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FS_SAVE_PASTED_IMAGE,
+    (
+      _event,
+      rootPath: string,
+      folder: string,
+      mime: string,
+      bytes: Uint8Array,
+    ) => service.savePastedImage(rootPath, folder, mime, bytes),
   );
   ipcMain.handle(
     IPC_CHANNELS.FS_WRITE_FILE,

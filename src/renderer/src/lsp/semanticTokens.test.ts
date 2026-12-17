@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  decodeSemanticTokens,
-  semanticTokenToClassName,
-} from "./semanticTokens";
+import { decodeSemanticTokens } from "./semanticTokens";
 
 const NOTIST_LEGEND = {
   tokenTypes: [
@@ -68,10 +65,6 @@ describe("decodeSemanticTokens", () => {
         modifiers: ["defaultLibrary"],
       },
     ]);
-
-    expect(semanticTokenToClassName(decoded[1])).toBe(
-      "cm-sem-function cm-sem-mod-declaration",
-    );
   });
 
   test("skips zero-length and out-of-range token types safely", () => {
@@ -114,9 +107,35 @@ describe("decodeSemanticTokens", () => {
       },
       { line: 1, startChar: 4, length: 12, type: "path", modifiers: [] },
     ]);
-    expect(semanticTokenToClassName(decoded[1])).toBe(
-      "cm-sem-type cm-sem-mod-declaration",
-    );
-    expect(semanticTokenToClassName(decoded[2])).toBe("cm-sem-path");
   });
+});
+
+test("malformed data cannot produce invalid positions or shift following valid deltas", () => {
+  const data = [
+    0.5,
+    0,
+    2,
+    1,
+    0,
+    0,
+    NaN,
+    3,
+    1,
+    0,
+    0,
+    2,
+    Infinity,
+    1,
+    0,
+    0,
+    3,
+    2,
+    1,
+    0,
+    0,
+    1,
+  ];
+  expect(decodeSemanticTokens(data, NOTIST_LEGEND)).toEqual([
+    { line: 0, startChar: 5, length: 2, type: "type", modifiers: [] },
+  ]);
 });

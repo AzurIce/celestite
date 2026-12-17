@@ -1,4 +1,4 @@
-import { getFileExtension } from "../store/workspace";
+import { getFileExtension } from "../../../shared/languages";
 import type { NoteDocument } from "../types";
 import type {
   EditorProviderDefinition,

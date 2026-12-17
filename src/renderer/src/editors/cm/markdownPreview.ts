@@ -404,12 +404,10 @@ function buildMarkdownDecorations(
             if (ln === endLine) classes.push("cm-md-codeblock-end");
             addLine(lineObj.from, classes.join(" "));
           }
-          return;
-        }
-
-        if (name === "CodeInfo") {
-          addMark(node.from, node.to, "cm-md-syntax");
-          return;
+          const info = node.node.getChild("CodeInfo");
+          if (info) addMark(info.from, info.to, "cm-md-syntax");
+          // Nested Markdown is example source, never live preview content.
+          return false;
         }
       },
     });

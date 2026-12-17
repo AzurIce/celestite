@@ -5,6 +5,12 @@
   "type": "module",
   "description": "Celestite Electron + SolidJS desktop application",
   "main": "./out/main/index.js",
+  "imports": {
+    "#grammar-files": {
+      "node": "./scripts/grammarFiles.ts",
+      "default": "./src/renderer/src/highlighting/grammarFiles.ts"
+    }
+  },
   "scripts": {
     "build:pty-host": "cargo build --release -p celestite-pty-host",
     "build:pty-host:dev": "cargo build -p celestite-pty-host",
@@ -20,13 +26,14 @@
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-javascript": "^6.2.5",
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.13.1",
     "@codemirror/lint": "^6.9.8",
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
-    "@lezer/highlight": "^1.2.5",
     "@silurus/ooxml": "^0.91.2",
     "@solidjs/web": "^2.0.0",
     "@xterm/addon-fit": "^0.11.0",
@@ -36,7 +43,8 @@
     "mermaid": "^12.4.1",
     "pdfjs-dist": "^6.5.438",
     "postal-mime": "^4.2.1",
-    "solid-js": "^2.0.0"
+    "solid-js": "^2.0.0",
+    "web-tree-sitter": "0.26.9"
   },
   "devDependencies": {
     "@solidjs/vite-plugin": "^3.0.1",
@@ -44,6 +52,7 @@
     "electron": "43.6.0",
     "electron-vite": "^6.0.0",
     "prettier": "^3.9.9",
+    "tree-sitter-wasm": "2.0.5",
     "typescript": "~7.0.2",
     "vite": "^8.3.8"
   }

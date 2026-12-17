@@ -1,4 +1,4 @@
-import { getFileExtension } from "../store/workspace";
+import { getFileExtension } from "../../../shared/languages";
 import { OFFICE_EXTENSIONS } from "./office/officeModel";
 
 export const IMAGE_EXTENSIONS = [

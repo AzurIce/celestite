@@ -369,10 +369,13 @@ class LspServerProcess {
         ]);
         return;
       }
+      case "workspace/semanticTokens/refresh":
+        this.respond(id, null);
+        this.hooks.onNotification(method, params);
+        return;
       case "window/workDoneProgress/create":
       case "client/registerCapability":
       case "client/unregisterCapability":
-      case "workspace/semanticTokens/refresh":
       case "workspace/inlayHint/refresh":
       case "workspace/codeLens/refresh": {
         this.respond(id, null);
@@ -464,6 +467,7 @@ export interface LspManagerEmitter {
 }
 
 const FORWARDED_NOTIFICATIONS = new Set([
+  "workspace/semanticTokens/refresh",
   "textDocument/publishDiagnostics",
   "window/showMessage",
   "window/logMessage",
@@ -1427,6 +1431,7 @@ export class LspManager {
                 workDoneProgress: true,
               },
               workspace: {
+                semanticTokens: { refreshSupport: true },
                 workspaceFolders: true,
                 configuration: true,
                 symbol: {

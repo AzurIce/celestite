@@ -1,3 +1,4 @@
+import { noteExtensions } from "@shared/languages";
 import type { EditorProviderDefinition } from "../workbench/types";
 import { CsvEditor } from "./CsvEditor";
 import { EmlViewer } from "./EmlViewer";
@@ -28,14 +29,14 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     id: "notist",
     label: "Notist",
     role: "default",
-    extensions: ["md", "markdown"],
+    extensions: noteExtensions,
     render: (ctx) => <NotistEditor ctx={ctx} />,
   },
   {
     id: "markdown",
     label: "Markdown",
     role: "option",
-    extensions: ["md", "markdown"],
+    extensions: noteExtensions,
     render: (ctx) => <MarkdownEditor ctx={ctx} />,
   },
   {

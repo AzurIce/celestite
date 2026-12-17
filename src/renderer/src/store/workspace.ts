@@ -172,12 +172,6 @@ export function getDocPath(doc: NoteDocument): string {
   return doc.folder ? `${doc.folder}/${doc.name}` : doc.name;
 }
 
-export function getFileExtension(fileName: string): string {
-  const dot = fileName.lastIndexOf(".");
-  if (dot <= 0 || dot === fileName.length - 1) return "";
-  return fileName.slice(dot + 1).toLowerCase();
-}
-
 export function getParentFolder(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx === -1 ? "" : path.slice(0, idx);
@@ -1911,19 +1905,18 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       }
       return scope;
     });
-    const currentCompDir = settings().notistComponentsDir;
-    const nextCompDir =
-      currentCompDir &&
-      (currentCompDir === oldPath || currentCompDir.startsWith(prefix))
-        ? rewrite(currentCompDir)
-        : currentCompDir;
-
-    if (scopesChanged || nextCompDir !== currentCompDir) {
+    const { notistComponentsDir, pastedImagesDir } = settings();
+    const nextComponents = rewrite(notistComponentsDir);
+    const nextImages = rewrite(pastedImagesDir);
+    if (
+      scopesChanged ||
+      nextComponents !== notistComponentsDir ||
+      nextImages !== pastedImagesDir
+    ) {
       void updateSettings({
         ...(scopesChanged ? { scopes: nextScopes } : {}),
-        ...(nextCompDir !== currentCompDir
-          ? { notistComponentsDir: nextCompDir }
-          : {}),
+        notistComponentsDir: nextComponents,
+        pastedImagesDir: nextImages,
       });
     }
   };

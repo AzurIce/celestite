@@ -73,6 +73,14 @@ const api: CelestiteApi = {
     ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, relFolder),
   statFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_STAT_FILE, relPath),
   readFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, relPath),
+  savePastedImage: (rootPath, folder, mime, bytes) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.FS_SAVE_PASTED_IMAGE,
+      rootPath,
+      folder,
+      mime,
+      bytes,
+    ),
   writeFile: (relPath, content) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_WRITE_FILE, relPath, content),
   createFile: (relPath) =>

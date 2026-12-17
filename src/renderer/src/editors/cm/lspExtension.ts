@@ -12,7 +12,6 @@ import {
 } from "@codemirror/lint";
 import {
   EditorState,
-  RangeSetBuilder,
   StateEffect,
   StateField,
   type ChangeSet,
@@ -20,8 +19,6 @@ import {
   type Text,
 } from "@codemirror/state";
 import {
-  Decoration,
-  type DecorationSet,
   EditorView,
   hoverTooltip,
   keymap,
@@ -53,10 +50,8 @@ import {
   type LspClient,
   type LspTextChange,
 } from "../../lsp/client";
-import {
-  decodeSemanticTokens,
-  semanticTokenToClassName,
-} from "../../lsp/semanticTokens";
+import { semanticHighlighting } from "../../highlighting/semantic";
+import { languageForFile } from "../../../../shared/languages";
 import {
   isNotistVirtualUri,
   parseNotistVirtualUri,
@@ -1204,59 +1199,6 @@ const lspTheme = EditorView.theme({
     backgroundColor: "var(--bg-hover)",
     borderColor: "var(--border-strong)",
   },
-  /* Quiet LSP Semantic Tokens */
-  ".cm-sem-keyword, .cm-sem-modifier": {
-    color: "var(--syn-keyword)",
-    fontWeight: "500",
-  },
-  ".cm-sem-function, .cm-sem-method, .cm-sem-macro": {
-    color: "var(--syn-function)",
-  },
-  ".cm-sem-function.cm-sem-mod-declaration, .cm-sem-method.cm-sem-mod-declaration":
-    {
-      fontWeight: "600",
-    },
-  ".cm-sem-type, .cm-sem-class, .cm-sem-struct, .cm-sem-interface, .cm-sem-enum, .cm-sem-typeParameter":
-    {
-      color: "var(--syn-type)",
-    },
-  ".cm-sem-type.cm-sem-mod-declaration, .cm-sem-struct.cm-sem-mod-declaration":
-    {
-      fontWeight: "600",
-    },
-  ".cm-sem-namespace": {
-    color: "var(--syn-namespace)",
-  },
-  ".cm-sem-parameter": {
-    color: "var(--syn-parameter)",
-  },
-  ".cm-sem-property, .cm-sem-enumMember": {
-    color: "var(--text-primary)",
-  },
-  ".cm-sem-string, .cm-sem-regexp": {
-    color: "var(--syn-string)",
-  },
-  ".cm-sem-path": {
-    color: "var(--syn-path)",
-    textDecoration: "underline",
-    textDecorationStyle: "dotted",
-    textDecorationColor: "var(--border-strong)",
-    textUnderlineOffset: "2px",
-  },
-  ".cm-sem-number": {
-    color: "var(--syn-number)",
-  },
-  ".cm-sem-comment": {
-    color: "var(--syn-comment)",
-    fontStyle: "italic",
-  },
-  ".cm-sem-operator": {
-    color: "var(--syn-operator)",
-  },
-  ".cm-sem-mod-deprecated": {
-    textDecoration: "line-through",
-    opacity: "0.7",
-  },
 });
 
 export function createLspExtension(options: LspExtensionOptions): Extension {
@@ -1273,23 +1215,6 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
   let inflightChange: Promise<void> = Promise.resolve();
   let flushPendingFull: (() => Promise<void>) | null = null;
   let closeActiveOverlay: (() => void) | null = null;
-  let triggerSemanticTokensRefresh: (() => void) | null = null;
-
-  const setSemanticTokensEffect = StateEffect.define<DecorationSet>();
-  const semanticTokensField = StateField.define<DecorationSet>({
-    create: () => Decoration.none,
-    update(prev, tr) {
-      let next = tr.docChanged ? prev.map(tr.changes) : prev;
-      for (const effect of tr.effects) {
-        if (effect.is(setSemanticTokensEffect)) {
-          next = effect.value;
-        }
-      }
-      return next;
-    },
-    provide: (f) => EditorView.decorations.from(f),
-  });
-
   const runCodeActionsAt = async (
     view: EditorView,
     fromOffset: number,
@@ -1421,24 +1346,14 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
         };
 
         if (isVirtualDoc) {
-          void client.ensureStarted(serverId).then(() => {
-            if (!this.destroyed) {
-              triggerSemanticTokensRefresh?.();
-            }
-          });
+          void client.ensureStarted(serverId);
         } else {
-          void client
-            .openDocument(
-              options.server,
-              options.rootPath,
-              options.relPath,
-              () => this.view.state.doc.toString(),
-            )
-            .then(() => {
-              if (!this.destroyed) {
-                triggerSemanticTokensRefresh?.();
-              }
-            });
+          void client.openDocument(
+            options.server,
+            options.rootPath,
+            options.relPath,
+            () => this.view.state.doc.toString(),
+          );
         }
 
         this.unsubDiag = client.subscribeDiagnostics(uri, scheduleDiagnostics);
@@ -1504,97 +1419,6 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     },
   );
 
-  const semanticTokensPlugin = ViewPlugin.fromClass(
-    class {
-      private destroyed = false;
-      private version = 0;
-      private timer: number | null = null;
-
-      constructor(private readonly view: EditorView) {
-        triggerSemanticTokensRefresh = () => {
-          if (!this.destroyed) {
-            this.schedule(0);
-          }
-        };
-        this.schedule(0);
-      }
-
-      update(update: ViewUpdate) {
-        if (!update.docChanged) return;
-        this.version += 1;
-        this.schedule(120);
-      }
-
-      private schedule(delayMs: number) {
-        if (this.timer !== null) {
-          window.clearTimeout(this.timer);
-        }
-        const reqVersion = this.version;
-        this.timer = window.setTimeout(() => {
-          this.timer = null;
-          void this.fetch(reqVersion);
-        }, delayMs);
-      }
-
-      private async fetch(reqVersion: number) {
-        if (this.destroyed) return;
-        const status = client.getStatus(serverId);
-        const legend = status?.capabilities?.semanticTokensProvider?.legend;
-        if (
-          status?.state !== "ready" ||
-          !status.capabilities?.semanticTokensProvider?.full ||
-          !legend
-        ) {
-          return;
-        }
-
-        await flushPendingFull?.();
-        await client.awaitDocumentSynced(serverId, uri);
-        if (this.destroyed || reqVersion !== this.version) return;
-
-        const res = await client.semanticTokensFull(serverId, uri);
-        if (this.destroyed || reqVersion !== this.version || !res) return;
-
-        const decoded = decodeSemanticTokens(res.data, legend);
-        const doc = this.view.state.doc;
-        const ranges: { from: number; to: number; cls: string }[] = [];
-
-        for (const tok of decoded) {
-          const lineNum = tok.line + 1;
-          if (lineNum < 1 || lineNum > doc.lines) continue;
-          const line = doc.line(lineNum);
-          const from = Math.min(line.to, line.from + tok.startChar);
-          const to = Math.min(line.to, from + tok.length);
-          if (to <= from) continue;
-          const cls = semanticTokenToClassName(tok);
-          if (!cls) continue;
-          ranges.push({ from, to, cls });
-        }
-
-        ranges.sort((a, b) =>
-          a.from !== b.from ? a.from - b.from : a.to - b.to,
-        );
-        const builder = new RangeSetBuilder<Decoration>();
-        for (const item of ranges) {
-          builder.add(item.from, item.to, Decoration.mark({ class: item.cls }));
-        }
-
-        this.view.dispatch({
-          effects: setSemanticTokensEffect.of(builder.finish()),
-        });
-      }
-
-      destroy() {
-        this.destroyed = true;
-        triggerSemanticTokensRefresh = null;
-        if (this.timer !== null) {
-          window.clearTimeout(this.timer);
-          this.timer = null;
-        }
-      }
-    },
-  );
-
   const hoverExt = hoverTooltip(
     async (view, pos): Promise<Tooltip | null> => {
       await flushPendingFull?.();
@@ -1624,8 +1448,12 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
     { hoverTime: 320 },
   );
 
+  const language = languageForFile(options.relPath);
   const enableLinkContexts =
-    serverId === "notist" || /\.(?:md|markdown|not)$/i.test(options.relPath);
+    serverId === "notist" ||
+    language === "notist" ||
+    language === "notist_markdown" ||
+    language === "markdown";
 
   const completionSource = async (
     context: CompletionContext,
@@ -2102,10 +1930,14 @@ export function createLspExtension(options: LspExtensionOptions): Extension {
 
   return [
     linter(null),
-    semanticTokensField,
     signatureHelpField,
     syncPlugin,
-    semanticTokensPlugin,
+    semanticHighlighting({
+      client,
+      serverId,
+      uri,
+      flush: () => flushPendingFull?.(),
+    }),
     signatureHelpPlugin,
     hoverExt,
     EditorState.languageData.of(() => [{ autocomplete: completionSource }]),

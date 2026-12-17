@@ -60,6 +60,7 @@ export const IPC_CHANNELS = {
   FS_LIST_DIR: "fs:list-dir",
   FS_STAT_FILE: "fs:stat-file",
   FS_READ_FILE: "fs:read-file",
+  FS_SAVE_PASTED_IMAGE: "fs:save-pasted-image",
   FS_WRITE_FILE: "fs:write-file",
   FS_CREATE_FILE: "fs:create-file",
   FS_CREATE_FOLDER: "fs:create-folder",
@@ -127,7 +128,10 @@ export interface VaultScope {
   path: string;
 }
 
+export type SemanticHighlighting = "off" | "combined" | "full";
+
 export interface WorkspaceSettings {
+  semanticHighlighting: SemanticHighlighting;
   theme: ThemePreference;
   editorFontSize: number;
   markdownMaxWidth: number;
@@ -142,6 +146,8 @@ export interface WorkspaceSettings {
   scopes: VaultScope[];
   /** Vault-relative directory where Notist Web Component scripts are loaded from */
   notistComponentsDir: string;
+  /** Vault-relative folder, or empty to save beside the document. */
+  pastedImagesDir: string;
   /** Load vault-local direnv environment when spawning external LSP servers */
   lspUseDirenv: boolean;
   /** Per-server LSP configuration overrides keyed by server id */
@@ -149,6 +155,7 @@ export interface WorkspaceSettings {
 }
 
 export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
+  semanticHighlighting: "combined",
   theme: "system",
   editorFontSize: 15,
   markdownMaxWidth: 720,
@@ -161,6 +168,7 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   shortcuts: { ...DEFAULT_SHORTCUTS },
   scopes: [],
   notistComponentsDir: "",
+  pastedImagesDir: ".celestite/assets",
   lspUseDirenv: true,
   lspServers: {},
 };
@@ -359,6 +367,12 @@ export interface CelestiteApi {
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
   statFile: (relPath: string) => Promise<FileStatInfo>;
   readFile: (relPath: string) => Promise<string>;
+  savePastedImage: (
+    rootPath: string,
+    folder: string,
+    mime: string,
+    bytes: Uint8Array,
+  ) => Promise<string>;
   writeFile: (relPath: string, content: string) => Promise<void>;
   createFile: (relPath: string) => Promise<void>;
   createFolder: (relPath: string) => Promise<void>;

@@ -1,3 +1,10 @@
+import {
+  getFileExtension,
+  languages,
+  languageForFile,
+  noteExtensions,
+} from "./languages";
+
 export interface LspPosition {
   /** 0-based line number */
   line: number;
@@ -324,7 +331,7 @@ export const DEFAULT_LSP_SERVERS: readonly LspServerConfig[] = [
     name: "Notist",
     command: "notist",
     args: ["lsp"],
-    extensions: ["not", "md", "markdown"],
+    extensions: [...languages.notist.extensions, ...noteExtensions],
     languageId: "notist",
     enabled: true,
     builtIn: true,
@@ -334,7 +341,7 @@ export const DEFAULT_LSP_SERVERS: readonly LspServerConfig[] = [
     name: "rust-analyzer",
     command: "rust-analyzer",
     args: [],
-    extensions: ["rs"],
+    extensions: [...languages.rust.extensions],
     languageId: "rust",
     enabled: true,
     builtIn: true,
@@ -344,7 +351,12 @@ export const DEFAULT_LSP_SERVERS: readonly LspServerConfig[] = [
     name: "TypeScript",
     command: "typescript-language-server",
     args: ["--stdio"],
-    extensions: ["ts", "tsx", "js", "jsx", "mjs", "cjs"],
+    extensions: [
+      ...languages.typescript.extensions,
+      ...languages.tsx.extensions,
+      ...languages.javascript.extensions,
+      ...languages.jsx.extensions,
+    ],
     languageId: "typescript",
     enabled: true,
     builtIn: true,
@@ -354,7 +366,7 @@ export const DEFAULT_LSP_SERVERS: readonly LspServerConfig[] = [
     name: "nil (Nix)",
     command: "nil",
     args: [],
-    extensions: ["nix"],
+    extensions: [...languages.nix.extensions],
     languageId: "nix",
     enabled: true,
     builtIn: true,
@@ -364,7 +376,7 @@ export const DEFAULT_LSP_SERVERS: readonly LspServerConfig[] = [
     name: "Pyright",
     command: "pyright-langserver",
     args: ["--stdio"],
-    extensions: ["py"],
+    extensions: [...languages.python.extensions],
     languageId: "python",
     enabled: true,
     builtIn: true,
@@ -374,58 +386,27 @@ export const DEFAULT_LSP_SERVERS: readonly LspServerConfig[] = [
     name: "clangd",
     command: "clangd",
     args: [],
-    extensions: ["c", "cc", "cpp", "cxx", "h", "hpp"],
+    extensions: [...languages.c.extensions, ...languages.cpp.extensions],
     languageId: "cpp",
     enabled: true,
     builtIn: true,
   },
 ];
 
-const EXTENSION_LANGUAGE_IDS: Record<string, string> = {
-  not: "notist",
-  md: "markdown",
-  markdown: "markdown",
-  rs: "rust",
-  ts: "typescript",
-  tsx: "typescriptreact",
-  js: "javascript",
-  jsx: "javascriptreact",
-  mjs: "javascript",
-  cjs: "javascript",
-  nix: "nix",
-  py: "python",
-  c: "c",
-  h: "c",
-  cc: "cpp",
-  cpp: "cpp",
-  cxx: "cpp",
-  hpp: "cpp",
-  json: "json",
-  toml: "toml",
-  yaml: "yaml",
-  yml: "yaml",
-  go: "go",
-  css: "css",
-  html: "html",
-};
-
-export function getExtensionFromPath(relPath: string): string {
-  const slash = Math.max(relPath.lastIndexOf("/"), relPath.lastIndexOf("\\"));
-  const fileName = slash >= 0 ? relPath.slice(slash + 1) : relPath;
-  const dot = fileName.lastIndexOf(".");
-  if (dot <= 0 || dot === fileName.length - 1) return "";
-  return fileName.slice(dot + 1).toLowerCase();
-}
-
 export function getLspLanguageId(
   relPath: string,
   server: Pick<LspServerConfig, "id" | "languageId">,
 ): string {
-  const ext = getExtensionFromPath(relPath);
-  if (server.id === "notist") {
-    return "notist";
+  // A grammar id (e.g. c_sharp) is not the server's protocol id. Only
+  // built-ins with multiple language modes need to infer it from the file.
+  const id = languageForFile(relPath);
+  if (server.id === "typescript") {
+    if (id === "jsx") return "javascriptreact";
+    if (id === "tsx") return "typescriptreact";
+    if (id === "javascript") return "javascript";
   }
-  return EXTENSION_LANGUAGE_IDS[ext] ?? server.languageId;
+  if (server.id === "clangd" && id === "c") return "c";
+  return server.languageId;
 }
 
 export function resolveLspTextSyncKind(
@@ -533,7 +514,7 @@ export function findMatchingLspServer(
   relPath: string,
   overrides?: Record<string, LspServerOverride>,
 ): LspServerConfig | null {
-  const ext = getExtensionFromPath(relPath);
+  const ext = getFileExtension(relPath);
   if (!ext) return null;
   const configs = resolveLspServerConfigs(overrides);
   for (const config of configs) {

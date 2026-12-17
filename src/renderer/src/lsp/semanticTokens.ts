@@ -36,7 +36,13 @@ export function decodeSemanticTokens(
     const typeIdx = data[i + 3];
     const modBits = data[i + 4];
 
-    if (deltaLine < 0 || deltaStart < 0) continue;
+    if (
+      !Number.isSafeInteger(deltaLine) ||
+      !Number.isSafeInteger(deltaStart) ||
+      deltaLine < 0 ||
+      deltaStart < 0
+    )
+      continue;
 
     if (deltaLine > 0) {
       line += deltaLine;
@@ -45,13 +51,18 @@ export function decodeSemanticTokens(
       startChar += deltaStart;
     }
 
-    if (length <= 0) continue;
+    if (
+      !Number.isSafeInteger(length) ||
+      length <= 0 ||
+      !Number.isSafeInteger(typeIdx)
+    )
+      continue;
     const type = tokenTypes[typeIdx];
-    if (!type) continue;
+    if (typeof type !== "string" || !type) continue;
 
     const modifiers: string[] = [];
-    if (modBits > 0 && tokenModifiers.length > 0) {
-      for (let bit = 0; bit < tokenModifiers.length; bit++) {
+    if (Number.isSafeInteger(modBits) && modBits > 0) {
+      for (let bit = 0; bit < Math.min(32, tokenModifiers.length); bit++) {
         if ((modBits & (1 << bit)) !== 0) {
           modifiers.push(tokenModifiers[bit]);
         }
@@ -62,18 +73,4 @@ export function decodeSemanticTokens(
   }
 
   return result;
-}
-
-/**
- * Maps a decoded semantic token to quiet CSS class names styled in `theme.ts`.
- */
-export function semanticTokenToClassName(token: DecodedSemanticToken): string {
-  const safeType = token.type.replace(/[^a-zA-Z0-9_-]/g, "");
-  if (!safeType) return "";
-  let cls = `cm-sem-${safeType}`;
-  for (const mod of token.modifiers) {
-    const safeMod = mod.replace(/[^a-zA-Z0-9_-]/g, "");
-    if (safeMod) cls += ` cm-sem-mod-${safeMod}`;
-  }
-  return cls;
 }

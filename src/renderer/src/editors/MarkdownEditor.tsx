@@ -1,4 +1,3 @@
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -8,8 +7,11 @@ import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getDocPath, isDocDirty } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
+import { syntaxLanguage } from "../highlighting/syntax";
+import { semanticMode } from "../highlighting/semantic";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
-import type { TextMetrics } from "./cm/extensions";
+import { createImagePasteExtension } from "./cm/imagePaste";
+import { markdownEditing, type TextMetrics } from "./cm/extensions";
 import {
   createLspExtension,
   gotoLspDefinitionAtOffset,
@@ -27,7 +29,8 @@ interface MarkdownEditorProps {
 }
 
 const baseMarkdownExtensions = [
-  markdown({ base: markdownLanguage }),
+  markdownEditing,
+  syntaxLanguage.of("markdown"),
   EditorView.lineWrapping,
   markdownEditorTheme,
 ];
@@ -140,11 +143,21 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }),
   );
 
+  const imagePaste = createImagePasteExtension(
+    props.ctx.workspace,
+    docPath,
+    (message) => lspClient.flashStatusNotice(message),
+  );
+  const mode = createMemo(
+    () => props.ctx.workspace.settings().semanticHighlighting,
+  );
   const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
 
   const extensions = createMemo(() => {
     const size = tabSize();
     return [
+      semanticMode.of(mode()),
+      imagePaste,
       ...baseMarkdownExtensions,
       createMarkdownLinkNavigationExtension(navigateLink),
       previewExtension(),

@@ -1,5 +1,5 @@
 import type { FileStatInfo } from "@shared/ipc";
-import { getFileExtension } from "../../store/workspace";
+import { getFileExtension } from "../../../../shared/languages";
 
 export type OfficeFormat = "docx" | "pptx" | "xlsx";
 

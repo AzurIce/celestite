@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { getFileExtension } from "../store/workspace";
+import { getFileExtension } from "../../../shared/languages";
 import { FileIcon, FolderIcon } from "./Icons";
 
 interface FileIconProps {
@@ -260,6 +260,8 @@ type IconRenderer = () => JSX.Element;
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
   md: () => <FileMarkdownIcon />,
   markdown: () => <FileMarkdownIcon />,
+  nmd: () => <FileMarkdownIcon />,
+  notmd: () => <FileMarkdownIcon />,
   pdf: () => <FilePdfIcon />,
   docx: () => <FileDocxIcon />,
   pptx: () => <FilePptxIcon />,

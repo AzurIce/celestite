@@ -127,6 +127,8 @@ describe("parseEditorLink", () => {
       "notes/Other",
       "notes/Other.md",
       "notes/Other.markdown",
+      "notes/Other.nmd",
+      "notes/Other.notmd",
       "notes/Other.not",
     ]);
   });

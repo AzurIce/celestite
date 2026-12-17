@@ -2,15 +2,17 @@ import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createMemo, onSettled, Show } from "solid-js";
+import { languageForFile } from "@shared/languages";
 import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getDocPath, isDocDirty } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
+import { semanticMode } from "../highlighting/semantic";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import {
   createCodeEditorExtensions,
-  resolveLanguageExtension,
+  fileEditorExtensions,
   type TextMetrics,
 } from "./cm/extensions";
 import { createLspExtension } from "./cm/lspExtension";
@@ -31,8 +33,6 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
 
   const lspClient = getLspClient();
 
-  const docName = createMemo(() => props.ctx.doc()?.name ?? "");
-
   const docPath = createMemo(() => {
     const doc = props.ctx.doc();
     return doc ? getDocPath(doc) : "";
@@ -43,10 +43,10 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     Boolean(props.ctx.doc()?.readOnly || props.ctx.doc()?.virtualUri),
   );
 
-  const langExtensions = createMemo(() => {
-    const name = docName();
-    return name ? resolveLanguageExtension(name) : [];
-  });
+  const language = createMemo(() =>
+    languageForFile(docPath(), props.ctx.doc()?.content),
+  );
+  const langExtensions = createMemo(() => fileEditorExtensions(language()));
 
   const lspServer = createMemo(
     () => {
@@ -103,6 +103,9 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
   });
 
   const wordWrap = createMemo(() => props.ctx.workspace.settings().wordWrap);
+  const mode = createMemo(
+    () => props.ctx.workspace.settings().semanticHighlighting,
+  );
   const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
 
   const extensions = createMemo(() => {
@@ -110,6 +113,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
     const readOnlyExt = isReadOnly() ? [EditorState.readOnly.of(true)] : [];
     const size = tabSize();
     return [
+      semanticMode.of(mode()),
       ...baseCodeExtensions,
       ...langExtensions(),
       ...wrap,

@@ -1,37 +1,5 @@
-import { HighlightStyle } from "@codemirror/language";
 import { Prec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
-
-/**
- * Quiet paper & graphite highlight style aligned with Celestite's achromatic UI.
- * Uses contrast, weight, and subtle opacity steps rather than loud syntax hues.
- */
-export const celestiteHighlightStyle = HighlightStyle.define([
-  { tag: t.heading, color: "var(--text-primary)", fontWeight: "500" },
-  { tag: t.strong, color: "var(--text-primary)", fontWeight: "600" },
-  { tag: t.emphasis, color: "var(--text-primary)", fontStyle: "italic" },
-  {
-    tag: t.strikethrough,
-    color: "var(--text-muted)",
-    textDecoration: "line-through",
-  },
-  { tag: t.link, color: "var(--text-primary)", textDecoration: "underline" },
-  { tag: t.url, color: "var(--text-muted)" },
-  {
-    tag: [t.processingInstruction, t.punctuation, t.meta],
-    color: "var(--text-muted)",
-  },
-  { tag: [t.comment, t.quote], color: "var(--text-muted)" },
-  { tag: [t.monospace, t.string], color: "var(--text-secondary)" },
-  {
-    tag: [t.keyword, t.operatorKeyword, t.modifier],
-    color: "var(--text-primary)",
-    fontWeight: "500",
-  },
-  { tag: [t.number, t.bool, t.atom], color: "var(--text-secondary)" },
-  { tag: [t.variableName, t.propertyName], color: "var(--text-primary)" },
-]);
 
 /**
  * Shared CodeMirror 6 base theme bound directly to Celestite CSS tokens.

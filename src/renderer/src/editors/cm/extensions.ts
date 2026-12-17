@@ -12,13 +12,19 @@ import {
   isolateHistory,
 } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { htmlLanguage } from "@codemirror/lang-html";
+import {
+  javascriptLanguage,
+  jsxLanguage,
+  typescriptLanguage,
+  tsxLanguage,
+} from "@codemirror/lang-javascript";
 import {
   bracketMatching,
   foldGutter,
   foldKeymap,
   indentOnInput,
   indentUnit,
-  syntaxHighlighting,
 } from "@codemirror/language";
 import {
   highlightSelectionMatches,
@@ -45,8 +51,10 @@ import {
   rectangularSelection,
   tooltips,
 } from "@codemirror/view";
-import { getFileExtension } from "../../store/workspace";
-import { celestiteBaseTheme, celestiteHighlightStyle } from "./theme";
+import type { LanguageId } from "../../../../shared/languages";
+import { syntaxHighlighting, syntaxLanguage } from "../../highlighting/syntax";
+import { highlightTheme } from "../../highlighting/theme";
+import { celestiteBaseTheme } from "./theme";
 
 /**
  * Marks transactions applied from another split pane so local `onChange`
@@ -162,22 +170,14 @@ export interface TextMetrics {
 }
 
 /**
- * Extension point for future LSP clients (diagnostics, completion, hover, goto-def).
- * Any language service simply attaches a CM6 Extension onto the shared editor surface.
- */
-export type LanguageServiceExtensionFactory = (doc: {
-  id: string;
-  path: string;
-}) => Extension;
-
-/**
  * Core editing extensions shared identically across all CM6-based editors
  * (Markdown Live Preview, Plain Text / Code, and future language editors).
  */
 export function createCoreTextExtensions(): Extension[] {
   return [
     celestiteBaseTheme,
-    syntaxHighlighting(celestiteHighlightStyle, { fallback: true }),
+    highlightTheme,
+    syntaxHighlighting,
     tooltips({ parent: document.body }),
     history(),
     drawSelection(),
@@ -221,16 +221,27 @@ export function createCodeEditorExtensions(): Extension[] {
   ];
 }
 
-/**
- * Resolves a Lezer language grammar extension by filename.
- * Easily extended as more language packages (TS, Rust, JSON, Notist) are added.
- */
-export function resolveLanguageExtension(fileName: string): Extension[] {
-  const ext = getFileExtension(fileName);
-  if (ext === "md" || ext === "markdown") {
-    return [markdown({ base: markdownLanguage })];
-  }
-  return [];
+// Lezer still provides folding, smart indentation and the Markdown preview's
+// syntax tree. It doesn't emit colors. Tree-sitter owns all lexical highlighting.
+export const markdownEditing = markdown({ base: markdownLanguage });
+
+const editing: Partial<Record<LanguageId, Extension>> = {
+  markdown: markdownEditing,
+  notist_markdown: markdownEditing,
+  notist: EditorState.languageData.of(() => [
+    { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } },
+  ]),
+  html: htmlLanguage,
+  javascript: javascriptLanguage,
+  jsx: jsxLanguage,
+  typescript: typescriptLanguage,
+  tsx: tsxLanguage,
+};
+
+export function fileEditorExtensions(
+  language: LanguageId | undefined,
+): Extension[] {
+  return language ? [syntaxLanguage.of(language), editing[language] ?? []] : [];
 }
 
 export function computeTextMetrics(state: EditorState): TextMetrics {

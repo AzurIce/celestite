@@ -8,6 +8,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig } from "electron-vite";
+import { grammarPlugin } from "./scripts/grammarPlugin";
 import solid from "@solidjs/vite-plugin";
 
 const OOXML_WASM_FILES = [
@@ -106,12 +107,16 @@ export default defineConfig({
     },
   },
   renderer: {
+    // The first import comes from a lazy worker. Discover it at startup so
+    // opening the first text editor does not trigger a dev-server reload.
+    optimizeDeps: { include: ["web-tree-sitter"] },
+    worker: { format: "es" },
     resolve: {
       alias: {
         "@renderer": resolve("src/renderer/src"),
         "@shared": resolve("src/shared"),
       },
     },
-    plugins: [solid(), copyPdfJsAssets(), copyOoxmlAssets()],
+    plugins: [solid(), grammarPlugin(), copyPdfJsAssets(), copyOoxmlAssets()],
   },
 });
