@@ -48,6 +48,14 @@ fn greet(name: String) -> Inline { [Hello **world** #text(name)!] }
 | 代码和配置 | `rust`、`go`、`java`、`c++`、`c#`、`json`、`yaml`、`nix` | YAML 的 `run` 脚本和 Nix 的构建脚本使用 Bash                                              |
 | 文档和数据 | `md`、`not`、`typst`、`tex`、`sql`、`csv`、`xml`         | XML 中的样式和脚本、LaTeX 的 minted 代码块可单独着色                                      |
 
+### Notist 注解与注释
+
+`@!` 在行首标记文档注解，`@` 标记元素注解。支持 `@Wide`、`@meta.Tag("rust")`、`@Agent { human: true }`、`@Data { id: "intro" }` 和 `@{ id: "intro" }`，也可以写成 `@Wide@Tag("a")**正文**`。标记符、类型路径和字段名分别使用 `attribute`、`type` 和 `property` 捕获。邮箱、`中文@Tag(1)` 和普通的 `联系 @Alice` 保留正文样式。
+
+Markdown 正文、链接和行内代码中的 `//`、`/*` 保留字面含义。Notist 代码中的行注释、嵌套块注释和除法由语法扫描器识别。这些规则同样适用于 `.not` 中的 Markdown 内容字面量。
+
+跳转到 `#片段` 时优先使用语言服务器。离线时，`client.ts` 复用语法 Worker，由 `notistAnchors.ts` 查找块级 `@{ id: "片段" }` 或 `@Data { id: "片段" }`，跳到注解指向的内容。文档元数据、具名结构体、嵌套字段和代码示例里的 `id` 都不会占用锚点。没有显式 ID 时继续查找 Markdown 标题。
+
 ## 语言资源
 
 [Zed 的内置语言](https://github.com/zed-industries/zed/blob/main/crates/languages/src/lib.rs)和[语言扩展](https://zed.dev/docs/extensions/languages)都通过[语言注册表](https://github.com/zed-industries/zed/blob/main/crates/language/src/language_registry.rs)按需加载。Celestite 把已注册的语法随应用发布，打开文件和代码块时只读取用到的本地资源。语法高亮不会联网安装扩展或语言服务器。
@@ -64,7 +72,7 @@ fn greet(name: String) -> Inline { [Hello **world** #text(name)!] }
 `src/renderer/src/highlighting/` 内各模块按以下方式协作。
 
 1. `syntax.ts` 将每个挂载中的 CodeMirror 视图绑定到一个会话。打开时发送文档行，随后只发送变更和视口。每个会话最多有一个请求在途，期间的输入合并为一个 `ChangeSet`。已有颜色随文本移动，过期回复被丢弃。关闭视图会释放相应语法树。
-2. `protocol.ts` 定义消息，`worker.ts` 管理会话。`grammars.ts` 首次用到语言时初始化解析器，编译并缓存查询。解析器和编译后的查询可跨文档共享，各视图的树相互独立。
+2. `protocol.ts` 定义消息，`client.ts` 管理 Worker 的启动和空闲回收，分发高亮会话与锚点查找的响应。`worker.ts` 维护会话对应的文档。`grammars.ts` 首次用到语言时初始化解析器，编译并缓存查询。解析器和编译后的查询可跨文档共享，各视图的树相互独立。
 3. `document.ts` 按从右到左的顺序应用编辑，复用旧树执行[增量解析](https://tree-sitter.github.io/tree-sitter/using-parsers/3-advanced-parsing.html)。根树保留全文上下文，`ranges.ts` 合并相近的可见区域，跳过折叠区间的大段隐藏文本，高亮查询只覆盖可见区域和少量预取范围。Markdown 行内扫描器需要查看分隔符前后的字符，修改过的段落或表格单元格会重新解析。移出视口的注入树会释放。
 4. `injections.ts` 读取 `injections.scm` 的内容和语言捕获，使用原文的 `includedRanges` 递归解析。范围可以不连续，例如引用前缀和 JS 模板插值仍属于外层语言。遇到循环或嵌套超过 24 层时停止深入。内嵌语言加载或解析失败时保留其他语言的颜色。
 5. `highlights.scm` 提供[语法捕获](https://tree-sitter.github.io/tree-sitter/3-syntax-highlighting.html)。JS 和 TS 家族还通过 `captures.ts` 读取 `locals.scm`，判断内置名称是否被局部声明遮蔽。`tokens.ts` 把捕获和 LSP 类型映射到同一组样式，按点号逐级回退，例如 `function.method` 使用 `function`。`theme.ts` 使用现有主题变量生成 CodeMirror 标记。
@@ -81,7 +89,7 @@ CodeMirror 和 `web-tree-sitter` 的节点、编辑和范围使用 UTF-16 偏移
 
 ## 更新语法
 
-本项目直接使用 [tree-sitter-notist](https://github.com/AzurIce/tree-sitter-notist) 的三套生成语法和查询。对应的 WASM、`highlights.scm`、`injections.scm`、许可证及 `REVISION` 保存在 `src/renderer/src/highlighting/notist/`。更新前确保三个语法目录中的 `src/parser.c` 都与源语法一致。使用支持 WASM 构建的 Tree-sitter CLI（已验证 0.26.11）及 WASI SDK 运行以下命令。
+本项目直接使用 [tree-sitter-notist](https://github.com/AzurIce/tree-sitter-notist) 的三套语法和查询。对应的 WASM、`highlights.scm`、`injections.scm`、许可证及上游版本 `REVISION` 保存在 `src/renderer/src/highlighting/notist/`。更新前确保三个语法目录中的 `src/parser.c` 都与源语法一致。使用支持 WASM 构建的 Tree-sitter CLI（已验证 0.26.11）及 WASI SDK 运行以下命令。
 
 ```sh
 scripts/update-notist-grammar.sh ../tree-sitter-notist

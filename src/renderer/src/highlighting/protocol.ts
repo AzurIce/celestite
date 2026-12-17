@@ -17,3 +17,9 @@ export type HighlightRequest =
 
 export type HighlightReply =
   { id: number; tokens: Highlight[] } | { id: number; error: string };
+
+export type SyntaxRequest =
+  | HighlightRequest
+  | { id: number; type: "anchor"; content: string; anchor: string };
+
+export type SyntaxReply = HighlightReply | { id: number; line: number | null };

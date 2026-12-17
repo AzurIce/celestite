@@ -135,37 +135,56 @@ describe("parseEditorLink", () => {
 });
 
 describe("findAnchorLine", () => {
-  test("finds Markdown heading slugs and literal heading text", () => {
+  test("finds Markdown heading slugs and literal heading text", async () => {
     const content = ["Intro", "", "## Hello World", "", "### 中文 标题"].join(
       "\n",
     );
-    expect(findAnchorLine(content, "hello-world")).toBe(2);
-    expect(findAnchorLine(content, "Hello World")).toBe(2);
-    expect(findAnchorLine(content, "中文-标题")).toBe(4);
+    expect(await findAnchorLine(content, "hello-world")).toBe(2);
+    expect(await findAnchorLine(content, "Hello World")).toBe(2);
+    expect(await findAnchorLine(content, "中文-标题")).toBe(4);
   });
 
-  test("finds Notist explicit id anchors in modern @{} / @Type{} and legacy @() syntax", () => {
-    const modern = ['@{ id: "sec" }', "## Target Section", "", "Details"].join(
-      "\n",
+  test("finds direct Data IDs across multiline annotations and stacked attributes", async () => {
+    const content = [
+      "## Target",
+      '@!{ id: "target" }',
+      '@meta.Section { id: "target" }',
+      '@(id: "target")',
+      "```nmd",
+      '@{ id: "target" }',
+      "```",
+      '@Data { nested: Data { id: "target" } }',
+      "Paragraph",
+      "@Data {",
+      '  title: "a closing } in a string",',
+      '  id: "target",',
+      "}",
+      "@Wide",
+      '@Tag("note")',
+      "",
+      "## Actual target",
+    ].join("\r\n");
+    expect(await findAnchorLine(content, "target")).toBe(16);
+    expect(await findAnchorLine('lead\n@{ id: "中文" }\n# 标题', "中文")).toBe(
+      2,
     );
-    expect(findAnchorLine(modern, "sec")).toBe(1);
     expect(
-      findAnchorLine('@{ id: "inline" } ## Inline Heading', "inline"),
-    ).toBe(0);
-    expect(
-      findAnchorLine(
-        '@Section { class: "lead", id: "typed" }\n## Typed Heading',
-        "typed",
-      ),
+      await findAnchorLine('lead\n@{ id: "section" } #para[body]', "section"),
     ).toBe(1);
+    expect(
+      await findAnchorLine('lead\n@Data { "id": r#"a-b"# }\n# Target', "a-b"),
+    ).toBe(2);
+  });
 
-    const legacy = ['@(id: "sec")', "## Target Section", "", "Details"].join(
-      "\n",
-    );
-    expect(findAnchorLine(legacy, "sec")).toBe(1);
-    expect(findAnchorLine('@(id: "inline") ## Inline Heading', "inline")).toBe(
-      0,
-    );
+  test("document metadata, typed fields, inline code and removed syntax do not claim IDs", async () => {
+    const content = [
+      '@!{ id: "section" }',
+      '@Agent { id: "section" }',
+      '@(id: "section")',
+      'literal `@{ id: "section" }`',
+      "## Section",
+    ].join("\n");
+    expect(await findAnchorLine(content, "section")).toBe(4);
   });
 });
 

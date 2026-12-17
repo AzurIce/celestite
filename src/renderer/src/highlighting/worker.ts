@@ -1,10 +1,11 @@
 import { ChangeSet, Text } from "@codemirror/state";
 import { SyntaxDocument } from "./document";
-import type { HighlightRequest, HighlightReply } from "./protocol";
+import { notistAnchorLine } from "./notistAnchors";
+import type { SyntaxRequest, SyntaxReply } from "./protocol";
 
 const documents = new Map<number, SyntaxDocument>();
 
-self.onmessage = async (event: MessageEvent<HighlightRequest>) => {
+self.onmessage = async (event: MessageEvent<SyntaxRequest>) => {
   const request = event.data;
   const { id } = request;
   if (request.type === "close") {
@@ -14,6 +15,11 @@ self.onmessage = async (event: MessageEvent<HighlightRequest>) => {
   }
 
   try {
+    if (request.type === "anchor") {
+      const line = await notistAnchorLine(request.content, request.anchor);
+      self.postMessage({ id, line } satisfies SyntaxReply);
+      return;
+    }
     if (request.type === "open") {
       documents.set(
         id,
@@ -26,10 +32,10 @@ self.onmessage = async (event: MessageEvent<HighlightRequest>) => {
       document.apply(ChangeSet.fromJSON(request.changes));
     const tokens = await document.highlight(request.viewports);
     if (documents.has(id))
-      self.postMessage({ id, tokens } satisfies HighlightReply);
+      self.postMessage({ id, tokens } satisfies SyntaxReply);
   } catch (error) {
     documents.get(id)?.dispose();
     documents.delete(id);
-    self.postMessage({ id, error: String(error) } satisfies HighlightReply);
+    self.postMessage({ id, error: String(error) } satisfies SyntaxReply);
   }
 };

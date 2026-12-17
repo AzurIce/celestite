@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { WorkspaceState } from "../../store/workspace";
+import { lookupNotistAnchor } from "../../highlighting/client";
 
 import { noteExtensions, languages } from "../../../../shared/languages";
 
@@ -318,38 +319,19 @@ function stripInlineMarkdown(value: string): string {
     .trim();
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Finds a 0-based line for Markdown heading slugs and Notist `@{ id: ... }` / `@Type { id: ... }` / `@(id: ...)` anchors. */
-export function findAnchorLine(content: string, anchor: string): number {
+/** Resolve explicit Notist Data IDs first, then Markdown heading slugs. */
+export async function findAnchorLine(
+  content: string,
+  anchor: string,
+): Promise<number> {
   const decodedAnchor = decodeLinkComponent(anchor) ?? anchor;
   if (!decodedAnchor) return 0;
-
-  const lines = content.split(/\r?\n/);
-  const escapedAnchor = escapeRegExp(decodedAnchor);
-  const idPatterns = [
-    // Modern `@{ ... id: "sec" ... }` or `@Type { ... id: "sec" ... }`
-    new RegExp(
-      `@(?:[A-Za-z_][\\w.]*\\s*)?\\{[^}]*\\bid\\s*:\\s*(["']?)${escapedAnchor}\\1(?=\\s*[,}])[^}]*\\}`,
-      "i",
-    ),
-    // Legacy `@(id: "sec")`
-    new RegExp(`@\\(\\s*id\\s*:\\s*(["']?)${escapedAnchor}\\1\\s*\\)`, "i"),
-  ];
-  for (let i = 0; i < lines.length; i += 1) {
-    const matched = idPatterns.find((pattern) => pattern.test(lines[i]));
-    if (!matched) continue;
-    const remainder = lines[i].replace(matched, "").trim();
-    if (remainder) return i;
-    let targetLine = i + 1;
-    while (targetLine < lines.length && !lines[targetLine].trim()) {
-      targetLine += 1;
-    }
-    return targetLine < lines.length ? targetLine : i;
+  if (content.includes("@") && content.includes("id")) {
+    const line = await lookupNotistAnchor(content, decodedAnchor);
+    if (line !== null) return line;
   }
 
+  const lines = content.split(/\r?\n/);
   const wantedSlug = slugifyAnchor(decodedAnchor);
   const seenSlugs = new Map<string, number>();
   for (let i = 0; i < lines.length; i += 1) {
@@ -599,7 +581,7 @@ export async function openEditorLink(
     }
   }
 
-  const line = link.anchor ? findAnchorLine(content, link.anchor) : 0;
+  const line = link.anchor ? await findAnchorLine(content, link.anchor) : 0;
   if (options.workspace.rootPath() !== rootPath) return false;
   options.openLocation(resolved.path, line, 0);
   return true;

@@ -1,7 +1,44 @@
 import { ChangeSet } from "@codemirror/state";
 import { expect, test } from "bun:test";
+import { lookupNotistAnchor, openHighlightSession } from "./client";
 import type { HighlightRequest, HighlightReply } from "./protocol";
 import type { Highlight } from "./tokens";
+
+test("one-shot Data ID lookups do not replace an active syntax session", async () => {
+  const source = "@Wide**text**";
+  const range = [{ from: 0, to: source.length }];
+  let receive: (reply: HighlightReply) => void;
+  const first = new Promise<HighlightReply>((resolve) => {
+    receive = resolve;
+  });
+  const session = openHighlightSession(
+    "notist_markdown",
+    [source],
+    range,
+    (reply) => receive(reply),
+  );
+  try {
+    const [initial, line, missing] = await Promise.all([
+      first,
+      lookupNotistAnchor('@Data { id: "intro" }\n## Intro', "intro"),
+      lookupNotistAnchor('@!{ id: "doc" }\n## Title', "doc"),
+    ]);
+    expect(line).toBe(1);
+    expect(missing).toBeNull();
+    expect("tokens" in initial && initial.tokens).toContainEqual({
+      from: 1,
+      to: 5,
+      kind: "type",
+    });
+    const next = new Promise<HighlightReply>((resolve) => {
+      receive = resolve;
+    });
+    session.update(range);
+    expect(await next).toEqual(initial);
+  } finally {
+    session.close();
+  }
+});
 
 test("real Worker isolates split panes across open, delta, scroll and close", async () => {
   const worker = new Worker(new URL("./worker.ts", import.meta.url), {
