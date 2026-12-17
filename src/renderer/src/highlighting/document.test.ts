@@ -112,6 +112,73 @@ for (const language of ["notist_markdown", "markdown"] as const) {
   });
 }
 
+test("Notist links keep URL highlighting inside the parentheses and preserve following prose", async () => {
+  const url = "https://github.com/AzurIce/notist-components";
+  const source = `- 参考官方组件库 [notist-components](${url})：KaTeX、Typst、Mermaid、语法铁路图）。 **后文** #badge(42)`;
+  const tokens = await parse("notist_markdown", source);
+  const start = source.indexOf(url);
+  expect(tokens.filter((t) => t.kind === "url")).toEqual([
+    { from: start, to: start + url.length, kind: "url" },
+  ]);
+  expect(tokens.some((t) => t.kind === "comment")).toBeFalse();
+  expect(labels(source, tokens)).toContainEqual(["**后文**", "strong"]);
+  expect(labels(source, tokens)).toContainEqual(["badge", "function"]);
+});
+
+test("slashes in Markdown content stay literal in images, code spans and nested Notist bodies", async () => {
+  for (const [language, source, url] of [
+    [
+      "notist_markdown",
+      '![图](//cdn.example.org/a.png "标题") 和 `https://example.org` // 正文 **结束**',
+      "//cdn.example.org/a.png",
+    ],
+    [
+      "notist_markdown",
+      "#panel[链接 [文档](http://example.org/a_(b)) **结束**]",
+      "http://example.org/a_(b)",
+    ],
+    [
+      "notist_markdown",
+      "https://example.org 和 <https://example.org> **结束**",
+      "<https://example.org>",
+    ],
+    [
+      "notist",
+      "fn page() -> Inline { [链接 [文档](https://example.org) **结束**] }",
+      "https://example.org",
+    ],
+  ] as const) {
+    const tokens = labels(source, await parse(language, source));
+    expect(tokens).toContainEqual([url, "url"]);
+    expect(tokens.some(([, kind]) => kind === "comment")).toBeFalse();
+    expect(tokens).toContainEqual(["**结束**", "strong"]);
+  }
+});
+
+test("Notist expressions still distinguish comments and division in Markdown", async () => {
+  const source = "#sum(12 /* 外 /* 内 */ 注释 */ / 2, // note\n  3)";
+  const tokens = labels(source, await parse("notist_markdown", source));
+  expect(tokens).toContainEqual(["/* 外 /* 内 */ 注释 */", "comment"]);
+  expect(tokens).toContainEqual(["// note", "comment"]);
+  expect(tokens).toContainEqual(["/", "operator"]);
+  expect(tokens).toContainEqual(["3", "number"]);
+});
+
+test("comments are recognized inside Notist imports and let bindings but end with the code context", async () => {
+  const source = [
+    '#import "lib.not" as lib // 导入',
+    "",
+    "#show({let x /* 绑定 */ = 42; x}) // 正文 **后文**",
+  ].join("\n");
+  const tokens = labels(source, await parse("notist_markdown", source));
+  expect(tokens.filter(([, kind]) => kind === "comment")).toEqual([
+    ["// 导入", "comment"],
+    ["/* 绑定 */", "comment"],
+  ]);
+  expect(tokens).toContainEqual(["show", "function"]);
+  expect(tokens).toContainEqual(["**后文**", "strong"]);
+});
+
 test("standalone .not handles nested comments, Unicode identifiers, paths and injected Markdown", async () => {
   const comment = "/* 🍊\n /* nested */ */";
   const source =
@@ -319,16 +386,48 @@ test("generic .not identifiers don't mask the color of qualified calls or types"
 });
 
 test("Notist document and element annotations use inline syntax without a server", async () => {
-  const source = '@!Page { title: "Test" }\n\n@{ width: 320 } ![alt](img.png)';
+  const source = [
+    "@!meta.Page {",
+    '  title: "Test",',
+    '  cover: p"./cover.png",',
+    "}",
+    '@Data { id: "intro" }',
+    "# Heading",
+    "",
+    "@{ width: 320 } ![alt](img.png)",
+    "",
+    "中文@Bob(lead) foo@bar.com @Alice and @!Nope(1)",
+    "",
+    '正文，@Wide@Tag("a")@{ class: "hi" }**重点**',
+  ].join("\n");
   const tokens = labels(source, await parse("notist_markdown", source));
+  expect(
+    tokens.filter(([, kind]) => kind === "type").map(([name]) => name),
+  ).toEqual(["meta.Page", "Data", "Wide", "Tag"]);
   for (const item of [
-    ["Page", "type"],
+    ["@!", "parameter"],
+    ["@", "parameter"],
     ["title", "property"],
+    ['p"./cover.png"', "path"],
+    ["id", "property"],
+    ["Heading", "title"],
     ["width", "property"],
     ["320", "number"],
     ["img.png", "url"],
+    ["class", "property"],
+    ["**重点**", "strong"],
   ])
     expect(tokens).toContainEqual(item);
+});
+
+test("annotations and links in .not content literals use the Markdown grammar", async () => {
+  const source =
+    'fn demo() -> Inline { [@Wide@Tag("x")**note** [docs](https://example.org) 结束] }';
+  const tokens = labels(source, await parse("notist", source));
+  expect(tokens).toContainEqual(["Wide", "type"]);
+  expect(tokens).toContainEqual(["Tag", "type"]);
+  expect(tokens).toContainEqual(["https://example.org", "url"]);
+  expect(tokens.some(([, kind]) => kind === "comment")).toBeFalse();
 });
 
 test("non-Markdown injections include regex quantifiers and shell snippets", async () => {
