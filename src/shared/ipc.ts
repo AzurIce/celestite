@@ -38,7 +38,16 @@ export type {
   VaultRailVaultItem,
 };
 
+export type SlidesState =
+  | { status: "idle"; error?: string }
+  | { status: "starting"; path: string }
+  | { status: "running"; path: string; url: string; error?: string };
+
 export const IPC_CHANNELS = {
+  SLIDES_START: "slides:start",
+  SLIDES_STOP: "slides:stop",
+  SLIDES_OPEN: "slides:open",
+  SLIDES_STATE: "slides:state",
   PING: "app:ping",
   GET_VERSIONS: "app:get-versions",
   APP_CLOSE_REQUESTED: "app:close-requested",
@@ -332,6 +341,10 @@ export interface WorkspaceChangeEvent {
 }
 
 export interface CelestiteApi {
+  startSlides: (path: string) => Promise<void>;
+  stopSlides: () => Promise<void>;
+  openSlides: () => Promise<void>;
+  onSlidesState: (listener: (state: SlidesState) => void) => () => void;
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
   onCloseRequested: (listener: () => void) => () => void;

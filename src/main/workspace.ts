@@ -901,7 +901,10 @@ export class WorkspaceService {
     promise: Promise<GitStatusSnapshot>;
   } | null = null;
 
-  constructor(lspManager?: LspManager) {
+  constructor(
+    lspManager?: LspManager,
+    private onRootChange?: () => void,
+  ) {
     this.lspManager = lspManager ?? null;
     this.watcher = new WorkspaceWatcher({
       onChanges: (event, resolvedAbsChanges) => {
@@ -1166,6 +1169,7 @@ export class WorkspaceService {
     if (!(await isDirectory(abs))) return null;
 
     const real = await realpath(abs);
+    if (this.rootRealPath !== real) this.onRootChange?.();
     this.rootRealPath = real;
     this.startWatcher(real);
 
@@ -1285,6 +1289,7 @@ export class WorkspaceService {
 
   async closeWorkspace(): Promise<void> {
     this.stopWatcher();
+    this.onRootChange?.();
     this.rootRealPath = null;
     await this.lspManager?.clearWorkspace();
     await this.runPersistedStateMutation(async (state) => ({

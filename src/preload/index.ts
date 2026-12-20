@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import {
   IPC_CHANNELS,
   type CelestiteApi,
+  type SlidesState,
   type TerminalDataEvent,
   type TerminalExitEvent,
   type TerminalHostStatusEvent,
@@ -14,6 +15,24 @@ import type {
 } from "@shared/lsp";
 
 const api: CelestiteApi = {
+  startSlides: (path) => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_START, path),
+  stopSlides: () => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_STOP),
+  openSlides: () => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_OPEN),
+  onSlidesState(listener) {
+    let initial = true;
+    const handler = (_: unknown, state: SlidesState) => {
+      initial = false;
+      listener(state);
+    };
+    ipcRenderer.on(IPC_CHANNELS.SLIDES_STATE, handler);
+    void ipcRenderer.invoke(IPC_CHANNELS.SLIDES_STATE).then((state) => {
+      if (initial) listener(state);
+    });
+    return () => {
+      initial = false;
+      ipcRenderer.off(IPC_CHANNELS.SLIDES_STATE, handler);
+    };
+  },
   ping: (message) => ipcRenderer.invoke(IPC_CHANNELS.PING, message),
   getVersions: () => ipcRenderer.invoke(IPC_CHANNELS.GET_VERSIONS),
   onCloseRequested: (listener) => {

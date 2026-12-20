@@ -1,3 +1,4 @@
+import { SlidesControl } from "./SlidesControl";
 import { createMemo, For, Show } from "solid-js";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import { PaneDropShield } from "./PaneDropShield";
@@ -83,6 +84,9 @@ export function EditorHost(props: EditorHostProps) {
         keyed
         fallback={
           <div class="editor-empty">
+            <div class="empty-slides">
+              <SlidesControl />
+            </div>
             <Show
               when={props.workspace.rootPath() !== null}
               fallback={
@@ -229,6 +233,13 @@ export function EditorHost(props: EditorHostProps) {
                     </For>
                   </div>
                 </Show>
+                <SlidesControl
+                  path={
+                    activeDoc()?.virtualUri || isDeletedOnDisk()
+                      ? undefined
+                      : pathSegments().join("/")
+                  }
+                />
               </div>
 
               <Show when={hasExternalConflict()}>

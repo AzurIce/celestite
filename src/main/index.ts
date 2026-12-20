@@ -1,3 +1,4 @@
+import { SlidesPreview } from "./slides";
 import { join } from "node:path";
 import {
   app,
@@ -19,7 +20,18 @@ import {
 
 const isDev = !app.isPackaged;
 const lspManager = new LspManager();
-const workspaceService = new WorkspaceService(lspManager);
+const workspaceService: WorkspaceService = new WorkspaceService(
+  lspManager,
+  () => slides.stop(),
+);
+const slides = new SlidesPreview(
+  (path) => workspaceService.resolveWorkspaceFile(path),
+  (state) => {
+    for (const win of BrowserWindow.getAllWindows())
+      win.webContents.send(IPC_CHANNELS.SLIDES_STATE, state);
+  },
+  (url) => shell.openExternal(url),
+);
 const terminalManager = new TerminalManager(
   () => workspaceService.getRootPath(),
   app.getVersion(),
@@ -52,6 +64,12 @@ function registerIpcHandlers(): void {
     };
   });
 
+  ipcMain.handle(IPC_CHANNELS.SLIDES_START, (_, path: string) =>
+    slides.start(path),
+  );
+  ipcMain.handle(IPC_CHANNELS.SLIDES_STOP, () => slides.stop());
+  ipcMain.handle(IPC_CHANNELS.SLIDES_OPEN, () => slides.open());
+  ipcMain.handle(IPC_CHANNELS.SLIDES_STATE, () => slides.snapshot());
   registerWorkspaceIpc(workspaceService);
   registerLspIpc(lspManager);
   registerTerminalIpc(terminalManager);
@@ -77,6 +95,7 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  mainWindow.on("closed", () => slides.stop());
   mainWindow.on("ready-to-show", () => {
     mainWindow.show();
   });
@@ -158,6 +177,7 @@ void app.whenReady().then(() => {
 });
 
 app.on("before-quit", () => {
+  slides.stop();
   terminalManager.dispose();
   lspManager.dispose();
   workspaceService.dispose();

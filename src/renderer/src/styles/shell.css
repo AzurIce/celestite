@@ -2673,6 +2673,83 @@ body.is-vault-rail-dragging * {
   box-shadow: 0 0 0 1px var(--border-subtle);
 }
 
+.empty-slides {
+  position: absolute;
+  right: 16px;
+  top: 6px;
+}
+
+.slides-control {
+  position: relative;
+  flex: none;
+}
+
+.slides-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.slides-toggle:hover,
+.slides-toggle:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.slides-toggle[data-status="running"] {
+  color: var(--indicator);
+  background: var(--indicator-soft);
+}
+
+.slides-popup {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  padding-top: 6px;
+  z-index: 30;
+  width: min(280px, calc(100cqw - 32px));
+}
+
+.slides-popup > div {
+  max-height: min(280px, 50vh);
+  overflow: auto;
+  display: grid;
+  gap: 5px;
+  padding: 11px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-modal);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
+  text-align: left;
+}
+
+.slides-popup strong {
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.slides-popup a {
+  color: var(--indicator);
+  text-underline-offset: 3px;
+}
+
+.slides-popup [role="alert"],
+.slides-toggle[data-status="error"] {
+  color: var(--git-conflict);
+}
+
 @container editor-pane (max-width: 440px) {
   .editor-header {
     gap: 8px;

@@ -378,3 +378,7 @@ export function languageForInjection(info: string): LanguageId | undefined {
   const name = info.trim().split(/[\s{]/, 1)[0].toLowerCase();
   return injections.get(name);
 }
+
+export function isSlideDocument(path: string) {
+  return noteExtensions.some((ext) => path.toLowerCase().endsWith("." + ext));
+}
