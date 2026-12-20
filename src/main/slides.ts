@@ -1,12 +1,33 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { promisify } from "node:util";
 import type { SlidesState } from "../shared/ipc";
 import { isSlideDocument } from "../shared/languages";
-import { resolveVaultEnv } from "./lsp";
 
-const cwd = join(homedir(), "Files", "notist-slides");
+type Tool = { cwd: string; env: NodeJS.ProcessEnv; executable: string };
+
+async function probe(tool: Tool, signal?: AbortSignal) {
+  const { executable, cwd, env } = tool;
+  try {
+    const { stdout } = await promisify(execFile)(
+      executable,
+      ["slide", "dev", "--help"],
+      {
+        env,
+        cwd,
+        timeout: 4000,
+        windowsHide: true,
+        signal,
+      },
+    );
+    if (/\bslide dev\b/.test(stdout)) return tool;
+  } catch {
+    // A pre-slide CLI exits with a clap error for this command.
+  }
+  throw new Error(
+    "The workspace notist must support ‘notist slide dev’. Check the executable or upgrade Notist.",
+  );
+}
 
 export function previewUrl(line: string): string {
   const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/$/.exec(line);
@@ -22,8 +43,18 @@ export class SlidesPreview {
   constructor(
     private resolveFile: (path: string) => Promise<string>,
     private publish: (state: SlidesState) => void,
+    private resolveTool: () => Promise<Tool>,
     private openBrowser: (url: string) => Promise<void>,
   ) {}
+
+  async unavailable(): Promise<string | null> {
+    try {
+      await probe(await this.resolveTool());
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
 
   snapshot() {
     return this.state;
@@ -77,12 +108,11 @@ export class SlidesPreview {
       if (!(await stat(file)).isFile())
         throw new Error("Save the note before previewing.");
       if (signal.aborted) return;
-      const env = await resolveVaultEnv(cwd, true, () => {}, {
-        requireDirenv: true,
-        signal,
-      });
+      const tool = await this.resolveTool();
       if (signal.aborted) return;
-      const child = spawn("bun", ["main.ts", "dev", file, "0"], {
+      const { executable, cwd, env } = await probe(tool, signal);
+      if (signal.aborted) return;
+      const child = spawn(executable, ["slide", "dev", file, "0"], {
         cwd,
         env,
         stdio: ["ignore", "pipe", "pipe"],

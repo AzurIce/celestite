@@ -54,3 +54,9 @@ bun run build        # 类型检查并构建到 out/
 bun run preview      # 预览构建产物
 bun run format       # Prettier 格式化
 ```
+
+### 幻灯片预览
+
+打开工作区内已保存的 Markdown 或 Notist 文稿，在编辑器工具栏点击放映按钮。Celestite 使用与语言服务器相同的工作区环境和 direnv 设置，从 PATH 查找 `notist`，并用 `notist slide dev --help` 检查版本。缺少命令或版本过旧时按钮呈灰色，悬停可查看原因并重新检测。
+
+启动时执行 `notist slide dev <文稿> 0`，浏览器打开本机随机端口。悬停可再次打开链接，点击停止按钮或切换工作区会终止预览。预览读取保存到磁盘的内容，文稿的 Git 依赖需提前缓存。

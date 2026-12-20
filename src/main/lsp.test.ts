@@ -228,3 +228,33 @@ describe("LspManager startup stages", () => {
     }
   });
 });
+
+test("workspace tools follow the configured environment and invalidate on switch", async () => {
+  const manager = new LspManager(
+    {},
+    {
+      resolveVaultEnv: async (root, useDirenv) => ({
+        PATH: useDirenv ? root + "/bin" : "/inherited",
+      }),
+      resolveCommandPath: async (command, path) =>
+        path === "/missing/bin" ? null : path + "/" + command,
+    },
+  );
+  const settings = { ...DEFAULT_WORKSPACE_SETTINGS, lspUseDirenv: true };
+  await manager.setWorkspace("/demo", settings);
+  expect(await manager.resolveWorkspaceTool("notist")).toEqual({
+    cwd: "/demo",
+    executable: "/demo/bin/notist",
+    env: { PATH: "/demo/bin" },
+  });
+  manager.updateSettings({ ...settings, lspUseDirenv: false });
+  expect((await manager.resolveWorkspaceTool("notist")).executable).toBe(
+    "/inherited/notist",
+  );
+  await manager.setWorkspace("/missing", settings);
+  await expect(manager.resolveWorkspaceTool("notist")).rejects.toThrow("PATH");
+  await manager.clearWorkspace();
+  await expect(manager.resolveWorkspaceTool("notist")).rejects.toThrow(
+    "workspace",
+  );
+});

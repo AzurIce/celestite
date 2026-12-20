@@ -15,6 +15,7 @@ import type {
 } from "@shared/lsp";
 
 const api: CelestiteApi = {
+  slidesUnavailable: () => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_UNAVAILABLE),
   startSlides: (path) => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_START, path),
   stopSlides: () => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_STOP),
   openSlides: () => ipcRenderer.invoke(IPC_CHANNELS.SLIDES_OPEN),

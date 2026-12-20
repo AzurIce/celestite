@@ -724,8 +724,6 @@ export function sanitizeDirenvProgressLine(
 }
 
 export interface ResolveVaultEnvOptions {
-  requireDirenv?: boolean;
-  signal?: AbortSignal;
   timeoutMs?: number;
   throttleMs?: number;
   onProgress?: (message: string) => void;
@@ -759,7 +757,6 @@ export async function resolveVaultEnv(
   try {
     await accessFn(envrcPath);
   } catch {
-    if (options.requireDirenv) throw new Error("Missing " + envrcPath);
     onLog("info", "No .envrc in vault root; using inherited process.env");
     return baseEnv;
   }
@@ -769,8 +766,7 @@ export async function resolveVaultEnv(
   const timeoutMs = options.timeoutMs ?? DIRENV_TIMEOUT_MS;
   const spawnFn =
     options.spawnFn ??
-    ((cmd, args, opts) =>
-      spawn(cmd, args, { ...opts, signal: options.signal }) as ChildProcess);
+    ((cmd, args, opts) => spawn(cmd, args, opts) as ChildProcess);
 
   onProgress?.("Loading direnv environment…");
 
@@ -936,7 +932,6 @@ export async function resolveVaultEnv(
       `direnv export json loaded ${applied} env entries (${Date.now() - startedAt}ms)`,
     );
   } catch (err) {
-    if (options.requireDirenv) throw err;
     const reason = err instanceof Error ? err.message : String(err);
     onLog(
       "warn",
@@ -1151,6 +1146,18 @@ export class LspManager {
   getServerStatus(serverId: string): LspServerStatus | undefined {
     const entry = this.servers.get(serverId);
     return entry ? this.toStatus(entry) : undefined;
+  }
+
+  async resolveWorkspaceTool(command: string) {
+    const cwd = this.rootPath;
+    const epoch = this.workspaceEpoch;
+    if (!cwd) throw new Error("Open a workspace to preview slides.");
+    const env = await this.getEnvForRoot(cwd, "system", () => {});
+    const executable = await this.resolveCommandFn(command, env.PATH);
+    if (epoch !== this.workspaceEpoch) throw new Error("Workspace changed.");
+    if (!executable)
+      throw new Error(command + " was not found on the workspace PATH.");
+    return { cwd, env, executable };
   }
 
   private getEnvForRoot(

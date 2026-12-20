@@ -2697,7 +2697,12 @@ body.is-vault-rail-dragging * {
   padding: 0;
 }
 
-.slides-toggle:hover,
+.slides-toggle:disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.slides-toggle:enabled:hover,
 .slides-toggle:focus-visible {
   background: var(--bg-hover);
   color: var(--text-primary);

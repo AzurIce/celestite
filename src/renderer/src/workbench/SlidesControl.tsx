@@ -1,10 +1,29 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import type { SlidesState } from "@shared/ipc";
 import { isSlideDocument } from "@shared/languages";
 
 export function SlidesControl(props: { path?: string }) {
   const [state, setState] = createSignal<SlidesState>({ status: "idle" });
   const [visible, setVisible] = createSignal(false);
+  const [reason, setReason] = createSignal<string | null>(
+    "Checking notist slide dev…",
+  );
+  const active = () => state().status !== "idle";
+  let generation = 0;
+  async function checkTool() {
+    if (active() || !isSlideDocument(props.path ?? "")) return;
+    const current = ++generation;
+    const message = await window.celestite
+      .slidesUnavailable()
+      .catch(() => "Could not check notist slide dev.");
+    if (current === generation) setReason(message);
+  }
+  createEffect(
+    () => (active() ? undefined : props.path),
+    () => {
+      void checkTool();
+    },
+  );
   let toggle: HTMLButtonElement | undefined;
   onSettled(() => {
     const unsubscribe = window.celestite.onSlidesState(setState);
@@ -22,7 +41,6 @@ export function SlidesControl(props: { path?: string }) {
       window.removeEventListener("keydown", escape, true);
     };
   });
-  const active = () => state().status !== "idle";
   const label = () =>
     state().status === "starting"
       ? "Cancel Slides startup"
@@ -45,7 +63,10 @@ export function SlidesControl(props: { path?: string }) {
     <Show when={active() || isSlideDocument(props.path ?? "")}>
       <div
         class="slides-control"
-        onMouseEnter={() => setVisible(true)}
+        onMouseEnter={() => {
+          setVisible(true);
+          void checkTool();
+        }}
         onMouseLeave={() => setVisible(false)}
         onFocusIn={() => setVisible(true)}
         onFocusOut={(e) => {
@@ -55,6 +76,8 @@ export function SlidesControl(props: { path?: string }) {
       >
         <button
           type="button"
+          disabled={!active() && !!reason()}
+          title={(!active() && reason()) || undefined}
           ref={toggle}
           class="slides-toggle"
           data-status={error() ? "error" : state().status}
@@ -124,7 +147,12 @@ export function SlidesControl(props: { path?: string }) {
                   </a>
                 )}
               </Show>
-              <Show when={!active() && !error()}>Uses the saved file</Show>
+              <Show when={!active() && !error() && !reason()}>
+                Uses the saved file
+              </Show>
+              <Show when={!active() && reason()}>
+                <span>{reason()}</span>
+              </Show>
               <Show when={error()}>
                 <span role="alert">{error()}</span>
               </Show>

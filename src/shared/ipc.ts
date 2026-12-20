@@ -44,6 +44,7 @@ export type SlidesState =
   | { status: "running"; path: string; url: string; error?: string };
 
 export const IPC_CHANNELS = {
+  SLIDES_UNAVAILABLE: "slides:unavailable",
   SLIDES_START: "slides:start",
   SLIDES_STOP: "slides:stop",
   SLIDES_OPEN: "slides:open",
@@ -344,6 +345,7 @@ export interface CelestiteApi {
   startSlides: (path: string) => Promise<void>;
   stopSlides: () => Promise<void>;
   openSlides: () => Promise<void>;
+  slidesUnavailable: () => Promise<string | null>;
   onSlidesState: (listener: (state: SlidesState) => void) => () => void;
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
