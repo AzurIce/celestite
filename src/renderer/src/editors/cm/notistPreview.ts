@@ -1622,7 +1622,7 @@ export function createNotistLivePreviewExtension(
 
       constructor(private readonly view: EditorView) {
         this.unsubscribeDep = options.client.onDependencyChanged(() => {
-          this.scheduleWidgets(this.docVersion, 0);
+          this.scheduleWidgets(this.docVersion, 100);
         });
 
         // Capture the clicked line's viewport Y BEFORE CodeMirror moves the

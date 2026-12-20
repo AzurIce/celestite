@@ -995,4 +995,69 @@ describe("Workspace & TabManager external file sync integration", () => {
       s2.dispose();
     }
   });
+
+  it("notifies NotistClient when saveDocument saves .not, Notist.toml, or component assets, and on focus refreshFromDisk()", async () => {
+    const { workspace, tabs, dispose } = await mountWorkspaceAndTabs({
+      "notes/doc.md": "# plain markdown",
+      "lib.not": "export const x = 1",
+      "Notist.toml": '[dependencies]\ncomponents = { path = "./comp" }\n',
+      "comp/components/pacing/index.js": "export default class {}",
+    });
+    try {
+      await workspace.loadFolder("notes");
+      await workspace.loadFolder("comp");
+      await workspace.loadFolder("comp/components");
+      await workspace.loadFolder("comp/components/pacing");
+      flush();
+
+      const mdDoc = workspace.documents.find((d) => d.name === "doc.md")!;
+      const notDoc = workspace.documents.find((d) => d.name === "lib.not")!;
+      const tomlDoc = workspace.documents.find(
+        (d) => d.name === "Notist.toml",
+      )!;
+      const jsDoc = workspace.documents.find((d) => d.name === "index.js")!;
+
+      for (const doc of [mdDoc, notDoc, tomlDoc, jsDoc]) {
+        tabs.openFile(doc.id);
+        await workspace.ensureDocumentLoaded(doc.id);
+      }
+      flush();
+
+      let notistNotifications = 0;
+      const unsub = getNotistClient().onDependencyChanged(() => {
+        notistNotifications += 1;
+      });
+
+      // Saving a plain .md file does NOT trigger NotistClient dependency notification
+      workspace.updateContent(mdDoc.id, "# updated markdown");
+      expect(await workspace.saveDocument(mdDoc.id)).toBe(true);
+      expect(notistNotifications).toBe(0);
+
+      // Saving a .not file notifies NotistClient
+      workspace.updateContent(notDoc.id, "export const x = 2");
+      expect(await workspace.saveDocument(notDoc.id)).toBe(true);
+      expect(notistNotifications).toBe(1);
+
+      // Saving a component .js file notifies NotistClient
+      workspace.updateContent(jsDoc.id, "export default class V2 {}");
+      expect(await workspace.saveDocument(jsDoc.id)).toBe(true);
+      expect(notistNotifications).toBe(2);
+
+      // Saving Notist.toml notifies NotistClient
+      workspace.updateContent(
+        tomlDoc.id,
+        '[dependencies]\ncomponents = { path = "./comp" }\n# edited\n',
+      );
+      expect(await workspace.saveDocument(tomlDoc.id)).toBe(true);
+      expect(notistNotifications).toBe(3);
+
+      // Focus fallback (refreshFromDisk with no event) triggers a lightweight notification
+      await workspace.refreshFromDisk();
+      expect(notistNotifications).toBe(4);
+
+      unsub();
+    } finally {
+      dispose();
+    }
+  });
 });

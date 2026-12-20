@@ -7,6 +7,76 @@ import type { NotistLspLivePreviewCaps, RequiredComponent } from "./types";
  */
 export const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
 export const NOTIST_PKG_MOUNT_PREFIX = "_notist/pkgs/";
+export const NOTIST_REVISION_MOUNT_PREFIX = "_notist/rev/";
+
+const NOTIST_COMPONENT_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|wasm|json)$/i;
+const NOTIST_CODE_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|wasm)$/i;
+const NOTIST_DEPENDENCY_EXT_RE = /\.(?:not|js|mjs|cjs|css|wasm|json)$/i;
+
+export function normalizeNotistRelPath(
+  relPath: string | null | undefined,
+): string {
+  if (!relPath) return "";
+  return relPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+}
+
+export function isNotistManifestPath(
+  relPath: string | null | undefined,
+): boolean {
+  const clean = normalizeNotistRelPath(relPath);
+  if (!clean) return false;
+  const base = clean.slice(clean.lastIndexOf("/") + 1).toLowerCase();
+  return base === "notist.toml";
+}
+
+/**
+ * Returns true if saving `relPath` should notify `NotistClient` to refresh
+ * live-preview widgets (Notist source modules, `Notist.toml`, or component assets).
+ */
+export function isNotistDependencyPath(
+  relPath: string | null | undefined,
+): boolean {
+  const clean = normalizeNotistRelPath(relPath);
+  if (!clean) return false;
+  return isNotistManifestPath(clean) || NOTIST_DEPENDENCY_EXT_RE.test(clean);
+}
+
+/**
+ * Returns true if `relPath` is a component asset file (`.js`/`.mjs`/`.cjs`/`.css`/`.wasm`/`.json`).
+ */
+export function isNotistComponentAssetPath(
+  relPath: string | null | undefined,
+): boolean {
+  const clean = normalizeNotistRelPath(relPath);
+  if (!clean) return false;
+  return NOTIST_COMPONENT_ASSET_EXT_RE.test(clean);
+}
+
+/**
+ * Returns true if `relPath` is an executable/style/binary component asset
+ * whose unmatched change should fall back to dirtying loaded components.
+ */
+export function isNotistBroadComponentAssetPath(
+  relPath: string | null | undefined,
+): boolean {
+  const clean = normalizeNotistRelPath(relPath);
+  if (!clean) return false;
+  return NOTIST_CODE_ASSET_EXT_RE.test(clean);
+}
+
+export function buildNotistRevisionRelPath(
+  candidateRelPath: string,
+  rev: number,
+): string {
+  const clean = candidateRelPath.replace(/^\/+/, "");
+  if (rev > 0) {
+    return `${NOTIST_REVISION_MOUNT_PREFIX}${rev}/${clean}`;
+  }
+  return clean;
+}
 
 export function isPackageMountPath(
   relPath: string | null | undefined,

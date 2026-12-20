@@ -1,9 +1,17 @@
+import type { WorkspaceChangeEvent } from "../../../shared/ipc";
 import { buildWorkspaceFileUrl } from "../editors/media";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
 import { isNotistVirtualUri } from "../lsp/virtualUri";
 import {
   buildNotistComponentCandidates,
+  buildNotistRevisionRelPath,
   extractNotistLivePreviewCaps,
+  isNotistBroadComponentAssetPath,
+  isNotistComponentAssetPath,
+  isNotistManifestPath,
+  isPackageMountPath,
+  normalizeNotistRelPath,
+  NOTIST_PKG_MOUNT_PREFIX,
   WORKSPACE_ASSET_BASE_URL,
 } from "./protocol";
 import type {
@@ -21,6 +29,247 @@ export { extractNotistLivePreviewCaps, WORKSPACE_ASSET_BASE_URL };
 
 const NOTIST_SERVER_ID = "notist";
 
+export interface ComponentRuntimeState {
+  rev: number;
+  activeTag: string;
+  dirty: boolean;
+  assetHash?: string;
+}
+
+interface InternalComponentState extends ComponentRuntimeState {
+  comp: RequiredComponent;
+  loaded: boolean;
+}
+
+export interface NotistClientOptions {
+  importModule?: (
+    url: string,
+  ) => Promise<{ default?: CustomElementConstructor }>;
+}
+
+const defaultImportModule = (url: string) =>
+  import(/* @vite-ignore */ url) as Promise<{
+    default?: CustomElementConstructor;
+  }>;
+
+function extractPackageInnerPath(pkgPath: string): string | null {
+  const clean = normalizeNotistRelPath(pkgPath);
+  if (!clean.startsWith(NOTIST_PKG_MOUNT_PREFIX)) return null;
+  const rest = clean.slice(NOTIST_PKG_MOUNT_PREFIX.length);
+  const slashIdx = rest.indexOf("/");
+  if (slashIdx <= 0 || slashIdx >= rest.length - 1) return null;
+  return rest.slice(slashIdx + 1);
+}
+
+function getDirName(relPath: string): string {
+  const idx = relPath.lastIndexOf("/");
+  return idx > 0 ? relPath.slice(0, idx) : "";
+}
+
+function doesAssetPathMatchComponent(
+  changedPath: string,
+  comp: RequiredComponent,
+  componentsDir: string,
+): boolean {
+  const candidates = buildNotistComponentCandidates(comp, componentsDir);
+  for (const candidate of candidates) {
+    const cleanCandidate = normalizeNotistRelPath(candidate);
+    if (!cleanCandidate) continue;
+
+    if (isPackageMountPath(cleanCandidate)) {
+      const innerRel = extractPackageInnerPath(cleanCandidate);
+      if (!innerRel) continue;
+      if (changedPath === innerRel || changedPath.endsWith(`/${innerRel}`)) {
+        return true;
+      }
+      const innerDir = getDirName(innerRel);
+      if (
+        innerDir &&
+        (changedPath.startsWith(`${innerDir}/`) ||
+          changedPath.includes(`/${innerDir}/`))
+      ) {
+        return true;
+      }
+    } else {
+      if (changedPath === cleanCandidate) {
+        return true;
+      }
+      const candidateDir = getDirName(cleanCandidate);
+      if (
+        candidateDir &&
+        candidateDir !== componentsDir &&
+        changedPath.startsWith(`${candidateDir}/`)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function rewriteCustomElementTagsFallback(
+  html: string,
+  normalizedMap: ReadonlyMap<string, string>,
+): string {
+  let out = "";
+  let i = 0;
+  const len = html.length;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, lt);
+
+    // Preserve HTML comments verbatim
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end === -1) {
+        out += html.slice(lt);
+        break;
+      }
+      out += html.slice(lt, end + 3);
+      i = end + 3;
+      continue;
+    }
+
+    // Parse opening or closing tag token
+    let p = lt + 1;
+    const isClosing = html[p] === "/";
+    if (isClosing) p += 1;
+
+    const nameStart = p;
+    if (p < len && /[A-Za-z]/.test(html[p])) {
+      p += 1;
+      while (p < len && /[A-Za-z0-9-]/.test(html[p])) {
+        p += 1;
+      }
+    }
+
+    const tagName = html.slice(nameStart, p);
+    const nextCh = html[p];
+    if (
+      !tagName ||
+      (nextCh !== undefined &&
+        nextCh !== ">" &&
+        nextCh !== "/" &&
+        !/\s/.test(nextCh))
+    ) {
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+
+    // Scan to closing `>` respecting quoted attribute values
+    let q: '"' | "'" | null = null;
+    let gt = p;
+    while (gt < len) {
+      const ch = html[gt];
+      if (q) {
+        if (ch === q) q = null;
+      } else if (ch === '"' || ch === "'") {
+        q = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      gt += 1;
+    }
+
+    if (gt >= len) {
+      out += html.slice(lt);
+      break;
+    }
+
+    const lowerTag = tagName.toLowerCase();
+    const replacement = normalizedMap.get(lowerTag);
+    if (replacement) {
+      out += `${isClosing ? "</" : "<"}${replacement}${html.slice(p, gt + 1)}`;
+    } else {
+      out += html.slice(lt, gt + 1);
+    }
+    i = gt + 1;
+
+    // Skip raw text content inside <script> or <style>
+    if (!isClosing && (lowerTag === "script" || lowerTag === "style")) {
+      const closeRe = new RegExp(`</${lowerTag}\\s*>`, "i");
+      const tail = html.slice(i);
+      const closeMatch = closeRe.exec(tail);
+      if (!closeMatch) {
+        out += tail;
+        break;
+      }
+      const closeEnd = i + closeMatch.index + closeMatch[0].length;
+      out += html.slice(i, closeEnd);
+      i = closeEnd;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Safely rewrites custom element tag names in an HTML fragment using an inert
+ * `<template>` DOM traversal (preserving all attributes, text nodes, comments,
+ * Light DOM, and nested slots without touching prose text).
+ */
+export function rewriteCustomElementTags(
+  html: string,
+  tagMap: ReadonlyMap<string, string>,
+): string {
+  if (!html || tagMap.size === 0) return html;
+
+  const normalizedMap = new Map<string, string>();
+  for (const [from, to] of tagMap) {
+    const f = from.toLowerCase();
+    const t = to.toLowerCase();
+    if (f && t && f !== t) {
+      normalizedMap.set(f, t);
+    }
+  }
+  if (normalizedMap.size === 0) return html;
+
+  if (
+    typeof document !== "undefined" &&
+    typeof document.createElement === "function"
+  ) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const ownerDoc = tpl.content.ownerDocument ?? document;
+
+    const rewriteContainer = (root: DocumentFragment | Element): void => {
+      const children = Array.from(root.childNodes);
+      for (const child of children) {
+        if (child.nodeType !== 1) continue;
+        const el = child as Element;
+
+        rewriteContainer(el);
+        if (el.tagName.toLowerCase() === "template" && "content" in el) {
+          rewriteContainer((el as HTMLTemplateElement).content);
+        }
+
+        const replacementTag = normalizedMap.get(el.tagName.toLowerCase());
+        if (replacementTag) {
+          const next = ownerDoc.createElement(replacementTag);
+          for (const attr of Array.from(el.attributes)) {
+            next.setAttribute(attr.name, attr.value);
+          }
+          while (el.firstChild) {
+            next.appendChild(el.firstChild);
+          }
+          el.replaceWith(next);
+        }
+      }
+    };
+
+    rewriteContainer(tpl.content);
+    return tpl.innerHTML;
+  }
+
+  return rewriteCustomElementTagsFallback(html, normalizedMap);
+}
+
 /**
  * Thin live-preview & protocol adapter over the external `notist lsp` server.
  * Delegates `notist/editorDecor`, `notist/evalWidgets`, `notist/renderDocument`,
@@ -28,10 +277,19 @@ const NOTIST_SERVER_ID = "notist";
  * and registers required Web Components on demand in the renderer.
  */
 export class NotistClient {
+  private readonly componentStates = new Map<string, InternalComponentState>();
   private readonly loadingComponents = new Map<string, Promise<void>>();
+  private readonly importModule: (
+    url: string,
+  ) => Promise<{ default?: CustomElementConstructor }>;
+  private workspaceEpoch = 0;
   private componentsDir = "";
   private unsubscribeFs: (() => void) | null = null;
   private readonly changeListeners = new Set<() => void>();
+
+  constructor(options: NotistClientOptions = {}) {
+    this.importModule = options.importModule ?? defaultImportModule;
+  }
 
   private ensureWorkspaceListener(): void {
     if (
@@ -41,8 +299,8 @@ export class NotistClient {
     ) {
       return;
     }
-    this.unsubscribeFs = window.celestite.onWorkspaceChanged(() => {
-      this.notifyDependencyChanged();
+    this.unsubscribeFs = window.celestite.onWorkspaceChanged((event) => {
+      this.handleWorkspaceChanged(event);
     });
   }
 
@@ -52,12 +310,92 @@ export class NotistClient {
     }
   }
 
+  private markAllComponentsDirty(): void {
+    for (const state of this.componentStates.values()) {
+      state.dirty = true;
+    }
+  }
+
+  private markComponentsDirtyForPaths(rawPaths: readonly string[]): void {
+    if (this.componentStates.size === 0) return;
+
+    for (const raw of rawPaths) {
+      const cleanPath = normalizeNotistRelPath(raw);
+      if (!cleanPath) continue;
+
+      if (isNotistManifestPath(cleanPath)) {
+        this.markAllComponentsDirty();
+        return;
+      }
+
+      if (!isNotistComponentAssetPath(cleanPath)) {
+        continue;
+      }
+
+      let matchedAny = false;
+      for (const state of this.componentStates.values()) {
+        if (
+          doesAssetPathMatchComponent(cleanPath, state.comp, this.componentsDir)
+        ) {
+          state.dirty = true;
+          matchedAny = true;
+        }
+      }
+
+      if (!matchedAny && isNotistBroadComponentAssetPath(cleanPath)) {
+        this.markAllComponentsDirty();
+      }
+    }
+  }
+
+  /**
+   * Processes a `WORKSPACE_CHANGED` event from the main process watcher,
+   * dirtying only affected components while avoiding reloads on unrelated edits
+   * such as regular Markdown notes.
+   */
+  handleWorkspaceChanged(event?: WorkspaceChangeEvent): void {
+    if (!event || event.hasUnknownChanges) {
+      this.markAllComponentsDirty();
+      this.notifyDependencyChanged();
+      return;
+    }
+    if (event.changes.length === 0) return;
+    this.markComponentsDirtyForPaths(event.changes.map((c) => c.path));
+    this.notifyDependencyChanged();
+  }
+
+  /**
+   * Notifies the client that specific workspace-relative Notist dependency or
+   * component asset files were saved in-app (bypassing watcher self-write suppression).
+   */
+  notifyDependencyFilesChanged(relPaths: readonly string[]): void {
+    const cleaned = relPaths
+      .map((p) => normalizeNotistRelPath(p))
+      .filter(Boolean);
+    if (cleaned.length === 0) return;
+    this.markComponentsDirtyForPaths(cleaned);
+    this.notifyDependencyChanged();
+  }
+
   /**
    * Explicitly triggers live-preview widget re-evaluation when external disk
    * reconciliation discovers a change (e.g. on focus/tab switch fallback).
+   * Does not force-dirty loaded components; relies on `assetHash` when provided
+   * by the LSP so unchanged components are not needlessly remounted.
    */
   notifyExternalChange(): void {
     this.notifyDependencyChanged();
+  }
+
+  getComponentState(logicalTag: string): ComponentRuntimeState | undefined {
+    const state = this.componentStates.get(logicalTag);
+    if (!state) return undefined;
+    return {
+      rev: state.rev,
+      activeTag: state.activeTag,
+      dirty: state.dirty,
+      assetHash: state.assetHash,
+    };
   }
 
   onDependencyChanged(listener: () => void): () => void {
@@ -99,15 +437,19 @@ export class NotistClient {
     if (normalized === this.componentsDir) return;
     this.componentsDir = normalized;
     this.loadingComponents.clear();
+    this.markAllComponentsDirty();
     this.notifyDependencyChanged();
   }
 
   /**
-   * Clears cached component loaders when switching vaults so scripts stay
-   * isolated per vault.
+   * Clears cached component loaders and revision states when switching vaults
+   * so scripts stay isolated per vault. Previously occupied global custom
+   * element tags are avoided automatically on next registration.
    */
   resetWorkspace(): void {
+    this.workspaceEpoch += 1;
     this.loadingComponents.clear();
+    this.componentStates.clear();
   }
 
   async parseDecor(
@@ -135,7 +477,8 @@ export class NotistClient {
 
   /**
    * Evaluates live-preview widgets via `notist/evalWidgets` on the external
-   * `notist lsp` server and registers any required Web Components on demand.
+   * `notist lsp` server, awaits Web Component registration/hot-reload, and
+   * rewrites versioned custom element tags in returned widget HTML.
    */
   async evalWidgets(
     rootPath: string,
@@ -165,7 +508,17 @@ export class NotistClient {
       if (!res) return null;
 
       if (res.components?.length > 0) {
-        void this.ensureComponentsRegistered(res.components);
+        const tagMap = await this.ensureComponentsRegistered(res.components);
+        if (tagMap.size > 0) {
+          return {
+            ...res,
+            widgets: res.widgets.map((w) =>
+              w.html
+                ? { ...w, html: rewriteCustomElementTags(w.html, tagMap) }
+                : w,
+            ),
+          };
+        }
       }
 
       return res;
@@ -175,9 +528,9 @@ export class NotistClient {
   }
 
   /**
-   * Renders a full Notist document via `notist/renderDocument` and registers
-   * any required Web Components (including `_notist/pkgs/<slug>/...` package
-   * entries authorized by the document's `PublishPlan`).
+   * Renders a full Notist document via `notist/renderDocument`, awaits Web
+   * Component registration/hot-reload, and rewrites versioned custom element
+   * tags in the rendered HTML.
    */
   async renderDocument(
     rootPath: string,
@@ -210,7 +563,13 @@ export class NotistClient {
       if (!res) return null;
 
       if (res.components?.length > 0) {
-        void this.ensureComponentsRegistered(res.components);
+        const tagMap = await this.ensureComponentsRegistered(res.components);
+        if (tagMap.size > 0 && res.html) {
+          return {
+            ...res,
+            html: rewriteCustomElementTags(res.html, tagMap),
+          };
+        }
       }
 
       return res;
@@ -280,46 +639,173 @@ export class NotistClient {
     }
   }
 
-  private async ensureComponentsRegistered(
-    components: RequiredComponent[],
+  private allocateFreeTag(
+    logicalTag: string,
+    startRev: number,
+  ): { rev: number; tag: string } {
+    let rev = startRev;
+    let candidate = rev === 0 ? logicalTag : `${logicalTag}-r${rev}`;
+    while (customElements.get(candidate)) {
+      rev += 1;
+      candidate = `${logicalTag}-r${rev}`;
+    }
+    return { rev, tag: candidate };
+  }
+
+  private startComponentLoad(
+    comp: RequiredComponent,
+    state: InternalComponentState,
+    targetTag: string,
+    rev: number,
+    epoch: number,
   ): Promise<void> {
-    if (typeof customElements === "undefined") return;
-    await Promise.all(
-      components.map(async (comp) => {
-        if (customElements.get(comp.tag)) return;
-        const existing = this.loadingComponents.get(comp.tag);
-        if (existing) return existing;
-        const task = this.loadComponentScript(comp).finally(() => {
+    const task = this.loadComponentScript(comp, targetTag, rev)
+      .then((loaded) => {
+        if (
+          loaded &&
+          this.workspaceEpoch === epoch &&
+          this.componentStates.get(comp.tag) === state &&
+          state.rev === rev
+        ) {
+          state.activeTag = targetTag;
+          state.loaded = true;
+        }
+      })
+      .finally(() => {
+        if (this.loadingComponents.get(comp.tag) === task) {
           this.loadingComponents.delete(comp.tag);
-        });
-        this.loadingComponents.set(comp.tag, task);
-        return task;
+        }
+      });
+    this.loadingComponents.set(comp.tag, task);
+    return task;
+  }
+
+  /**
+   * Ensures every required component is registered (loading a fresh revisioned
+   * module and custom element tag when its `assetHash` changes, its files were
+   * dirtied, or the original tag is already occupied by a prior vault).
+   * Returns a map of `logicalTag -> activeTag` for all rewritten components.
+   */
+  async ensureComponentsRegistered(
+    components: readonly RequiredComponent[],
+  ): Promise<Map<string, string>> {
+    const tagMap = new Map<string, string>();
+    if (typeof customElements === "undefined" || components.length === 0) {
+      return tagMap;
+    }
+
+    const uniqueByTag = new Map<string, RequiredComponent>();
+    for (const comp of components) {
+      if (comp.tag) uniqueByTag.set(comp.tag, comp);
+    }
+
+    const epoch = this.workspaceEpoch;
+
+    await Promise.all(
+      Array.from(uniqueByTag.values()).map(async (comp) => {
+        const incomingHash =
+          typeof comp.assetHash === "string" && comp.assetHash.length > 0
+            ? comp.assetHash
+            : undefined;
+        let state = this.componentStates.get(comp.tag);
+
+        if (!state) {
+          const allocated = this.allocateFreeTag(comp.tag, 0);
+          state = {
+            rev: allocated.rev,
+            activeTag: allocated.tag,
+            dirty: false,
+            assetHash: incomingHash,
+            comp,
+            loaded: false,
+          };
+          this.componentStates.set(comp.tag, state);
+          await this.startComponentLoad(
+            comp,
+            state,
+            allocated.tag,
+            allocated.rev,
+            epoch,
+          );
+        } else {
+          const prevEntryPath = state.comp.entryPath;
+          state.comp = comp;
+
+          let shouldReload = false;
+          if (incomingHash !== undefined && state.assetHash !== undefined) {
+            shouldReload = incomingHash !== state.assetHash;
+            state.dirty = false;
+          } else {
+            shouldReload =
+              state.dirty ||
+              (Boolean(comp.entryPath) &&
+                Boolean(prevEntryPath) &&
+                comp.entryPath !== prevEntryPath);
+          }
+
+          if (incomingHash !== undefined) {
+            state.assetHash = incomingHash;
+          }
+
+          if (shouldReload) {
+            state.dirty = false;
+            const allocated = this.allocateFreeTag(comp.tag, state.rev + 1);
+            state.rev = allocated.rev;
+            await this.startComponentLoad(
+              comp,
+              state,
+              allocated.tag,
+              allocated.rev,
+              epoch,
+            );
+          } else {
+            const inflight = this.loadingComponents.get(comp.tag);
+            if (inflight) {
+              await inflight;
+            }
+          }
+        }
+
+        if (
+          this.workspaceEpoch === epoch &&
+          state.activeTag &&
+          state.activeTag !== comp.tag
+        ) {
+          tagMap.set(comp.tag, state.activeTag);
+        }
       }),
     );
+
+    return tagMap;
   }
 
   buildComponentCandidates(comp: RequiredComponent): string[] {
     return buildNotistComponentCandidates(comp, this.componentsDir);
   }
 
-  private async loadComponentScript(comp: RequiredComponent): Promise<void> {
+  private async loadComponentScript(
+    comp: RequiredComponent,
+    targetTag: string,
+    rev: number,
+  ): Promise<boolean> {
     for (const candidate of this.buildComponentCandidates(comp)) {
       try {
-        const url = buildWorkspaceFileUrl(candidate);
-        const mod = (await import(/* @vite-ignore */ url)) as {
-          default?: CustomElementConstructor;
-        };
+        const url = buildWorkspaceFileUrl(
+          buildNotistRevisionRelPath(candidate, rev),
+        );
+        const mod = await this.importModule(url);
         if (
           typeof mod?.default === "function" &&
-          !customElements.get(comp.tag)
+          !customElements.get(targetTag)
         ) {
-          customElements.define(comp.tag, mod.default);
+          customElements.define(targetTag, mod.default);
         }
-        if (customElements.get(comp.tag)) return;
+        if (customElements.get(targetTag)) return true;
       } catch {
         // Try next candidate path
       }
     }
+    return false;
   }
 }
 

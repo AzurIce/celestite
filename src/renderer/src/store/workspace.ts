@@ -31,6 +31,7 @@ import {
 } from "../../../shared/vaultRail";
 import { getLspClient } from "../lsp/client";
 import { parseNotistVirtualUri } from "../lsp/virtualUri";
+import { isNotistDependencyPath } from "../notist/protocol";
 import { getNotistClient } from "../notist/client";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 import {
@@ -1349,7 +1350,11 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
               decision.content,
               settings(),
             );
-            getNotistClient().notifyExternalChange();
+            if (isNotistDependencyPath(relPath)) {
+              getNotistClient().notifyDependencyFilesChanged([relPath]);
+            } else {
+              getNotistClient().notifyExternalChange();
+            }
           } else if (decision.action === "reconcile-clean") {
             clearAutoSaveTimer(docId);
             setDocuments((draft) => {
@@ -1511,7 +1516,11 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       diskContent,
       settings(),
     );
-    getNotistClient().notifyExternalChange();
+    if (isNotistDependencyPath(relPath)) {
+      getNotistClient().notifyDependencyFilesChanged([relPath]);
+    } else {
+      getNotistClient().notifyExternalChange();
+    }
     return true;
   };
 
@@ -1580,6 +1589,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
           refreshGitStatus(),
           reconcileLoadedDocumentsFromDisk(activeEvent),
         ]);
+        if (!activeEvent) {
+          getNotistClient().notifyExternalChange();
+        }
 
         if (diskRefreshPending) {
           currentEvent = diskRefreshPendingForceBroad
@@ -2318,6 +2330,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         contentToSave,
         settings(),
       );
+      if (isNotistDependencyPath(relPath)) {
+        getNotistClient().notifyDependencyFilesChanged([relPath]);
+      }
       void refreshGitStatus();
       return true;
     })().finally(() => {

@@ -54,13 +54,16 @@ import {
   normalizeVaultRailItems,
   sanitizeVaultAppearance,
 } from "@shared/vaultRail";
-import { TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
+import { MAX_DIR_WATCHERS, TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
 import type { LspManager } from "./lsp";
 import {
   buildBufferResponse,
+  collectNotistWatchDirs,
   decodeNotistPackageAsset,
   isNotistPackageAssetPath,
+  MAX_NOTIST_WATCH_DIRS,
   normalizeNotistPackageAssetPath,
+  stripNotistRevisionPrefix,
 } from "./notistAssets";
 import { readVaultIconFileAsDataUrl } from "./vaultIcons";
 import {
@@ -886,6 +889,10 @@ export class WorkspaceService {
   private rootRealPath: string | null = null;
   private gitWatchers: FSWatcher[] = [];
   private watchEpoch = 0;
+  private rendererWatchedDirs: string[] = [];
+  private notistWatchedDirs: string[] = [];
+  private notistWatchRoots: string[] = [];
+  private notistComponentsDir = "";
   private gitNotifyTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
   private recentStateQueue: Promise<void> = Promise.resolve();
@@ -961,6 +968,75 @@ export class WorkspaceService {
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send(IPC_CHANNELS.WORKSPACE_CHANGED, event);
     }
+    if (this.shouldRefreshNotistWatchesForEvent(event)) {
+      const root = this.rootRealPath;
+      if (root) {
+        void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+      }
+    }
+  }
+
+  private shouldRefreshNotistWatchesForEvent(
+    event: WorkspaceChangeEvent,
+  ): boolean {
+    if (event.hasUnknownChanges) return true;
+    for (const change of event.changes) {
+      if (this.isNotistWatchTriggerPath(change.path, change.kind)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private isNotistWatchTriggerPath(
+    relPath: string,
+    kind?: "created" | "changed" | "deleted",
+  ): boolean {
+    const clean = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean) return false;
+    if (clean === "Notist.toml") return true;
+    for (const root of this.notistWatchRoots) {
+      if (clean === root) return true;
+      if (clean.startsWith(`${root}/`)) {
+        // Re-scan when a subdirectory inside a watched Notist root may have
+        // been created/deleted (extensionless name or deletion)
+        const base = basename(clean);
+        if (kind === "deleted" || !base.includes(".")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private async syncWatchedDirs(): Promise<void> {
+    if (!this.rootRealPath) return;
+    const notistDirs = this.notistWatchedDirs.slice(0, MAX_NOTIST_WATCH_DIRS);
+    const rendererBudget = Math.max(
+      0,
+      MAX_DIR_WATCHERS - 1 - notistDirs.length,
+    );
+    const merged = [
+      ...this.rendererWatchedDirs.slice(0, rendererBudget),
+      ...notistDirs,
+    ];
+    await this.watcher.setWatchedDirs(merged);
+  }
+
+  private async refreshNotistWatchedDirs(
+    rootPath: string,
+    expectedEpoch: number,
+  ): Promise<void> {
+    const discovered = await collectNotistWatchDirs(rootPath, {
+      componentsDir: this.notistComponentsDir,
+      maxDirs: MAX_NOTIST_WATCH_DIRS,
+    });
+    if (this.watchEpoch !== expectedEpoch || this.rootRealPath !== rootPath) {
+      return;
+    }
+    this.notistWatchedDirs = discovered.watchDirs;
+    this.notistWatchRoots = discovered.watchRoots;
+    await this.syncWatchedDirs();
   }
 
   private scheduleGitChanged(): void {
@@ -990,6 +1066,10 @@ export class WorkspaceService {
 
   private stopWatcher(): void {
     this.watchEpoch += 1;
+    this.rendererWatchedDirs = [];
+    this.notistWatchedDirs = [];
+    this.notistWatchRoots = [];
+    this.notistComponentsDir = "";
     this.watcher.stop();
     this.stopGitWatchers();
   }
@@ -1070,7 +1150,8 @@ export class WorkspaceService {
 
   async setWatchedDirs(relDirs: readonly string[]): Promise<void> {
     if (!this.rootRealPath) return;
-    await this.watcher.setWatchedDirs(relDirs);
+    this.rendererWatchedDirs = Array.from(relDirs);
+    await this.syncWatchedDirs();
   }
 
   private requireRoot(): string {
@@ -1135,6 +1216,8 @@ export class WorkspaceService {
         hydrateRecentWorkspaces(persistedRecent),
       ]);
 
+    this.notistComponentsDir = settings.notistComponentsDir;
+    void this.refreshNotistWatchedDirs(real, this.watchEpoch);
     await this.lspManager?.setWorkspace(real, settings);
 
     return {
@@ -1405,6 +1488,10 @@ export class WorkspaceService {
       await writeFile(tmp, payload, "utf8");
       await rename(tmp, target);
       this.lspManager?.updateSettings(clean);
+      if (clean.notistComponentsDir !== this.notistComponentsDir) {
+        this.notistComponentsDir = clean.notistComponentsDir;
+        void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+      }
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw err;
@@ -1511,6 +1598,9 @@ export class WorkspaceService {
       await writeFile(tmp, content, "utf8");
       await rename(tmp, abs);
       this.lspManager?.notifyWorkspaceFilesChanged([abs]);
+      if (this.isNotistWatchTriggerPath(relPath, "changed")) {
+        void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+      }
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw err;
@@ -1518,22 +1608,30 @@ export class WorkspaceService {
   }
 
   async createEmptyFile(relPath: string): Promise<void> {
-    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    const root = this.requireRoot();
+    const abs = await resolveInsideRoot(root, relPath);
     this.watcher.recordSelfMutation(relPath);
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, "", { encoding: "utf8", flag: "wx" });
     this.lspManager?.notifyWatchedFilesChanged([
       { uri: pathToFileURL(abs).href, type: 1 },
     ]);
+    if (this.isNotistWatchTriggerPath(relPath, "created")) {
+      void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+    }
   }
 
   async createDirectory(relPath: string): Promise<void> {
-    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    const root = this.requireRoot();
+    const abs = await resolveInsideRoot(root, relPath);
     if (await exists(abs)) {
       throw new Error(`Directory already exists: ${relPath}`);
     }
     this.watcher.recordSelfMutation(relPath);
     await mkdir(abs, { recursive: true });
+    if (this.isNotistWatchTriggerPath(relPath, "created")) {
+      void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+    }
   }
 
   async renameOrMoveEntry(
@@ -1555,10 +1653,17 @@ export class WorkspaceService {
       { uri: pathToFileURL(oldAbs).href, type: 3 },
       { uri: pathToFileURL(newAbs).href, type: 1 },
     ]);
+    if (
+      this.isNotistWatchTriggerPath(oldRelPath, "deleted") ||
+      this.isNotistWatchTriggerPath(newRelPath, "created")
+    ) {
+      void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+    }
   }
 
   async deleteEntry(relPath: string): Promise<void> {
-    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    const root = this.requireRoot();
+    const abs = await resolveInsideRoot(root, relPath);
     this.watcher.recordSelfMutation(relPath);
     try {
       await shell.trashItem(abs);
@@ -1568,6 +1673,9 @@ export class WorkspaceService {
     this.lspManager?.notifyWatchedFilesChanged([
       { uri: pathToFileURL(abs).href, type: 3 },
     ]);
+    if (this.isNotistWatchTriggerPath(relPath, "deleted")) {
+      void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+    }
   }
 
   dispose(): void {
@@ -1827,8 +1935,19 @@ export function registerMediaProtocol(service: WorkspaceService): void {
 
       let absPath: string;
       if (url.hostname === "workspace") {
-        if (isNotistPackageAssetPath(relPath)) {
-          const asset = await service.readNotistPackageAsset(rawPath);
+        const effectiveRawPath = stripNotistRevisionPrefix(rawPath);
+        if (!effectiveRawPath) {
+          return new Response("Not found", {
+            status: 404,
+            headers: corsHeaders,
+          });
+        }
+        const effectiveRelPath = effectiveRawPath
+          .split("/")
+          .map((seg) => decodeURIComponent(seg))
+          .join("/");
+        if (isNotistPackageAssetPath(effectiveRelPath)) {
+          const asset = await service.readNotistPackageAsset(effectiveRawPath);
           if (!asset) {
             return new Response("Not found", {
               status: 404,
@@ -1843,7 +1962,7 @@ export function registerMediaProtocol(service: WorkspaceService): void {
             corsHeaders,
           );
         }
-        absPath = await service.resolveWorkspaceFile(relPath);
+        absPath = await service.resolveWorkspaceFile(effectiveRelPath);
       } else if (url.hostname === "pdfjs") {
         const assetPath = await resolvePdfJsAsset(relPath);
         if (!assetPath) {

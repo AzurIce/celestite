@@ -91,6 +91,8 @@ export interface RequiredComponent {
   name: string;
   entryPath?: string | null;
   scriptCandidates: string[];
+  /** Optional content fingerprint for the component's asset bundle provided by `notist lsp`. */
+  assetHash?: string | null;
 }
 
 export interface PreviewWidgetsOutput {
