@@ -75,11 +75,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1797824070,
-        "narHash": "sha256-7wfNvQSSGA7czhsKiMfKexBA+rUGoQ450K6njtYSXt4=",
+        "lastModified": 1797826599,
+        "narHash": "sha256-YZvtpeEytRh0BrJ8VOe1x6dmP720WSDe0rTKH+esrg4=",
         "owner": "AzurIce",
         "repo": "notist",
-        "rev": "7cb55d14660f35d7ec673a98b59afec5534dfc7c",
+        "rev": "8e8f48115c7d28de214a2b1570012579a36cc3b3",
         "type": "github"
       },
       "original": {
