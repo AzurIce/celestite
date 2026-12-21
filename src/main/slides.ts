@@ -1,7 +1,8 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
-import type { SlidesState } from "../shared/ipc";
+import { randomBytes } from "node:crypto";
+import type { SlideCursor, SlidesState } from "../shared/ipc";
 import { isSlideDocument } from "../shared/languages";
 
 type Tool = { cwd: string; env: NodeJS.ProcessEnv; executable: string };
@@ -45,7 +46,47 @@ export class SlidesPreview {
     private publish: (state: SlidesState) => void,
     private resolveTool: () => Promise<Tool>,
     private openBrowser: (url: string) => Promise<void>,
+    private reveal?: (cursor: SlideCursor) => void,
   ) {}
+
+  locate(cursor: SlideCursor) {
+    const state = this.state;
+    if (
+      state.status !== "running" ||
+      !state.snapshot ||
+      cursor?.path !== state.path ||
+      cursor.revision !== state.snapshot.revision ||
+      !Number.isSafeInteger(cursor.line) ||
+      cursor.line < 0
+    )
+      return;
+    this.child?.stdin?.write(
+      JSON.stringify({ revision: cursor.revision, line: cursor.line }) + "\n",
+    );
+  }
+
+  private receive(line: string) {
+    const state = this.state;
+    if (state.status !== "running") return;
+    try {
+      const { revision, source, line: row } = JSON.parse(line);
+      if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision))
+        return;
+      if (typeof source === "string")
+        this.update({
+          ...state,
+          snapshot: { revision, source: source.replace(/\r\n/g, "\n") },
+        });
+      else if (
+        revision === state.snapshot?.revision &&
+        Number.isSafeInteger(row) &&
+        row >= 0
+      )
+        this.reveal?.({ path: state.path, revision, line: row });
+    } catch {
+      // Ignore unrelated CLI output after the address.
+    }
+  }
 
   async unavailable(): Promise<string | null> {
     try {
@@ -84,9 +125,9 @@ export class SlidesPreview {
     try {
       await this.openBrowser(state.url);
     } catch {
-      if (this.state === state)
+      if (this.state.status === "running" && this.state.url === state.url)
         this.update({
-          ...state,
+          ...this.state,
           error: "Could not open browser. Copy the link to open manually.",
         });
     }
@@ -114,9 +155,12 @@ export class SlidesPreview {
       if (signal.aborted) return;
       const child = spawn(executable, ["slide", "dev", file, "0"], {
         cwd,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...env, NOTIST_SLIDE_SESSION: randomBytes(32).toString("hex") },
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+      });
+      child.stdin.on("error", () => {
+        /* Child exit is handled below. */
       });
       this.child = child;
       const timer = setTimeout(() => fail("Slides startup timed out."), 15000);
@@ -133,22 +177,25 @@ export class SlidesPreview {
         fail("Slides exited (" + (reason ?? code) + "). " + detail.trim()),
       );
       child.stdout.setEncoding("utf8").on("data", (chunk) => {
-        if (signal.aborted || this.state.status !== "starting") return;
+        if (signal.aborted) return;
         output += chunk;
-        const end = output.indexOf("\n");
-        if (end < 0) {
-          if (output.length >= 256) fail("Invalid Slides preview address.");
-          return;
+        let end;
+        while ((end = output.indexOf("\n")) >= 0) {
+          const line = output.slice(0, end).replace(/\r$/, "");
+          output = output.slice(end + 1);
+          if (this.state.status === "starting") {
+            clearTimeout(timer);
+            try {
+              const url = previewUrl(line);
+              this.update({ status: "running", path, url });
+              void this.open();
+            } catch {
+              return fail("Invalid Slides preview address.");
+            }
+          } else this.receive(line);
         }
-        clearTimeout(timer);
-        let url: string;
-        try {
-          url = previewUrl(output.slice(0, end).replace(/\r$/, ""));
-        } catch {
-          return fail("Invalid Slides preview address.");
-        }
-        this.update({ status: "running", path, url });
-        void this.open();
+        if (this.state.status === "starting" && output.length >= 256)
+          fail("Invalid Slides preview address.");
       });
     } catch (err) {
       fail(err instanceof Error ? err.message : String(err));
