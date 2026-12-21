@@ -112,6 +112,30 @@ for (const language of ["notist_markdown", "markdown"] as const) {
   });
 }
 
+test("nested Notist markup blocks do not underline their contents as shortcut links", async () => {
+  const source = [
+    "@layout.Columns {}",
+    "#[",
+    "    @layout.Column {}",
+    "    #[",
+    "        Column content",
+    "    ]",
+    "]",
+    "",
+    "[shortcut] and [link](https://example.org)",
+  ].join("\n");
+  const tokens = await parse("notist_markdown", source);
+  expect(
+    labels(
+      source,
+      tokens.filter((t) => t.kind === "reference"),
+    ),
+  ).toEqual([
+    ["shortcut", "reference"],
+    ["link", "reference"],
+  ]);
+});
+
 test("Notist links keep URL highlighting inside the parentheses and preserve following prose", async () => {
   const url = "https://github.com/AzurIce/notist-components";
   const source = `- 参考官方组件库 [notist-components](${url})：KaTeX、Typst、Mermaid、语法铁路图）。 **后文** #badge(42)`;
