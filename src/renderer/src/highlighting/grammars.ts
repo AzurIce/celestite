@@ -8,6 +8,7 @@ import {
 } from "../../../shared/languages";
 
 export interface Grammar {
+  id: GrammarId;
   parser: Parser;
   highlights: Query;
   injections?: Query;
@@ -33,6 +34,7 @@ async function compile(id: GrammarId): Promise<Grammar> {
   ] = await Promise.all([files, initialized]);
   const language = await Language.load(wasm);
   return {
+    id,
     highlights: new Query(language, highlights),
     injections: injections ? new Query(language, injections) : undefined,
     locals: locals ? new Query(language, locals) : undefined,

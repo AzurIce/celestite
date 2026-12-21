@@ -86,6 +86,16 @@ export function highlightsFor(
         parent = parent.parent;
       if (!parent) continue;
     }
+    // The inline parser can recover a nested Notist #[...] body as a
+    // shortcut link. Only an adjacent hash makes it a markup opener.
+    if (grammar.id === "notist_markdown_inline" && node.type === "link_text") {
+      const link = node.parent;
+      if (link?.type === "shortcut_link") {
+        const prefix = link.previousSibling;
+        if (prefix?.type === "#" && prefix.endIndex === link.startIndex)
+          continue;
+      }
+    }
     const kind = tokenKind(name);
     if (kind) tokens.push({ from: node.startIndex, to: node.endIndex, kind });
   }
