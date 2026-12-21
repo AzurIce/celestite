@@ -8,6 +8,10 @@ import {
   StateField,
 } from "@codemirror/state";
 import { Decoration, EditorView, keymap, WidgetType } from "@codemirror/view";
+import {
+  findMarkdownComments,
+  isRangeInsideComments,
+} from "./markdownComments";
 import { resolveMarkdownAssetUrl } from "../media";
 import {
   buildCellEditChange,
@@ -1570,13 +1574,21 @@ export function createTablePreviewExtension(
     current: null,
   };
 
+  const scanTables = (doc: EditorState["doc"]): ParsedPipeTable[] => {
+    const tables = findPipeTables(doc);
+    if (tables.length === 0) return tables;
+    const comments = findMarkdownComments(doc);
+    if (comments.length === 0) return tables;
+    return tables.filter((t) => !isRangeInsideComments(comments, t.from, t.to));
+  };
+
   const tablesField = StateField.define<ParsedPipeTable[]>({
     create(state) {
-      return findPipeTables(state.doc);
+      return scanTables(state.doc);
     },
     update(prev, tr) {
       if (!tr.docChanged) return prev;
-      return findPipeTables(tr.state.doc);
+      return scanTables(tr.state.doc);
     },
   });
 

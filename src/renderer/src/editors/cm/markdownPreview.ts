@@ -8,6 +8,11 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import {
+  createMarkdownCommentLivePreviewExtension,
+  findMarkdownComments,
+  isRangeInsideComments,
+} from "./markdownComments";
 import { getMermaidBlockStartOffsets } from "./mermaidBlocks";
 import { createMermaidPreviewExtension } from "./mermaidPreview";
 import { extractMarkdownImages } from "./tableModel";
@@ -163,6 +168,7 @@ function buildMarkdownDecorations(
 ): DecorationSet {
   const { state } = view;
   const doc = state.doc;
+  const comments = findMarkdownComments(doc);
   const mermaidStarts = getMermaidBlockStartOffsets(doc);
   const pending: PendingDeco[] = [];
 
@@ -191,6 +197,13 @@ function buildMarkdownDecorations(
       to,
       enter(node) {
         const name = node.name;
+
+        if (
+          comments.length > 0 &&
+          isRangeInsideComments(comments, node.from, node.to)
+        ) {
+          return false;
+        }
 
         // GFM Pipe Tables are rendered & edited by `tablePreview`.
         if (name === "Table") {
@@ -625,6 +638,7 @@ export function createMarkdownLivePreviewExtension(
   return [
     createMarkdownLivePreviewPlugin(docPath),
     markdownLivePreviewTheme,
+    createMarkdownCommentLivePreviewExtension(),
     createTablePreviewExtension({
       docPath,
       onNavigate: options.onNavigate,

@@ -21,11 +21,13 @@ import {
   openEditorLink,
   type EditorLinkClickContext,
 } from "./cm/linkNavigation";
+import { createMarkdownCommentSourceExtension } from "./cm/markdownComments";
 import { createMermaidPreviewExtension } from "./cm/mermaidPreview";
 import { createNotistLivePreviewExtension } from "./cm/notistPreview";
 import { markdownEditorTheme } from "./cm/theme";
 
 const baseNotistMermaidExtension = createMermaidPreviewExtension();
+const baseNotistCommentSourceExtension = createMarkdownCommentSourceExtension();
 
 interface NotistEditorProps {
   ctx: EditorContext;
@@ -108,7 +110,7 @@ export function NotistEditor(props: NotistEditorProps) {
     const rootPath = props.ctx.workspace.rootPath();
     const path = docPath();
     if (!rootPath || !path || !hasNotistLivePreview()) {
-      return [];
+      return [baseNotistCommentSourceExtension];
     }
     return [
       createNotistLivePreviewExtension({

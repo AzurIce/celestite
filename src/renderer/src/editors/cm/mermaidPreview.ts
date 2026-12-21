@@ -13,6 +13,10 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import {
+  findMarkdownComments,
+  isRangeInsideComments,
+} from "./markdownComments";
 import { findMermaidBlocks, type MermaidBlockRange } from "./mermaidBlocks";
 import {
   getCachedMermaidSvg,
@@ -643,11 +647,19 @@ export function createMermaidPreviewExtension(): Extension {
     },
   });
 
+  const scanMermaidBlocks = (doc: EditorState["doc"]): MermaidBlockRange[] => {
+    const blocks = findMermaidBlocks(doc);
+    if (blocks.length === 0) return blocks;
+    const comments = findMarkdownComments(doc);
+    if (comments.length === 0) return blocks;
+    return blocks.filter((b) => !isRangeInsideComments(comments, b.from, b.to));
+  };
+
   const buildInitialBlocks = (
     doc: EditorState["doc"],
     theme: MermaidThemeMode,
   ): TrackedMermaidBlock[] => {
-    return findMermaidBlocks(doc).map((range) => {
+    return scanMermaidBlocks(doc).map((range) => {
       const trimmedSource = range.source.trim();
       const cachedSvg = trimmedSource
         ? (getCachedMermaidSvg(range.source, theme) ?? null)
@@ -679,7 +691,7 @@ export function createMermaidPreviewExtension(): Extension {
 
       if (tr.docChanged) {
         changed = true;
-        const scanned = findMermaidBlocks(tr.state.doc);
+        const scanned = scanMermaidBlocks(tr.state.doc);
 
         // Map previous blocks into new document coordinates so we preserve block IDs
         // (height cache stability) and last-known-good SVG while editing.

@@ -54,6 +54,7 @@ import {
 import type { LanguageId } from "../../../../shared/languages";
 import { syntaxHighlighting, syntaxLanguage } from "../../highlighting/syntax";
 import { highlightTheme } from "../../highlighting/theme";
+import { createMarkdownCommentSourceExtension } from "./markdownComments";
 import { celestiteBaseTheme } from "./theme";
 
 /**
@@ -224,10 +225,11 @@ export function createCodeEditorExtensions(): Extension[] {
 // Lezer still provides folding, smart indentation and the Markdown preview's
 // syntax tree. It doesn't emit colors. Tree-sitter owns all lexical highlighting.
 export const markdownEditing = markdown({ base: markdownLanguage });
+const markdownSourceComments = createMarkdownCommentSourceExtension();
 
 const editing: Partial<Record<LanguageId, Extension>> = {
-  markdown: markdownEditing,
-  notist_markdown: markdownEditing,
+  markdown: [markdownEditing, markdownSourceComments],
+  notist_markdown: [markdownEditing, markdownSourceComments],
   notist: EditorState.languageData.of(() => [
     { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } },
   ]),

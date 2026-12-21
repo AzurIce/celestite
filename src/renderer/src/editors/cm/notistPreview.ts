@@ -23,6 +23,16 @@ import type {
   Utf16Range,
   WidgetSlotKind,
 } from "../../notist/types";
+import {
+  findMarkdownComments,
+  isLspCommentDecorKind,
+  isRangeInsideComments,
+  markdownCommentKeymap,
+  markdownCommentTheme,
+  resolveCommentDecorItems,
+  type CommentDecorInput,
+  type CommentSpan,
+} from "./markdownComments";
 import { isMermaidInfoString } from "./mermaidBlocks";
 import {
   handleEditorLinkClick,
@@ -583,6 +593,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
 }
 
 const hideDeco = Decoration.replace({});
+const hideBlockDeco = Decoration.replace({ block: true });
 const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 
@@ -597,31 +608,33 @@ function mapDecor(changes: ChangeDesc, d: EditorDecor): EditorDecor {
   const markers = d.markers.map((m) => mapRange(changes, m));
   const content = d.content ? mapRange(changes, d.content) : null;
   let kind = d.kind;
-  if (kind.type === "quote") {
-    kind = {
-      type: "quote",
-      line_markers: kind.line_markers.map((m) => mapRange(changes, m)),
-    };
-  } else if (kind.type === "list-item") {
-    kind = {
-      ...kind,
-      marker: mapRange(changes, kind.marker),
-      checkbox: kind.checkbox
-        ? {
-            checked: kind.checkbox.checked,
-            span: mapRange(changes, kind.checkbox.span),
-          }
-        : null,
-    };
-  } else if (kind.type === "code-block") {
-    kind = {
-      ...kind,
-      open_fence: mapRange(changes, kind.open_fence),
-      close_fence: kind.close_fence
-        ? mapRange(changes, kind.close_fence)
-        : null,
-      info_span: kind.info_span ? mapRange(changes, kind.info_span) : null,
-    };
+  if (typeof kind === "object" && kind !== null) {
+    if (kind.type === "quote") {
+      kind = {
+        type: "quote",
+        line_markers: kind.line_markers.map((m) => mapRange(changes, m)),
+      };
+    } else if (kind.type === "list-item") {
+      kind = {
+        ...kind,
+        marker: mapRange(changes, kind.marker),
+        checkbox: kind.checkbox
+          ? {
+              checked: kind.checkbox.checked,
+              span: mapRange(changes, kind.checkbox.span),
+            }
+          : null,
+      };
+    } else if (kind.type === "code-block") {
+      kind = {
+        ...kind,
+        open_fence: mapRange(changes, kind.open_fence),
+        close_fence: kind.close_fence
+          ? mapRange(changes, kind.close_fence)
+          : null,
+        info_span: kind.info_span ? mapRange(changes, kind.info_span) : null,
+      };
+    }
   }
   return { kind, span, markers, content };
 }
@@ -664,13 +677,13 @@ const focusField = StateField.define<boolean>({
   },
 });
 
-function buildDecorSet(
+export function buildNotistDecorSet(
   state: EditorState,
-  decors: EditorDecor[],
+  decors: readonly EditorDecor[],
+  focused: boolean,
 ): DecorationSet {
   const doc = state.doc;
   const docLen = doc.length;
-  const focused = state.field(focusField);
   const pending: PendingDeco[] = [];
 
   const clamp = (n: number) => Math.max(0, Math.min(n, docLen));
@@ -707,10 +720,70 @@ function buildDecorSet(
     pending.push({ from: f, to: t, deco, isReplace: true });
   };
 
+  // Collect LSP comment decors and enclosing non-comment spans so local
+  // `%% ... %%` fallback stays silent inside Notist code/attrs/widgets while
+  // seamlessly handling comments before and after LSP comment support.
+  const lspComments: CommentDecorInput[] = [];
+  const excludedSpans: CommentSpan[] = [];
   for (const d of decors) {
     const from = clamp(d.span.from);
     const to = clamp(d.span.to);
+    if (to <= from) continue;
+    if (isLspCommentDecorKind(d.kind)) {
+      lspComments.push({
+        from,
+        to,
+        markers: d.markers,
+        isBlock:
+          typeof d.kind === "object" &&
+          d.kind !== null &&
+          "is_block" in d.kind &&
+          typeof d.kind.is_block === "boolean"
+            ? d.kind.is_block
+            : undefined,
+      });
+    } else if (
+      typeof d.kind === "object" &&
+      d.kind !== null &&
+      (d.kind.type === "code-block" ||
+        d.kind.type === "inline-code" ||
+        d.kind.type === "widget-slot" ||
+        d.kind.type === "notist-import" ||
+        d.kind.type === "notist-attr")
+    ) {
+      excludedSpans.push({ from, to });
+    }
+  }
+
+  const comments = resolveCommentDecorItems(doc, lspComments, excludedSpans);
+  for (const c of comments) {
+    const touchFrom = c.isBlock ? c.blockFrom : c.from;
+    const touchTo = c.isBlock ? c.blockTo : c.to;
+    const active = isRangeTouched(state, focused, touchFrom, touchTo);
+    if (!active) {
+      if (c.isBlock) {
+        addReplace(c.blockFrom, c.blockTo, hideBlockDeco);
+      } else {
+        addReplace(c.from, c.to, hideDeco);
+      }
+    } else {
+      addMark(c.from, c.to, "cm-md-comment");
+      for (const m of c.markers) {
+        addMark(m.from, m.to, "cm-md-comment-marker");
+      }
+    }
+  }
+
+  for (const d of decors) {
+    if (isLspCommentDecorKind(d.kind)) continue;
+    if (typeof d.kind !== "object" || d.kind === null) continue;
+
+    const from = clamp(d.span.from);
+    const to = clamp(d.span.to);
     if (to < from) continue;
+    if (comments.length > 0 && isRangeInsideComments(comments, from, to)) {
+      continue;
+    }
 
     switch (d.kind.type) {
       case "heading": {
@@ -772,6 +845,12 @@ function buildDecorSet(
           addLine(doc.line(ln).from, "cm-notist-blockquote");
         }
         for (const m of d.kind.line_markers) {
+          if (
+            comments.length > 0 &&
+            isRangeInsideComments(comments, m.from, m.to)
+          ) {
+            continue;
+          }
           if (!isLineTouched(state, focused, m.from)) {
             addReplace(m.from, m.to, hideDeco);
           } else {
@@ -891,8 +970,9 @@ function buildDecorSet(
         }
         break;
       }
+      case "comment":
       case "widget-slot":
-        // Handled by `widgetField`
+        // Handled above / by `widgetField`
         break;
     }
   }
@@ -925,6 +1005,7 @@ function buildWidgetDecorSet(
   const doc = state.doc;
   const docLen = doc.length;
   const focused = state.field(focusField);
+  const comments = findMarkdownComments(doc);
   const pending: PendingDeco[] = [];
 
   for (const w of widgets) {
@@ -934,6 +1015,9 @@ function buildWidgetDecorSet(
     const from = Math.max(0, Math.min(w.from, docLen));
     const to = Math.max(from, Math.min(w.to, docLen));
     if (to <= from) continue;
+    if (comments.length > 0 && isRangeInsideComments(comments, from, to)) {
+      continue;
+    }
 
     const active = isRangeTouched(state, focused, from, to);
 
@@ -1477,7 +1561,12 @@ export function createNotistLivePreviewExtension(
   // `focusField`, and `state.selection` cleanly in one place!
   const decorProvider = EditorView.decorations.compute(
     [decorField, focusField, "selection", "doc"],
-    (state) => buildDecorSet(state, state.field(decorField).decors),
+    (state) =>
+      buildNotistDecorSet(
+        state,
+        state.field(decorField).decors,
+        state.field(focusField),
+      ),
   );
 
   const widgetField = StateField.define<WidgetFieldState>({
@@ -1882,5 +1971,7 @@ export function createNotistLivePreviewExtension(
     focusHandlers,
     coordinatorPlugin,
     notistLivePreviewTheme,
+    markdownCommentTheme,
+    markdownCommentKeymap,
   ];
 }

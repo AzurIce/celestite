@@ -41,6 +41,7 @@ export type EditorDecorKind =
   | { type: "divider" }
   | { type: "notist-import" }
   | { type: "notist-attr"; is_doc: boolean }
+  | { type: "comment"; is_block?: boolean }
   | {
       type: "widget-slot";
       slot_id: number;
