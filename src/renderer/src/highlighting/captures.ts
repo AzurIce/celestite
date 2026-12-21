@@ -64,6 +64,17 @@ export function compareHighlights(a: Highlight, b: Highlight) {
   return a.from - b.from || b.to - a.to;
 }
 
+// Both inline parsers can recover nested Notist blocks as shortcut links.
+// Require line breaks inside both delimiters to keep #[shortcut] and wrapped labels.
+function isNotistMarkupBlock(node: QueryCapture["node"]) {
+  const link = node.parent;
+  if (link?.type !== "shortcut_link") return false;
+  const prefix = link.previousSibling;
+  if (prefix?.type !== "#" || prefix.endIndex !== link.startIndex) return false;
+  const label = node.text;
+  return /^[ \t]*\r?\n/.test(label) && /\n[ \t]*$/.test(label);
+}
+
 // Resolve generic captures before clipping. Otherwise unrelated nested marks
 // (a fence, its content and the first keyword) can collapse to the same range.
 export function highlightsFor(
@@ -86,16 +97,13 @@ export function highlightsFor(
         parent = parent.parent;
       if (!parent) continue;
     }
-    // The inline parser can recover a nested Notist #[...] body as a
-    // shortcut link. Only an adjacent hash makes it a markup opener.
-    if (grammar.id === "notist_markdown_inline" && node.type === "link_text") {
-      const link = node.parent;
-      if (link?.type === "shortcut_link") {
-        const prefix = link.previousSibling;
-        if (prefix?.type === "#" && prefix.endIndex === link.startIndex)
-          continue;
-      }
-    }
+    if (
+      (grammar.id === "notist_markdown_inline" ||
+        grammar.id === "markdown_inline") &&
+      node.type === "link_text" &&
+      isNotistMarkupBlock(node)
+    )
+      continue;
     const kind = tokenKind(name);
     if (kind) tokens.push({ from: node.startIndex, to: node.endIndex, kind });
   }

@@ -100,6 +100,53 @@ for (const language of ["notist_markdown", "markdown"] as const) {
       ).toBeFalse();
     });
 
+    test("nested Notist markup blocks do not underline their contents as shortcut links", async () => {
+      const source = [
+        "@layout.Columns {}",
+        "#[",
+        "    @layout.Column {}",
+        "    #[",
+        "        2026.12.23",
+        "    ]",
+        "]",
+        "",
+        "[shortcut] and [link](https://example.org)",
+        "",
+        "#[shortcut] and #[linked](https://example.org)",
+        "",
+        "text # [",
+        "separated",
+        "]",
+        "",
+        "[",
+        "ordinary",
+        "]",
+        "",
+        "#[wrapped",
+        "label]",
+        "",
+        "#[",
+        "linked block",
+        "](https://example.org)",
+      ].join("\n");
+      const tokens = await parse(language, source);
+      expect(
+        labels(
+          source,
+          tokens.filter((t) => t.kind === "reference"),
+        ),
+      ).toEqual([
+        ["shortcut", "reference"],
+        ["link", "reference"],
+        ["shortcut", "reference"],
+        ["linked", "reference"],
+        ["\nseparated\n", "reference"],
+        ["\nordinary\n", "reference"],
+        ["wrapped\nlabel", "reference"],
+        ["\nlinked block\n", "reference"],
+      ]);
+    });
+
     test("uses UTF-16 viewport bounds and clips nested captures after resolving them", async () => {
       const source =
         "🍊\n\n" + "中文\n\n".repeat(130) + "```js\nconst n = 42;\n```";
@@ -111,30 +158,6 @@ for (const language of ["notist_markdown", "markdown"] as const) {
     });
   });
 }
-
-test("nested Notist markup blocks do not underline their contents as shortcut links", async () => {
-  const source = [
-    "@layout.Columns {}",
-    "#[",
-    "    @layout.Column {}",
-    "    #[",
-    "        Column content",
-    "    ]",
-    "]",
-    "",
-    "[shortcut] and [link](https://example.org)",
-  ].join("\n");
-  const tokens = await parse("notist_markdown", source);
-  expect(
-    labels(
-      source,
-      tokens.filter((t) => t.kind === "reference"),
-    ),
-  ).toEqual([
-    ["shortcut", "reference"],
-    ["link", "reference"],
-  ]);
-});
 
 test("Notist links keep URL highlighting inside the parentheses and preserve following prose", async () => {
   const url = "https://github.com/AzurIce/notist-components";
