@@ -38,16 +38,25 @@ export type {
   VaultRailVaultItem,
 };
 
+export type SlideCursor = { path: string; revision: string; line: number };
+
 export type SlidesState =
   | { status: "idle"; error?: string }
   | { status: "starting"; path: string }
-  | { status: "running"; path: string; url: string; error?: string };
+  | {
+      status: "running";
+      path: string;
+      url: string;
+      snapshot?: { revision: string; source: string };
+      error?: string;
+    };
 
 export const IPC_CHANNELS = {
   SLIDES_UNAVAILABLE: "slides:unavailable",
   SLIDES_START: "slides:start",
   SLIDES_STOP: "slides:stop",
   SLIDES_OPEN: "slides:open",
+  SLIDES_CURSOR: "slides:cursor",
   SLIDES_STATE: "slides:state",
   PING: "app:ping",
   GET_VERSIONS: "app:get-versions",
@@ -346,6 +355,8 @@ export interface CelestiteApi {
   stopSlides: () => Promise<void>;
   openSlides: () => Promise<void>;
   slidesUnavailable: () => Promise<string | null>;
+  slideCursor: (cursor: SlideCursor) => void;
+  onSlideCursor: (listener: (cursor: SlideCursor) => void) => () => void;
   onSlidesState: (listener: (state: SlidesState) => void) => () => void;
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;

@@ -196,6 +196,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       {(doc) => (
         <CodeMirrorSurface
           tabId={props.ctx.tabId}
+          slidePath={docPath}
           docId={doc().id}
           content={doc().content}
           extensions={extensions()}

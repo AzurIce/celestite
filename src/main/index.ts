@@ -32,6 +32,10 @@ const slides = new SlidesPreview(
   },
   () => lspManager.resolveWorkspaceTool("notist"),
   (url) => shell.openExternal(url),
+  (cursor) => {
+    for (const win of BrowserWindow.getAllWindows())
+      win.webContents.send(IPC_CHANNELS.SLIDES_CURSOR, cursor);
+  },
 );
 const terminalManager = new TerminalManager(
   () => workspaceService.getRootPath(),
@@ -68,6 +72,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SLIDES_START, (_, path: string) =>
     slides.start(path),
   );
+  ipcMain.on(IPC_CHANNELS.SLIDES_CURSOR, (_, cursor) => slides.locate(cursor));
   ipcMain.handle(IPC_CHANNELS.SLIDES_STOP, () => slides.stop());
   ipcMain.handle(IPC_CHANNELS.SLIDES_OPEN, () => slides.open());
   ipcMain.handle(IPC_CHANNELS.SLIDES_UNAVAILABLE, () => slides.unavailable());
