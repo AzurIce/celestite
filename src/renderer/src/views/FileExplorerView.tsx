@@ -1,4 +1,10 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onSettled,
+  Show,
+} from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { FileTree } from "../components/FileTree";
 import {
@@ -23,6 +29,13 @@ import type {
   TreeNode,
 } from "../types";
 import { DockViewHeader } from "../workbench/DockViewHeader";
+import {
+  classifyTreeDrag,
+  formatExternalImportNotice,
+  importSnapshottedExternalFiles,
+  resolveTreeDropTargetFolder,
+  snapshotDroppedFiles,
+} from "../workbench/externalDrop";
 import {
   copyTextToClipboard,
   createFilePathMenuItems,
@@ -180,16 +193,33 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     setSelectedFolder(node.kind === "folder" ? node.path : node.folder);
   };
 
-  const focusTreePath = (path: string) => {
+  const focusTreePath = (path: string, scrollIntoView = false) => {
     if (!scrollEl) return;
     const rows = scrollEl.querySelectorAll<HTMLElement>("[data-tree-path]");
     for (const row of rows) {
       if (row.dataset.treePath === path) {
+        if (scrollIntoView) {
+          row.scrollIntoView({ block: "nearest" });
+        }
         row.focus();
         break;
       }
     }
   };
+
+  onSettled(() => {
+    const clearExternalDropTarget = () => {
+      if (dragItems().length === 0 && dropTarget() !== null) {
+        setDropTarget(null);
+      }
+    };
+    window.addEventListener("drop", clearExternalDropTarget);
+    window.addEventListener("blur", clearExternalDropTarget);
+    return () => {
+      window.removeEventListener("drop", clearExternalDropTarget);
+      window.removeEventListener("blur", clearExternalDropTarget);
+    };
+  });
 
   // Reset transient explorer state when switching vaults or scopes
   createEffect(
@@ -537,8 +567,18 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const handleDragOverFolder = (e: DragEvent, folderPath: string) => {
+    const mode = classifyTreeDrag(dragItems().length, e.dataTransfer);
+    if (mode === "none") return;
+    if (mode === "external") {
+      if (!hasWorkspace()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setDropTarget(folderPath);
+      return;
+    }
+
     const items = dragItems();
-    if (items.length === 0) return;
     e.preventDefault();
     e.stopPropagation();
     if (props.workspace.canMoveItems(items, folderPath)) {
@@ -551,8 +591,63 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const handleDropOnFolder = (e: DragEvent, folderPath: string) => {
+    const mode = classifyTreeDrag(dragItems().length, e.dataTransfer);
+    if (mode === "none") return;
+
+    if (mode === "external") {
+      const root = props.workspace.rootPath();
+      if (!root) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDropTarget(null);
+      const snapshotted = snapshotDroppedFiles(e.dataTransfer, (file) =>
+        window.celestite.getPathForFile(file),
+      );
+      if (snapshotted.length === 0) return;
+      void importSnapshottedExternalFiles(
+        root,
+        folderPath,
+        snapshotted,
+        window.celestite,
+      )
+        .then(async (result) => {
+          if (props.workspace.rootPath() !== root) return;
+          if (result.imported.length > 0) {
+            if (folderPath) {
+              props.workspace.expandAncestors(folderPath);
+            }
+            await props.workspace.loadFolder(folderPath, true);
+            void props.workspace.refreshGitStatus();
+
+            const importedPaths = result.imported.map((entry) => entry.path);
+            const first = result.imported[0];
+            setSelectedPaths(new Set(importedPaths));
+            setAnchorPath(first.path);
+            setSelectedFolder(
+              first.kind === "folder" ? first.path : folderPath,
+            );
+
+            if (result.imported.length === 1 && first.kind === "file") {
+              await props.workspace.ensureDocumentByPath(first.path);
+            }
+            requestAnimationFrame(() => {
+              focusTreePath(first.path, true);
+            });
+          }
+
+          const notice = formatExternalImportNotice(result);
+          if (notice) {
+            lspClient.flashStatusNotice(notice);
+          }
+        })
+        .catch((err) => {
+          console.error("Failed to import dropped files:", err);
+          lspClient.flashStatusNotice("Failed to import dropped files");
+        });
+      return;
+    }
+
     const items = dragItems();
-    if (items.length === 0) return;
     e.preventDefault();
     e.stopPropagation();
     void props.workspace.moveItems(items, folderPath).then((moved) => {
@@ -896,7 +991,12 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             setSelectedFolder(baseFolder());
             openContextMenu(e, { kind: "root" });
           }}
-          onDragOver={(e) => handleDragOverFolder(e, baseFolder())}
+          onDragOver={(e) =>
+            handleDragOverFolder(
+              e,
+              resolveTreeDropTargetFolder({ kind: "root" }, baseFolder()),
+            )
+          }
           onDragLeave={(e) => {
             const container = e.currentTarget as HTMLElement;
             const related = e.relatedTarget as Node | null;
@@ -917,7 +1017,12 @@ export function FileExplorerView(props: FileExplorerViewProps) {
             }
             setDropTarget(null);
           }}
-          onDrop={(e) => handleDropOnFolder(e, baseFolder())}
+          onDrop={(e) =>
+            handleDropOnFolder(
+              e,
+              resolveTreeDropTargetFolder({ kind: "root" }, baseFolder()),
+            )
+          }
         >
           <FileTree
             nodes={props.workspace.scopedFileTree()}

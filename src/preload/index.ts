@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 import {
   IPC_CHANNELS,
   type CelestiteApi,
@@ -107,6 +107,28 @@ const api: CelestiteApi = {
       folder,
       mime,
       bytes,
+    ),
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
+  importExternalPaths: (rootPath, targetFolder, sourcePaths, options) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.FS_IMPORT_EXTERNAL_PATHS,
+      rootPath,
+      targetFolder,
+      sourcePaths,
+      options,
+    ),
+  importExternalFiles: (rootPath, targetFolder, files) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.FS_IMPORT_EXTERNAL_FILES,
+      rootPath,
+      targetFolder,
+      files,
     ),
   writeFile: (relPath, content) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_WRITE_FILE, relPath, content),

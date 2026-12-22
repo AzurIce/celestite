@@ -2849,6 +2849,11 @@ body.is-vault-rail-dragging * {
   container-name: cm-surface;
 }
 
+.cm-editor.cm-external-drop-active {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  background-color: var(--bg-hover);
+}
+
 /* ── Media Viewers (Image & Video) ──────────────────────────────────── */
 
 .media-stage {

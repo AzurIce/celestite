@@ -80,6 +80,8 @@ export const IPC_CHANNELS = {
   FS_STAT_FILE: "fs:stat-file",
   FS_READ_FILE: "fs:read-file",
   FS_SAVE_PASTED_IMAGE: "fs:save-pasted-image",
+  FS_IMPORT_EXTERNAL_PATHS: "fs:import-external-paths",
+  FS_IMPORT_EXTERNAL_FILES: "fs:import-external-files",
   FS_WRITE_FILE: "fs:write-file",
   FS_CREATE_FILE: "fs:create-file",
   FS_CREATE_FOLDER: "fs:create-folder",
@@ -335,6 +337,38 @@ export interface FileStatInfo {
   mtimeMs: number;
 }
 
+export const MAX_EXTERNAL_MEMORY_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_EXTERNAL_MEMORY_TOTAL_BYTES = 100 * 1024 * 1024;
+
+export interface ExternalMemoryFileInput {
+  name: string;
+  bytes: Uint8Array;
+}
+
+export interface ImportedExternalEntry {
+  kind: "file" | "folder";
+  /** Vault-relative POSIX path where the entry was written, e.g. "notes/photo (1).png" */
+  path: string;
+  /** Original source file or folder name */
+  sourceName: string;
+}
+
+export interface SkippedExternalEntry {
+  /** Source path or file name that could not be imported */
+  source: string;
+  reason: string;
+}
+
+export interface ImportExternalResult {
+  imported: ImportedExternalEntry[];
+  skipped: SkippedExternalEntry[];
+}
+
+export interface ImportExternalOptions {
+  /** Allow recursively copying dropped directories (defaults to true). */
+  allowDirectories?: boolean;
+}
+
 export type WorkspaceFileChangeKind = "created" | "changed" | "deleted";
 
 export interface WorkspaceFileChange {
@@ -399,6 +433,18 @@ export interface CelestiteApi {
     mime: string,
     bytes: Uint8Array,
   ) => Promise<string>;
+  getPathForFile: (file: File) => string;
+  importExternalPaths: (
+    rootPath: string,
+    targetFolder: string,
+    sourcePaths: string[],
+    options?: ImportExternalOptions,
+  ) => Promise<ImportExternalResult>;
+  importExternalFiles: (
+    rootPath: string,
+    targetFolder: string,
+    files: ExternalMemoryFileInput[],
+  ) => Promise<ImportExternalResult>;
   writeFile: (relPath: string, content: string) => Promise<void>;
   createFile: (relPath: string) => Promise<void>;
   createFolder: (relPath: string) => Promise<void>;

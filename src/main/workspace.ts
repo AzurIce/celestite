@@ -24,9 +24,12 @@ import {
   EMPTY_WORKSPACE_SESSION_STATE,
   IPC_CHANNELS,
   type AutoSaveMode,
+  type ExternalMemoryFileInput,
   type FileStatInfo,
   type GitFileStatus,
   type GitStatusSnapshot,
+  type ImportExternalOptions,
+  type ImportExternalResult,
   type PersistedDockLayout,
   type PersistedDockSlot,
   type PersistedEditorLayout,
@@ -54,6 +57,11 @@ import {
   normalizeVaultRailItems,
   sanitizeVaultAppearance,
 } from "@shared/vaultRail";
+import {
+  importExternalMemoryFilesIntoRoot,
+  importExternalPathsIntoRoot,
+  type ExternalImportExecutionResult,
+} from "./externalImport";
 import { MAX_DIR_WATCHERS, TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
 import type { LspManager } from "./lsp";
 import {
@@ -1592,6 +1600,65 @@ export class WorkspaceService {
     return folder ? `${folder}/${name}` : name;
   }
 
+  private finalizeExternalImport(
+    result: ExternalImportExecutionResult,
+  ): ImportExternalResult {
+    if (result.imported.length > 0) {
+      for (const entry of result.imported) {
+        this.watcher.recordSelfMutation(entry.path);
+      }
+      this.emitWorkspaceChanged(
+        {
+          changes: result.imported.map((entry) => ({
+            path: entry.path,
+            kind: "created",
+          })),
+          hasUnknownChanges: false,
+        },
+        result.createdAbsPaths.map((absPath) => ({
+          absPath,
+          kind: "created",
+        })),
+      );
+    }
+    return {
+      imported: result.imported,
+      skipped: result.skipped,
+    };
+  }
+
+  async importExternalPaths(
+    rootPath: string,
+    targetFolder: string,
+    sourcePaths: string[],
+    options?: ImportExternalOptions,
+  ): Promise<ImportExternalResult> {
+    const root = this.requireRoot();
+    if (root !== rootPath) throw new Error("Vault changed during import");
+    const result = await importExternalPathsIntoRoot(
+      root,
+      targetFolder,
+      sourcePaths,
+      options,
+    );
+    return this.finalizeExternalImport(result);
+  }
+
+  async importExternalFiles(
+    rootPath: string,
+    targetFolder: string,
+    files: ExternalMemoryFileInput[],
+  ): Promise<ImportExternalResult> {
+    const root = this.requireRoot();
+    if (root !== rootPath) throw new Error("Vault changed during import");
+    const result = await importExternalMemoryFilesIntoRoot(
+      root,
+      targetFolder,
+      files,
+    );
+    return this.finalizeExternalImport(result);
+  }
+
   async writeFileContent(relPath: string, content: string): Promise<void> {
     const root = this.requireRoot();
     const abs = await resolveInsideRoot(root, relPath);
@@ -1756,6 +1823,26 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
       mime: string,
       bytes: Uint8Array,
     ) => service.savePastedImage(rootPath, folder, mime, bytes),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FS_IMPORT_EXTERNAL_PATHS,
+    (
+      _event,
+      rootPath: string,
+      targetFolder: string,
+      sourcePaths: string[],
+      options?: ImportExternalOptions,
+    ) =>
+      service.importExternalPaths(rootPath, targetFolder, sourcePaths, options),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.FS_IMPORT_EXTERNAL_FILES,
+    (
+      _event,
+      rootPath: string,
+      targetFolder: string,
+      files: ExternalMemoryFileInput[],
+    ) => service.importExternalFiles(rootPath, targetFolder, files),
   );
   ipcMain.handle(
     IPC_CHANNELS.FS_WRITE_FILE,

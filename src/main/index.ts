@@ -1,5 +1,6 @@
 import { SlidesPreview } from "./slides";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   app,
   BrowserWindow,
@@ -10,6 +11,7 @@ import {
   shell,
 } from "electron";
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
+import { isAllowedAppNavigation } from "./externalImport";
 import { LspManager, registerLspIpc } from "./lsp";
 import { registerTerminalIpc, TerminalManager } from "./terminal";
 import {
@@ -130,6 +132,19 @@ function createMainWindow(): BrowserWindow {
     return { action: "deny" };
   });
 
+  const rendererEntryPath = join(import.meta.dirname, "../renderer/index.html");
+  const allowedRendererUrl =
+    isDev && process.env["ELECTRON_RENDERER_URL"]
+      ? process.env["ELECTRON_RENDERER_URL"]
+      : pathToFileURL(rendererEntryPath).href;
+
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    if (isAllowedAppNavigation(targetUrl, allowedRendererUrl)) {
+      return;
+    }
+    event.preventDefault();
+  });
+
   if (isDev) {
     mainWindow.webContents.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown") return;
@@ -148,9 +163,7 @@ function createMainWindow(): BrowserWindow {
   if (isDev && process.env["ELECTRON_RENDERER_URL"]) {
     void mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
   } else {
-    void mainWindow.loadFile(
-      join(import.meta.dirname, "../renderer/index.html"),
-    );
+    void mainWindow.loadFile(rendererEntryPath);
   }
 
   return mainWindow;

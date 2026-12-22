@@ -15,6 +15,7 @@ import { DockDropZone } from "./workbench/DockDropZone";
 import { DockPanel } from "./workbench/DockPanel";
 import { DockRail } from "./workbench/DockRail";
 import { EditorGrid } from "./workbench/EditorGrid";
+import { hasExternalFiles } from "./workbench/externalDrop";
 import { createWorkbenchLayout } from "./workbench/layout";
 import { createEditorResolver } from "./workbench/resolver";
 import { LspLogModal } from "./workbench/LspLogModal";
@@ -549,12 +550,31 @@ export default function App() {
       }
     };
 
+    const handleWindowDragOver = (e: DragEvent) => {
+      if (!hasExternalFiles(e.dataTransfer)) return;
+      if (!e.defaultPrevented) {
+        e.preventDefault();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = "none";
+        }
+      }
+    };
+
+    const handleWindowDrop = (e: DragEvent) => {
+      if (!hasExternalFiles(e.dataTransfer)) return;
+      if (!e.defaultPrevented) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("blur", handleWindowBlur);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("pagehide", handlePageHide);
     window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("dragover", handleWindowDragOver);
+    window.addEventListener("drop", handleWindowDrop);
     return () => {
       workspace.flushUnsavedDraftsNow();
       flushPendingSessionSave(true);
@@ -571,6 +591,8 @@ export default function App() {
       window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("dragover", handleWindowDragOver);
+      window.removeEventListener("drop", handleWindowDrop);
       terminal.dispose();
     };
   });
