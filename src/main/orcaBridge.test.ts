@@ -14,6 +14,7 @@ const {
   CELESTITE_MCP_TOOL_NAME,
   extractBotTargetFromToolsResponse,
   extractSessionIdFromLaunchResponse,
+  isInternalOrcaMessage,
   isOrcaChatUnavailableError,
   normalizeOrcaSessionId,
   OrcaBridgeError,
@@ -200,6 +201,106 @@ describe("OrcaBridgeService parsing & CLI helpers", () => {
     expect(read.activeTools).toEqual([
       { name: "celestite_read_buffer", state: "running" },
     ]);
+  });
+
+  test("parseAgentReadResponse preserves consecutive async-wakeup assistant replies and filters internal mail/NO_REPLY noise", () => {
+    expect(isInternalOrcaMessage("assistant", "NO_REPLY")).toBe(true);
+    expect(isInternalOrcaMessage("assistant", "Normal reply")).toBe(false);
+    expect(
+      isInternalOrcaMessage(
+        "user",
+        "──── From: ORCA_SESSION_ID:ABC (status) ────\nSubject: Re: RL\nBody\n[Agent mail. ...]",
+      ),
+    ).toBe(true);
+    expect(isInternalOrcaMessage("user", "[Orca: session resumed]")).toBe(true);
+    expect(isInternalOrcaMessage("user", "[Agent mail] worker done")).toBe(
+      true,
+    );
+    expect(
+      isInternalOrcaMessage(
+        "user",
+        "我们那个基于 RL 解决高难配方的思路有做整理嘛？",
+      ),
+    ).toBe(false);
+
+    // Mid-Turn-2 (asynchronously woken by agent mail, still working)
+    const midTurn2 = parseAgentReadResponse("sess-async", {
+      ok: true,
+      result: {
+        state: "working",
+        limited: false,
+        entries: [
+          { kind: "message", role: "user", text: "帮我整理 RL 高难配方思路" },
+          { kind: "tool", name: "read_file", state: "completed" },
+          {
+            kind: "message",
+            role: "assistant",
+            text: "刚去 Tomestone 那条会话捞，收到回复后马上帮你整理好写进 Vault。",
+          },
+          {
+            kind: "message",
+            role: "user",
+            text: "──── From: ORCA_SESSION_ID:ECC3 (status) ────\nSubject: Re: RL\n详细信息...\n[Agent mail. Status never wakes...]",
+          },
+          { kind: "tool", name: "write_file", state: "running" },
+        ],
+      },
+    });
+    expect(midTurn2.state).toBe("working");
+    expect(midTurn2.messages).toHaveLength(2);
+    expect(midTurn2.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    // Only Turn 2's tool is active; Turn 1's completed read_file was cleared on wakeup
+    expect(midTurn2.activeTools).toEqual([
+      { name: "write_file", state: "running" },
+    ]);
+
+    // After Turn 2 finishes (with an intermediate silent NO_REPLY turn too)
+    const doneTurn2 = parseAgentReadResponse("sess-async", {
+      ok: true,
+      result: {
+        state: "done",
+        limited: true,
+        entries: [
+          { kind: "message", role: "user", text: "帮我整理 RL 高难配方思路" },
+          { kind: "tool", name: "read_file", state: "completed" },
+          {
+            kind: "message",
+            role: "assistant",
+            text: "刚去 Tomestone 那条会话捞，收到回复后马上帮你整理好写进 Vault。",
+          },
+          {
+            kind: "message",
+            role: "user",
+            text: "──── From: STRUCTWORKER_1 (worker_done) ────\nSubject: intermediate\n[Agent mail. ...]",
+          },
+          { kind: "message", role: "assistant", text: "NO_REPLY" },
+          {
+            kind: "message",
+            role: "user",
+            text: "──── From: ORCA_SESSION_ID:ECC3 (status) ────\nSubject: Re: RL\n[Agent mail. ...]",
+          },
+          { kind: "tool", name: "write_file", state: "completed" },
+          { kind: "tool", name: "edit_file", state: "completed" },
+          {
+            kind: "message",
+            role: "assistant",
+            text: "已经整理落盘到 Vault：expert-crafting-rl/README.md 与 projects/icexiv/README.md。",
+          },
+        ],
+      },
+    });
+    expect(doneTurn2.state).toBe("done");
+    expect(doneTurn2.activeTools).toEqual([]);
+    expect(doneTurn2.messages).toHaveLength(3);
+    expect(doneTurn2.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "assistant",
+    ]);
+    expect(doneTurn2.messages[1]?.text).toContain("Tomestone");
+    expect(doneTurn2.messages[2]?.text).toContain(
+      "expert-crafting-rl/README.md",
+    );
   });
 });
 
@@ -395,6 +496,15 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
 
     // Wait for background waitAndPoll to settle
     await new Promise((r) => setTimeout(r, 120));
+    expect(
+      cliCalls.some(
+        (c) =>
+          c[0] === "agent" &&
+          c[1] === "read" &&
+          c.includes("--limit") &&
+          c.includes("100"),
+      ),
+    ).toBe(true);
     const doneEvent = events.find((e) => e.phase === "done");
     expect(doneEvent).toBeDefined();
     expect(doneEvent?.messages?.some((m) => m.text === "Done answering!")).toBe(

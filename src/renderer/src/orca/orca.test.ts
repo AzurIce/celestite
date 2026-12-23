@@ -6,10 +6,19 @@ import {
   composeOutgoingMessage,
   createChipsFromEditor,
   extractSourceReferences,
+  parseInlineCodePathReference,
+  resolveVaultRelativeFromHref,
+  resolveWorkspacePathCandidates,
   splitPushContextPrefix,
   truncateSelectionText,
 } from "./contextBuilder";
-import { createOrcaController, type OrcaBridgeApi } from "./controller";
+import {
+  areToolActivitiesEqual,
+  createOrcaController,
+  isNearBottom,
+  reconcileChatMessages,
+  type OrcaBridgeApi,
+} from "./controller";
 import {
   activeEditorSnapshot,
   buildActiveEditorSnapshot,
@@ -184,6 +193,92 @@ describe("Push context builder & truncation", () => {
       character: 1,
     });
   });
+
+  test("extractSourceReferences & resolvers handle vault file:// links, workspace-relative paths, and scope candidates", () => {
+    const markdown = [
+      "- 新建设计文档：[expert-crafting-rl/README.md](file:///home/azurice/Files/Vault/scopes/default/projects/icexiv/expert-crafting-rl/README.md)",
+      "- 已挂入索引：[projects/icexiv/README.md](file:///home/azurice/Files/Vault/scopes/default/projects/icexiv/README.md#L12-L20)",
+      "- 互链：`crafting-macro-coverage/README.md` 与 `projects/other/design.md`",
+      "- 外部链接：[outside](file:///etc/hosts) 和 [item](item:489) 和 [web](https://example.com/a/b.md)",
+    ].join("\n");
+
+    const refs = extractSourceReferences(markdown, {
+      vaultRoot: "/home/azurice/Files/Vault",
+    });
+
+    expect(refs).toEqual([
+      {
+        label: "expert-crafting-rl/README.md",
+        relPath: "scopes/default/projects/icexiv/expert-crafting-rl/README.md",
+        line: 1,
+        character: 1,
+      },
+      {
+        label: "README.md:12",
+        relPath: "scopes/default/projects/icexiv/README.md",
+        line: 12,
+        character: 1,
+      },
+      {
+        label: "crafting-macro-coverage/README.md",
+        relPath: "crafting-macro-coverage/README.md",
+        line: 1,
+        character: 1,
+      },
+      {
+        label: "design.md",
+        relPath: "projects/other/design.md",
+        line: 1,
+        character: 1,
+      },
+    ]);
+
+    expect(
+      resolveVaultRelativeFromHref(
+        "file:///home/azurice/Files/Vault/notes/spec.md#L25",
+        "/home/azurice/Files/Vault",
+      ),
+    ).toEqual({
+      label: "spec.md:25",
+      relPath: "notes/spec.md",
+      line: 25,
+      character: 1,
+    });
+    expect(
+      resolveVaultRelativeFromHref(
+        "file:///outside/Vault/spec.md",
+        "/home/azurice/Files/Vault",
+      ),
+    ).toBeNull();
+    expect(resolveVaultRelativeFromHref("item:489", "/vault")).toBeNull();
+
+    expect(
+      parseInlineCodePathReference("expert-crafting-rl/README.md"),
+    ).toEqual({
+      label: "expert-crafting-rl/README.md",
+      relPath: "expert-crafting-rl/README.md",
+      line: 1,
+      character: 1,
+    });
+    expect(parseInlineCodePathReference("notist check --offline")).toBeNull();
+
+    const candidates = resolveWorkspacePathCandidates(
+      "expert-crafting-rl/README.md",
+      {
+        activeScopePath: "scopes/default",
+        activeDocRelPath: "scopes/default/projects/icexiv/README.md",
+        scopePaths: ["scopes/default", "scopes/work"],
+        loadedDocPaths: [
+          "scopes/default/projects/icexiv/expert-crafting-rl/README.md",
+        ],
+      },
+    );
+    expect(candidates).toContain("expert-crafting-rl/README.md");
+    expect(candidates).toContain("scopes/default/expert-crafting-rl/README.md");
+    expect(candidates).toContain(
+      "scopes/default/projects/icexiv/expert-crafting-rl/README.md",
+    );
+  });
 });
 
 describe("Keep-alive OrcaController", () => {
@@ -322,5 +417,295 @@ describe("Keep-alive OrcaController", () => {
     expect(ctrl.messages()[1]?.text).toBe("Here is the summary.");
 
     ctrl.dispose();
+  });
+
+  test("idle polling detects async wakeup (state=working), switches to fast polling, pulls Turn 2, and pauses when hidden/closed", async () => {
+    let readCount = 0;
+    const readTimestamps: number[] = [];
+
+    const snapshots = [
+      // 1. Initial load: Turn 1 done
+      {
+        state: "done",
+        messages: [
+          { id: "m1", role: "user" as const, text: "帮我整理 RL 思路" },
+          { id: "m2", role: "assistant" as const, text: "刚去 Tomestone 捞" },
+        ],
+        activeTools: [],
+      },
+      // 2. Idle poll discovers async wakeup: state=working with Turn 2 tool
+      {
+        state: "working",
+        messages: [
+          { id: "m1", role: "user" as const, text: "帮我整理 RL 思路" },
+          { id: "m2", role: "assistant" as const, text: "刚去 Tomestone 捞" },
+        ],
+        activeTools: [{ name: "write_file", state: "running" }],
+      },
+      // 3. Fast poll gets Turn 2 final reply
+      {
+        state: "done",
+        messages: [
+          { id: "m1", role: "user" as const, text: "帮我整理 RL 思路" },
+          { id: "m2", role: "assistant" as const, text: "刚去 Tomestone 捞" },
+          {
+            id: "m3",
+            role: "assistant" as const,
+            text: "已整理落盘 expert-crafting-rl/README.md",
+          },
+        ],
+        activeTools: [],
+      },
+    ];
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life", agent: "antigravity" }],
+        defaultBot: "Life",
+      }),
+      openApp: async () => ({ ok: true }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [
+        {
+          sessionId: "sess-async-1",
+          botName: "Life",
+          vaultRoot: "/vault/demo",
+          title: "Celestite · Vault",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      createSession: async () => {
+        throw new Error("unexpected");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => {
+        readTimestamps.push(Date.now());
+        const idx = Math.min(readCount, snapshots.length - 1);
+        readCount += 1;
+        const snap = snapshots[idx]!;
+        return {
+          sessionId,
+          state: snap.state,
+          messages: snap.messages.map((m) => ({ ...m })),
+          activeTools: snap.activeTools.map((t) => ({ ...t })),
+          limited: false,
+        };
+      },
+      sendMessage: async (sessionId) => ({ sessionId }),
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "node bridge.mjs",
+        message: "Registered 'celestite' MCP bridge on Life",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "node bridge.mjs",
+        message: "Removed",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({
+      api: () => mockApi,
+      idlePollIntervalMs: 70,
+      fastPollIntervalMs: 20,
+      mcpNoticeAutoDismissMs: 40,
+      focusSyncDebounceMs: 0,
+    });
+
+    ctrl.setVaultRoot("/vault/demo");
+    ctrl.setViewActive(true);
+    await ctrl.refreshStatus();
+
+    expect(ctrl.messages()).toHaveLength(2);
+    expect(ctrl.working()).toBe(false);
+    const firstMsgRef = ctrl.messages()[0];
+
+    // Wait for idle poll to detect state=working -> fast poll to receive Turn 2 reply
+    await new Promise((r) => setTimeout(r, 140));
+    expect(ctrl.messages()).toHaveLength(3);
+    expect(ctrl.messages()[2]?.text).toContain("expert-crafting-rl/README.md");
+    expect(ctrl.working()).toBe(false);
+    expect(ctrl.workingSource()).toBe("idle");
+    // Unchanged prefix message preserves exact object reference (zero flicker)
+    expect(ctrl.messages()[0]).toBe(firstMsgRef);
+    // Interval between read 2 (working) and read 3 (done) should be fast (~20ms), well below idle (70ms)
+    expect(readTimestamps.length).toBeGreaterThanOrEqual(3);
+    expect(readTimestamps[2]! - readTimestamps[1]!).toBeLessThan(65);
+
+    // Closing the sidebar immediately stops background polling
+    ctrl.setViewActive(false);
+    const countAfterClose = readCount;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(readCount).toBe(countAfterClose);
+
+    // Reopening the sidebar triggers an immediate silent sync
+    ctrl.ensureInitialized();
+    ctrl.setViewActive(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(readCount).toBeGreaterThan(countAfterClose);
+
+    // Hiding the window pauses polling
+    ctrl.setPageVisible(false);
+    const countAfterHide = readCount;
+    await new Promise((r) => setTimeout(r, 110));
+    expect(readCount).toBe(countAfterHide);
+
+    // Restoring visibility triggers immediate sync
+    ctrl.setPageVisible(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(readCount).toBeGreaterThan(countAfterHide);
+
+    ctrl.dispose();
+  });
+
+  test("MCP notice auto-dismisses and supports manual dismiss", async () => {
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life" }],
+        defaultBot: "Life",
+      }),
+      openApp: async () => ({ ok: true }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [],
+      createSession: async () => {
+        throw new Error("unused");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId) => ({ sessionId }),
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "node bridge.mjs",
+        message: "Registered 'celestite' MCP bridge on Life",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "node bridge.mjs",
+        message: "Removed 'celestite' MCP bridge from Life",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({
+      api: () => mockApi,
+      mcpNoticeAutoDismissMs: 45,
+    });
+
+    await ctrl.registerMcpBridge();
+    expect(ctrl.mcpNotice()).toBe("Registered 'celestite' MCP bridge on Life");
+
+    // Auto-dismisses after timeout
+    await new Promise((r) => setTimeout(r, 70));
+    expect(ctrl.mcpNotice()).toBeNull();
+
+    // Manual dismiss clears immediately
+    await ctrl.unregisterMcpBridge();
+    expect(ctrl.mcpNotice()).toBe("Removed 'celestite' MCP bridge from Life");
+    ctrl.dismissMcpNotice();
+    expect(ctrl.mcpNotice()).toBeNull();
+
+    ctrl.dispose();
+  });
+
+  test("reconcileChatMessages, areToolActivitiesEqual, and isNearBottom enforce zero-flicker and smart scroll boundaries", () => {
+    const m1 = { id: "s:0:user", role: "user" as const, text: "Hi" };
+    const m2 = {
+      id: "s:1:assistant",
+      role: "assistant" as const,
+      text: "Turn 1",
+    };
+    const prev = [m1, m2];
+
+    // Identical content returns exact previous array reference
+    const same = reconcileChatMessages(prev, [
+      { id: "s:9:user", role: "user", text: "Hi" },
+      { id: "s:10:assistant", role: "assistant", text: "Turn 1" },
+    ]);
+    expect(same).toBe(prev);
+
+    // Appended Turn 2 keeps existing references intact
+    const appended = reconcileChatMessages(prev, [
+      { id: "s:0:user", role: "user", text: "Hi" },
+      { id: "s:1:assistant", role: "assistant", text: "Turn 1" },
+      { id: "s:2:assistant", role: "assistant", text: "Turn 2" },
+    ]);
+    expect(appended).not.toBe(prev);
+    expect(appended[0]).toBe(m1);
+    expect(appended[1]).toBe(m2);
+    expect(appended[2]?.text).toBe("Turn 2");
+
+    // Sliding window (oldest dropped by --limit) still preserves surviving item reference
+    const shifted = reconcileChatMessages(prev, [
+      { id: "s:0:assistant", role: "assistant", text: "Turn 1" },
+      { id: "s:1:assistant", role: "assistant", text: "Turn 2" },
+    ]);
+    expect(shifted[0]).toBe(m2);
+    expect(shifted[1]?.text).toBe("Turn 2");
+
+    expect(
+      areToolActivitiesEqual(
+        [{ name: "read_file", state: "running" }],
+        [{ name: "read_file", state: "running" }],
+      ),
+    ).toBe(true);
+    expect(
+      areToolActivitiesEqual(
+        [{ name: "read_file", state: "running" }],
+        [{ name: "write_file", state: "running" }],
+      ),
+    ).toBe(false);
+
+    // Smart auto-scroll boundaries
+    expect(
+      isNearBottom({ scrollTop: 500, scrollHeight: 1000, clientHeight: 500 }),
+    ).toBe(true);
+    expect(
+      isNearBottom({ scrollTop: 460, scrollHeight: 1000, clientHeight: 500 }),
+    ).toBe(true);
+    expect(
+      isNearBottom({ scrollTop: 452, scrollHeight: 1000, clientHeight: 500 }),
+    ).toBe(true);
+    expect(
+      isNearBottom({ scrollTop: 451, scrollHeight: 1000, clientHeight: 500 }),
+    ).toBe(false);
+    expect(
+      isNearBottom({ scrollTop: 0, scrollHeight: 300, clientHeight: 500 }),
+    ).toBe(true);
   });
 });

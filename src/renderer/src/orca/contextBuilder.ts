@@ -320,47 +320,390 @@ export interface ParsedSourceReference {
   character: number;
 }
 
+export interface ExtractSourceReferencesOptions {
+  vaultRoot?: string | null;
+}
+
+const KNOWN_FILE_EXTS =
+  "md|not|ts|tsx|js|jsx|mjs|cjs|rs|py|nix|json|toml|css|html|c|cc|cpp|h|hpp|yaml|yml|sh|txt|pdf|png|jpg|jpeg|webp|svg|csv";
+
+const GENERIC_BASENAMES = new Set([
+  "readme.md",
+  "index.md",
+  "index.not",
+  "index.ts",
+  "index.tsx",
+  "index.js",
+  "mod.rs",
+  "lib.rs",
+  "main.rs",
+  "main.ts",
+  "main.py",
+]);
+
 const VIRTUAL_REF_RE =
   /\b((?:notist-builtin|notist-git):\/\/\/[^\s)`'"<>:]*[^\s)`'"<>:.,;])(?::(\d+)(?::(\d+))?)?(?=[\s)`'"<>,.;]|$)/g;
 
-const FILE_LINE_REF_RE =
-  /(?:^|[\s(`'"\[])((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:md|not|ts|tsx|js|jsx|mjs|cjs|rs|py|nix|json|toml|css|html|c|cc|cpp|h|hpp|yaml|yml|sh|txt)):(\d+)(?::(\d+))?(?=[\s)`'"\],.;]|$)/g;
+const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)\s]+)\)/g;
+
+const FILE_LINE_REF_RE = new RegExp(
+  `(?:^|[\\s(\`'"\\[])((?:[A-Za-z0-9_.-]+\\/)*[A-Za-z0-9_.-]+\\.(?:${KNOWN_FILE_EXTS})):(\\d+)(?::(\\d+))?(?=[\\s)\`'"\\],.;]|$)`,
+  "g",
+);
+
+const RELATIVE_FILE_PATH_RE = new RegExp(
+  `(?:^|[\\s(\`'"\\[：，、；])((?:[A-Za-z0-9_.-]+\\/)+[A-Za-z0-9_.-]+\\.(?:${KNOWN_FILE_EXTS}))(?=[\\s)\`'"\\],.;：，、；（）]|$)`,
+  "g",
+);
+
+const KNOWN_EXT_TAIL_RE = new RegExp(`\\.(?:${KNOWN_FILE_EXTS})$`, "i");
+
+function formatRelPathLabel(
+  relPath: string,
+  hasExplicitLine: boolean,
+  line: number,
+): string {
+  const base = basenameOf(relPath);
+  if (hasExplicitLine) {
+    return `${base}:${line}`;
+  }
+  if (GENERIC_BASENAMES.has(base.toLowerCase()) && relPath.includes("/")) {
+    const parts = relPath.split("/").filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+    }
+  }
+  return base;
+}
+
+function parseTargetLineAndCol(raw: string): {
+  target: string;
+  line: number;
+  character: number;
+  hasExplicitLine: boolean;
+} {
+  const hashLineMatch = /#L(\d+)(?:-L?\d+)?$/i.exec(raw);
+  if (hashLineMatch) {
+    return {
+      target: raw.slice(0, hashLineMatch.index),
+      line: Math.max(1, Number.parseInt(hashLineMatch[1]!, 10)),
+      character: 1,
+      hasExplicitLine: true,
+    };
+  }
+  const colonLineMatch = /:(\d+)(?::(\d+))?$/.exec(raw);
+  if (colonLineMatch) {
+    return {
+      target: raw.slice(0, colonLineMatch.index),
+      line: Math.max(1, Number.parseInt(colonLineMatch[1]!, 10)),
+      character: colonLineMatch[2]
+        ? Math.max(1, Number.parseInt(colonLineMatch[2], 10))
+        : 1,
+      hasExplicitLine: true,
+    };
+  }
+  return { target: raw, line: 1, character: 1, hasExplicitLine: false };
+}
+
+function safeDecodeUri(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function normalizeRelativeSegments(rawPath: string): string | null {
+  const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normalized || normalized.startsWith("/")) return null;
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.some((p) => p === "." || p === "..")) return null;
+  return parts.join("/");
+}
+
+export function resolveVaultRelativeFromHref(
+  href: string,
+  vaultRoot?: string | null,
+): ParsedSourceReference | null {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith("#")) return null;
+
+  if (
+    trimmed.startsWith("notist-builtin:///") ||
+    trimmed.startsWith("notist-git:///")
+  ) {
+    const { target, line, character, hasExplicitLine } =
+      parseTargetLineAndCol(trimmed);
+    const shortName = target.split("/").pop() || target;
+    return {
+      label: hasExplicitLine ? `${shortName}:${line}` : shortName,
+      virtualUri: target,
+      line,
+      character,
+    };
+  }
+
+  if (/^file:\/\//i.test(trimmed)) {
+    const { target, line, character, hasExplicitLine } =
+      parseTargetLineAndCol(trimmed);
+    let fsPath = target
+      .replace(/^file:\/\/localhost/i, "")
+      .replace(/^file:\/\//i, "");
+    // On Windows file:///C:/... becomes /C:/... -> strip leading slash before drive letter
+    if (/^\/[A-Za-z]:\//.test(fsPath)) {
+      fsPath = fsPath.slice(1);
+    }
+    fsPath = safeDecodeUri(fsPath).replace(/\\/g, "/");
+    if (!vaultRoot) return null;
+    const normRoot = vaultRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!normRoot || !fsPath.startsWith(`${normRoot}/`)) {
+      return null;
+    }
+    const relPath = normalizeRelativeSegments(
+      fsPath.slice(normRoot.length + 1),
+    );
+    if (!relPath) return null;
+    return {
+      label: formatRelPathLabel(relPath, hasExplicitLine, line),
+      relPath,
+      line,
+      character,
+    };
+  }
+
+  // Reject non-file URL schemes (http:, https:, item:, mailto:, etc.)
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) {
+    return null;
+  }
+
+  const { target, line, character, hasExplicitLine } =
+    parseTargetLineAndCol(trimmed);
+  const decoded = safeDecodeUri(target);
+  const relPath = normalizeRelativeSegments(decoded);
+  if (!relPath || !KNOWN_EXT_TAIL_RE.test(relPath)) return null;
+
+  return {
+    label: formatRelPathLabel(relPath, hasExplicitLine, line),
+    relPath,
+    line,
+    character,
+  };
+}
+
+export function parseInlineCodePathReference(
+  codeText: string,
+  vaultRoot?: string | null,
+): ParsedSourceReference | null {
+  const trimmed = codeText.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+
+  if (
+    trimmed.startsWith("notist-builtin:///") ||
+    trimmed.startsWith("notist-git:///") ||
+    /^file:\/\//i.test(trimmed)
+  ) {
+    return resolveVaultRelativeFromHref(trimmed, vaultRoot);
+  }
+
+  const { target, line, character, hasExplicitLine } =
+    parseTargetLineAndCol(trimmed);
+  const relPath = normalizeRelativeSegments(target);
+  if (!relPath || !KNOWN_EXT_TAIL_RE.test(relPath)) return null;
+  // Require either an explicit line number or a directory slash for bare inline code paths
+  if (!hasExplicitLine && !relPath.includes("/")) return null;
+
+  return {
+    label: formatRelPathLabel(relPath, hasExplicitLine, line),
+    relPath,
+    line,
+    character,
+  };
+}
+
+export interface WorkspacePathResolutionContext {
+  activeScopePath?: string;
+  activeDocRelPath?: string | null;
+  scopePaths?: readonly string[];
+  loadedDocPaths?: readonly string[];
+}
+
+export function resolveWorkspacePathCandidates(
+  rawRelPath: string,
+  context: WorkspacePathResolutionContext = {},
+): string[] {
+  const relPath = normalizeRelativeSegments(rawRelPath);
+  if (!relPath) return [];
+
+  const candidates: string[] = [];
+  const add = (candidate: string | null) => {
+    if (!candidate || candidates.includes(candidate)) return;
+    candidates.push(candidate);
+  };
+
+  // 1. Exact vault-relative path
+  add(relPath);
+
+  // 2. Active scope prefix
+  if (context.activeScopePath) {
+    const scope = normalizeRelativeSegments(context.activeScopePath);
+    if (scope && !relPath.startsWith(`${scope}/`)) {
+      add(`${scope}/${relPath}`);
+    }
+  }
+
+  // 3. Ancestor folders of the currently open document (deepest first)
+  if (context.activeDocRelPath) {
+    const docPath = normalizeRelativeSegments(context.activeDocRelPath);
+    if (docPath && docPath.includes("/")) {
+      const dirParts = docPath.split("/").slice(0, -1);
+      for (let len = dirParts.length; len >= 1; len--) {
+        const prefix = dirParts.slice(0, len).join("/");
+        if (!relPath.startsWith(`${prefix}/`)) {
+          add(`${prefix}/${relPath}`);
+        }
+      }
+    }
+  }
+
+  // 4. Other configured vault scopes
+  if (context.scopePaths) {
+    for (const rawScope of context.scopePaths) {
+      const scope = normalizeRelativeSegments(rawScope);
+      if (scope && !relPath.startsWith(`${scope}/`)) {
+        add(`${scope}/${relPath}`);
+      }
+    }
+  }
+
+  // 5. Suffix match against already-loaded workspace documents
+  if (context.loadedDocPaths) {
+    const suffix = `/${relPath}`;
+    for (const rawDocPath of context.loadedDocPaths) {
+      const normDoc = normalizeRelativeSegments(rawDocPath);
+      if (normDoc && normDoc.endsWith(suffix)) {
+        add(normDoc);
+      }
+    }
+  }
+
+  return candidates;
+}
 
 export function extractSourceReferences(
   markdown: string,
+  options?: ExtractSourceReferencesOptions,
 ): ParsedSourceReference[] {
   const refs: ParsedSourceReference[] = [];
   const seen = new Set<string>();
+  const seenRelPaths = new Set<string>();
+  const vaultRoot = options?.vaultRoot ?? null;
+
+  const pushRef = (ref: ParsedSourceReference, hasExplicitLine: boolean) => {
+    const key = ref.virtualUri
+      ? `v:${ref.virtualUri}:${ref.line}:${ref.character}`
+      : `f:${ref.relPath}:${ref.line}:${ref.character}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (ref.relPath) {
+      seenRelPaths.add(ref.relPath);
+      if (!hasExplicitLine) {
+        seenRelPaths.add(`/${ref.relPath}`);
+      }
+    }
+    refs.push(ref);
+  };
 
   for (const match of markdown.matchAll(VIRTUAL_REF_RE)) {
     const uri = match[1]!;
     const line = match[2] ? Math.max(1, Number.parseInt(match[2], 10)) : 1;
     const character = match[3] ? Math.max(1, Number.parseInt(match[3], 10)) : 1;
-    const key = `v:${uri}:${line}:${character}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
     const shortName = uri.split("/").pop() || uri;
-    refs.push({
-      label: match[2] ? `${shortName}:${line}` : shortName,
-      virtualUri: uri,
-      line,
-      character,
-    });
+    pushRef(
+      {
+        label: match[2] ? `${shortName}:${line}` : shortName,
+        virtualUri: uri,
+        line,
+        character,
+      },
+      Boolean(match[2]),
+    );
   }
 
-  for (const match of markdown.matchAll(FILE_LINE_REF_RE)) {
+  // Extract markdown links [label](href) and mask them so labels/URLs aren't double-matched below
+  const maskedParts: string[] = [];
+  let maskCursor = 0;
+  for (const match of markdown.matchAll(MARKDOWN_LINK_RE)) {
+    const start = match.index ?? 0;
+    const full = match[0]!;
+    const href = match[2]!;
+    const parsed = resolveVaultRelativeFromHref(href, vaultRoot);
+    if (parsed) {
+      const hasExplicitLine = /(?:#L\d+|:\d+(?::\d+)?)$/i.test(href);
+      pushRef(parsed, hasExplicitLine);
+    }
+    maskedParts.push(markdown.slice(maskCursor, start));
+    maskedParts.push(" ".repeat(full.length));
+    maskCursor = start + full.length;
+  }
+  maskedParts.push(markdown.slice(maskCursor));
+  const maskedMarkdown = maskedParts.join("");
+
+  for (const match of maskedMarkdown.matchAll(FILE_LINE_REF_RE)) {
     const relPath = match[1]!;
     const line = Math.max(1, Number.parseInt(match[2]!, 10));
     const character = match[3] ? Math.max(1, Number.parseInt(match[3], 10)) : 1;
-    const key = `f:${relPath}:${line}:${character}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    refs.push({
-      label: `${basenameOf(relPath)}:${line}`,
-      relPath,
-      line,
-      character,
-    });
+    pushRef(
+      {
+        label: `${basenameOf(relPath)}:${line}`,
+        relPath,
+        line,
+        character,
+      },
+      true,
+    );
+  }
+
+  for (const match of maskedMarkdown.matchAll(RELATIVE_FILE_PATH_RE)) {
+    const relPath = normalizeRelativeSegments(match[1]!);
+    if (!relPath) continue;
+    // Skip if already extracted (either exact path or as suffix of a resolved file:// path)
+    if (
+      seenRelPaths.has(relPath) ||
+      Array.from(seenRelPaths).some((existing) =>
+        existing.endsWith(`/${relPath}`),
+      )
+    ) {
+      continue;
+    }
+    pushRef(
+      {
+        label: formatRelPathLabel(relPath, false, 1),
+        relPath,
+        line: 1,
+        character: 1,
+      },
+      false,
+    );
+  }
+
+  // Disambiguate colliding labels for distinct file paths
+  const labelCounts = new Map<string, number>();
+  for (const ref of refs) {
+    labelCounts.set(ref.label, (labelCounts.get(ref.label) ?? 0) + 1);
+  }
+  for (const ref of refs) {
+    if (
+      ref.relPath &&
+      ref.relPath.includes("/") &&
+      (labelCounts.get(ref.label) ?? 0) > 1
+    ) {
+      const parts = ref.relPath.split("/").filter(Boolean);
+      if (parts.length >= 2) {
+        const twoSeg = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+        ref.label = ref.label.includes(":") ? `${twoSeg}:${ref.line}` : twoSeg;
+      }
+    }
   }
 
   return refs;

@@ -12,11 +12,14 @@ import { ExternalLinkIcon, PlusIcon, ResetIcon } from "../components/Icons";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
 import {
   extractSourceReferences,
+  parseInlineCodePathReference,
+  resolveVaultRelativeFromHref,
+  resolveWorkspacePathCandidates,
   splitPushContextPrefix,
   type DiagnosticsSnapshotForChip,
   type ParsedSourceReference,
 } from "../orca/contextBuilder";
-import { getOrcaController } from "../orca/controller";
+import { getOrcaController, isNearBottom } from "../orca/controller";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import type { TabManager } from "../workbench/tabs";
@@ -113,9 +116,17 @@ function parseMarkdownBlocks(source: string): MarkdownBlock[] {
   return blocks;
 }
 
-function renderInlineMarkdown(text: string): JSX.Element[] {
+interface InlineMarkdownOptions {
+  vaultRoot: string | null;
+  onOpenReference?: (ref: ParsedSourceReference) => void;
+}
+
+function renderInlineMarkdown(
+  text: string,
+  options: InlineMarkdownOptions,
+): JSX.Element[] {
   const nodes: JSX.Element[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  const tokenRe = /(\[[^\]]+\]\([^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
   let lastIndex = 0;
 
   for (const match of text.matchAll(tokenRe)) {
@@ -124,8 +135,73 @@ function renderInlineMarkdown(text: string): JSX.Element[] {
       nodes.push(text.slice(lastIndex, start));
     }
     const token = match[0]!;
-    if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push(<code class="orca-md-code-inline">{token.slice(1, -1)}</code>);
+    if (token.startsWith("[")) {
+      const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token);
+      if (linkMatch) {
+        const rawLabel = linkMatch[1]!;
+        const labelNode =
+          rawLabel.startsWith("`") &&
+          rawLabel.endsWith("`") &&
+          rawLabel.length > 2 ? (
+            <code class="orca-md-code-inline">{rawLabel.slice(1, -1)}</code>
+          ) : (
+            rawLabel
+          );
+        const href = linkMatch[2]!;
+        const vaultRef = resolveVaultRelativeFromHref(href, options.vaultRoot);
+        if (vaultRef && options.onOpenReference) {
+          const openRef = options.onOpenReference;
+          nodes.push(
+            <button
+              type="button"
+              class="orca-md-link"
+              title={vaultRef.virtualUri ?? vaultRef.relPath ?? href}
+              onClick={() => openRef(vaultRef)}
+            >
+              {labelNode}
+            </button>,
+          );
+        } else if (/^https?:\/\//i.test(href)) {
+          nodes.push(
+            <a
+              class="orca-md-link"
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {labelNode}
+            </a>,
+          );
+        } else {
+          nodes.push(
+            <span class="orca-md-link-muted" title={href}>
+              {labelNode}
+            </span>,
+          );
+        }
+      } else {
+        nodes.push(token);
+      }
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      const inner = token.slice(1, -1);
+      const codeRef = options.onOpenReference
+        ? parseInlineCodePathReference(inner, options.vaultRoot)
+        : null;
+      if (codeRef && options.onOpenReference) {
+        const openRef = options.onOpenReference;
+        nodes.push(
+          <button
+            type="button"
+            class="orca-md-code-link"
+            title={codeRef.virtualUri ?? codeRef.relPath ?? inner}
+            onClick={() => openRef(codeRef)}
+          >
+            <code class="orca-md-code-inline">{inner}</code>
+          </button>,
+        );
+      } else {
+        nodes.push(<code class="orca-md-code-inline">{inner}</code>);
+      }
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(<strong>{token.slice(2, -2)}</strong>);
     } else if (token.startsWith("*") && token.endsWith("*")) {
@@ -143,8 +219,16 @@ function renderInlineMarkdown(text: string): JSX.Element[] {
   return nodes;
 }
 
-function MessageMarkdown(props: { text: string }) {
+function MessageMarkdown(props: {
+  text: string;
+  vaultRoot: string | null;
+  onOpenReference?: (ref: ParsedSourceReference) => void;
+}) {
   const blocks = createMemo(() => parseMarkdownBlocks(props.text));
+  const inlineOpts = (): InlineMarkdownOptions => ({
+    vaultRoot: props.vaultRoot,
+    onOpenReference: props.onOpenReference,
+  });
   return (
     <For each={blocks()}>
       {(block) => {
@@ -160,25 +244,31 @@ function MessageMarkdown(props: { text: string }) {
         }
         if (block.kind === "heading") {
           return (
-            <div class="orca-md-h">{renderInlineMarkdown(block.text)}</div>
+            <div class="orca-md-h">
+              {renderInlineMarkdown(block.text, inlineOpts())}
+            </div>
           );
         }
         if (block.kind === "list") {
           return block.ordered ? (
             <ol class="orca-md-list">
               <For each={block.items}>
-                {(item) => <li>{renderInlineMarkdown(item)}</li>}
+                {(item) => <li>{renderInlineMarkdown(item, inlineOpts())}</li>}
               </For>
             </ol>
           ) : (
             <ul class="orca-md-list">
               <For each={block.items}>
-                {(item) => <li>{renderInlineMarkdown(item)}</li>}
+                {(item) => <li>{renderInlineMarkdown(item, inlineOpts())}</li>}
               </For>
             </ul>
           );
         }
-        return <p class="orca-md-p">{renderInlineMarkdown(block.text)}</p>;
+        return (
+          <p class="orca-md-p">
+            {renderInlineMarkdown(block.text, inlineOpts())}
+          </p>
+        );
       }}
     </For>
   );
@@ -187,6 +277,7 @@ function MessageMarkdown(props: { text: string }) {
 function MessageRow(props: {
   message: OrcaChatMessage;
   botName: string;
+  vaultRoot: string | null;
   onOpenReference: (ref: ParsedSourceReference) => void;
 }) {
   const [contextExpanded, setContextExpanded] = createSignal(false);
@@ -199,7 +290,9 @@ function MessageRow(props: {
 
   const refs = createMemo(() =>
     props.message.role === "assistant"
-      ? extractSourceReferences(props.message.text)
+      ? extractSourceReferences(props.message.text, {
+          vaultRoot: props.vaultRoot,
+        })
       : [],
   );
 
@@ -237,7 +330,15 @@ function MessageRow(props: {
       </Show>
 
       <div class="orca-msg-bubble">
-        <MessageMarkdown text={parsedUser().body} />
+        <MessageMarkdown
+          text={parsedUser().body}
+          vaultRoot={props.vaultRoot}
+          onOpenReference={
+            props.message.role === "assistant"
+              ? props.onOpenReference
+              : undefined
+          }
+        />
       </div>
 
       <Show when={refs().length > 0}>
@@ -247,7 +348,10 @@ function MessageRow(props: {
               <button
                 type="button"
                 class="orca-ref-chip"
-                title={ref.virtualUri ?? `${ref.relPath}:${ref.line}`}
+                title={
+                  ref.virtualUri ??
+                  (ref.line > 1 ? `${ref.relPath}:${ref.line}` : ref.relPath)
+                }
                 onClick={() => props.onOpenReference(ref)}
               >
                 {ref.label}
@@ -300,16 +404,52 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   const controller = getOrcaController();
   let messagesEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
+  let stickToBottom = true;
+
+  const scrollToBottom = () => {
+    queueMicrotask(() => {
+      if (messagesEl) {
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+    });
+  };
 
   onSettled(() => {
     controller.setVaultRoot(props.workspace.rootPath());
     controller.ensureInitialized();
+    controller.setPageVisible(document.visibilityState !== "hidden");
+    controller.setViewActive(true);
+
+    const handleWindowFocus = () => {
+      controller.notifyWindowFocus();
+    };
+    const handleVisibilityChange = () => {
+      controller.setPageVisible(document.visibilityState !== "hidden");
+    };
+
+    window.addEventListener("focus", handleWindowFocus);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener("focus", handleWindowFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      controller.setViewActive(false);
+    };
   });
 
   createEffect(
     () => props.workspace.rootPath(),
     (root) => {
       controller.setVaultRoot(root);
+    },
+    { defer: true },
+  );
+
+  createEffect(
+    () => controller.activeSessionId(),
+    () => {
+      stickToBottom = true;
+      scrollToBottom();
     },
     { defer: true },
   );
@@ -325,16 +465,19 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   );
 
   createEffect(
-    () => ({
-      count: controller.messages().length,
-      working: controller.working(),
-    }),
     () => {
-      queueMicrotask(() => {
-        if (messagesEl) {
-          messagesEl.scrollTop = messagesEl.scrollHeight;
-        }
-      });
+      const msgs = controller.messages();
+      const last = msgs[msgs.length - 1];
+      return {
+        count: msgs.length,
+        lastKey: last ? `${last.id}:${last.text.length}` : "",
+        working: controller.working(),
+      };
+    },
+    () => {
+      if (stickToBottom) {
+        scrollToBottom();
+      }
     },
   );
 
@@ -359,9 +502,34 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     const charZero = Math.max(0, ref.character - 1);
     if (ref.virtualUri) {
       props.tabs.openVirtualLocation(ref.virtualUri, lineZero, charZero);
-    } else if (ref.relPath) {
-      props.tabs.openLocation(ref.relPath, lineZero, charZero);
+      return;
     }
+    if (!ref.relPath) return;
+
+    const activeDoc = props.tabs.activeDoc();
+    const candidates = resolveWorkspacePathCandidates(ref.relPath, {
+      activeScopePath: props.workspace.activeScopePath(),
+      activeDocRelPath:
+        activeDoc && !activeDoc.virtualUri ? getDocPath(activeDoc) : null,
+      scopePaths: props.workspace
+        .scopes()
+        .map((s) => s.path)
+        .filter(Boolean),
+      loadedDocPaths: props.workspace.documents
+        .filter((d) => !d.virtualUri)
+        .map((d) => getDocPath(d)),
+    });
+
+    void (async () => {
+      for (const candidate of candidates) {
+        const doc = await props.workspace.ensureDocumentByPath(candidate);
+        if (doc) {
+          props.tabs.openLocation(getDocPath(doc), lineZero, charZero);
+          return;
+        }
+      }
+      props.tabs.openLocation(ref.relPath!, lineZero, charZero);
+    })();
   };
 
   const handleAttachCurrentContext = () => {
@@ -409,6 +577,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   };
 
   const handleSend = (now = false) => {
+    stickToBottom = true;
     void controller.sendMessage({
       now,
       activeScope: props.workspace.activeScopePath(),
@@ -507,10 +676,13 @@ export function OrcaBotView(props: OrcaBotViewProps) {
 
         <button
           type="button"
-          class="orca-icon-btn"
+          class={{
+            "orca-icon-btn": true,
+            "is-refreshing": controller.refreshing(),
+          }}
           title="Refresh conversation"
           aria-label="Refresh conversation"
-          disabled={controller.checkingStatus()}
+          disabled={controller.checkingStatus() || controller.refreshing()}
           onClick={() => void controller.refreshActiveSession()}
         >
           <ResetIcon size={13} />
@@ -550,7 +722,18 @@ export function OrcaBotView(props: OrcaBotViewProps) {
       <Show when={!controller.error() && controller.mcpNotice()}>
         {(notice) => (
           <div class="orca-banner" role="status">
-            <span class="orca-banner-text">{notice()}</span>
+            <span class="orca-banner-text" title={notice()}>
+              {notice()}
+            </span>
+            <button
+              type="button"
+              class="orca-banner-close"
+              title="Dismiss"
+              aria-label="Dismiss notice"
+              onClick={() => controller.dismissMcpNotice()}
+            >
+              ×
+            </button>
           </div>
         )}
       </Show>
@@ -598,6 +781,9 @@ export function OrcaBotView(props: OrcaBotViewProps) {
             messagesEl = el;
           }}
           class="orca-messages"
+          onScroll={(e) => {
+            stickToBottom = isNearBottom(e.currentTarget);
+          }}
         >
           <Show
             when={controller.messages().length > 0}
@@ -620,6 +806,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 <MessageRow
                   message={msg}
                   botName={controller.selectedBot()}
+                  vaultRoot={props.workspace.rootPath()}
                   onOpenReference={handleOpenReference}
                 />
               )}
@@ -632,7 +819,9 @@ export function OrcaBotView(props: OrcaBotViewProps) {
             <span class="orca-status-strip-main">
               <span class="orca-status-dot" />
               <span>
-                {controller.selectedBot()} is working…
+                {controller.workingSource() === "background"
+                  ? `${controller.selectedBot()} is working in background…`
+                  : `${controller.selectedBot()} is working…`}
                 <Show when={activeToolSummary()}>
                   {(tool) => <> · {tool()}</>}
                 </Show>

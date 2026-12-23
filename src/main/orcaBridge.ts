@@ -42,6 +42,7 @@ const AGENT_WAIT_TIMEOUT_SECS = 600;
 const AGENT_WAIT_PROC_TIMEOUT_MS = (AGENT_WAIT_TIMEOUT_SECS + 15) * 1000;
 const POLL_INTERVAL_MS = 900;
 const MAX_FALLBACK_POLL_MS = 120_000;
+const DEFAULT_READ_LIMIT = 100;
 export const CELESTITE_MCP_TOOL_NAME = "celestite";
 const DEFAULT_BOT_NAME = "Life";
 
@@ -471,6 +472,42 @@ function extractEntryText(entry: Record<string, unknown>): string {
   return "";
 }
 
+const ORCA_AGENT_MAIL_BOX_HEADER_RE = /^─{3,}\s*From:\s/i;
+const ORCA_AGENT_MAIL_ASCII_HEADER_RE = /^-{3,}\s*From:\s/i;
+const ORCA_INTERNAL_PREFIX_RE =
+  /^\[(?:Agent mail(?:[\].:\s]|$)|Orca:|System:)/i;
+
+export function isInternalOrcaMessage(
+  role: "user" | "assistant" | "system",
+  text: string,
+): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+
+  if (role === "assistant") {
+    return trimmed === "NO_REPLY";
+  }
+
+  if (ORCA_AGENT_MAIL_BOX_HEADER_RE.test(trimmed)) {
+    return true;
+  }
+
+  if (
+    ORCA_AGENT_MAIL_ASCII_HEADER_RE.test(trimmed) &&
+    (/\[Agent mail\b/i.test(trimmed) ||
+      /\[Payload:/i.test(trimmed) ||
+      /\[Reply:/i.test(trimmed))
+  ) {
+    return true;
+  }
+
+  if (ORCA_INTERNAL_PREFIX_RE.test(trimmed)) {
+    return true;
+  }
+
+  return false;
+}
+
 export function parseAgentReadResponse(
   sessionId: string,
   val: unknown,
@@ -484,6 +521,7 @@ export function parseAgentReadResponse(
     (typeof resultObj.status === "string" && resultObj.status.trim()) ||
     "idle";
   const limited = Boolean(resultObj.limited);
+  const working = isWorkingAgentState(state);
 
   const rawEntries = Array.isArray(resultObj.entries)
     ? resultObj.entries
@@ -492,7 +530,7 @@ export function parseAgentReadResponse(
       : [];
 
   const messages: OrcaChatMessage[] = [];
-  const activeTools: OrcaToolActivity[] = [];
+  let turnTools: OrcaToolActivity[] = [];
 
   for (let i = 0; i < rawEntries.length; i++) {
     const raw = rawEntries[i];
@@ -520,7 +558,7 @@ export function parseAgentReadResponse(
         (typeof rec.detail === "string" && rec.detail.trim()) ||
         (typeof rec.summary === "string" && rec.summary.trim()) ||
         undefined;
-      activeTools.push({
+      turnTools.push({
         name: toolName,
         state: toolState,
         ...(detail ? { detail } : {}),
@@ -549,8 +587,13 @@ export function parseAgentReadResponse(
     }
 
     if (!role) continue;
+    if (role === "user") {
+      // Every user turn or internal agent-mail wakeup starts a fresh tool cycle.
+      turnTools = [];
+    }
+
     const text = extractEntryText(rec).trim();
-    if (!text) continue;
+    if (!text || isInternalOrcaMessage(role, text)) continue;
 
     const id =
       (typeof rec.id === "string" && rec.id.trim()) ||
@@ -575,7 +618,7 @@ export function parseAgentReadResponse(
     sessionId,
     state,
     messages,
-    activeTools: activeTools.slice(-8),
+    activeTools: working ? turnTools.slice(-8) : [],
     limited,
   };
 }
@@ -1101,7 +1144,7 @@ export class OrcaBridgeService {
 
   async readSession(
     sessionId: string,
-    limit = 50,
+    limit = DEFAULT_READ_LIMIT,
   ): Promise<OrcaReadSessionResult> {
     const normalized = normalizeOrcaSessionId(sessionId);
     const clampedLimit = Math.max(1, Math.min(100, Math.round(limit)));
@@ -1181,7 +1224,10 @@ export class OrcaBridgeService {
         handle.timer = null;
         if (handle.cancelled || pollDone) return;
         try {
-          const snapshot = await this.readSession(normalized, 50);
+          const snapshot = await this.readSession(
+            normalized,
+            DEFAULT_READ_LIMIT,
+          );
           if (handle.cancelled || pollDone) return;
           this.onTurnUpdate({
             sessionId: normalized,
@@ -1243,7 +1289,10 @@ export class OrcaBridgeService {
         while (!handle.cancelled && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, this.pollIntervalMs));
           if (handle.cancelled) break;
-          const snapshot = await this.readSession(normalized, 50);
+          const snapshot = await this.readSession(
+            normalized,
+            DEFAULT_READ_LIMIT,
+          );
           if (isWorkingAgentState(snapshot.state)) {
             sawWorking = true;
           } else if (sawWorking || snapshot.messages.length > 0) {
@@ -1273,7 +1322,7 @@ export class OrcaBridgeService {
     // Always read session once at end as source of truth
     let finalSnapshot: OrcaReadSessionResult | null = null;
     try {
-      finalSnapshot = await this.readSession(normalized, 50);
+      finalSnapshot = await this.readSession(normalized, DEFAULT_READ_LIMIT);
     } catch (err) {
       if (!waitError) {
         waitOutcome = "error";
@@ -1300,13 +1349,17 @@ export class OrcaBridgeService {
       return;
     }
 
+    const finalState = finalSnapshot?.state ?? "idle";
+    const stillWorking =
+      waitOutcome === "done" && isWorkingAgentState(finalState);
+
     this.onTurnUpdate({
       sessionId: normalized,
       botName,
       phase: waitOutcome === "timed_out" ? "timed_out" : "done",
-      state: finalSnapshot?.state ?? "idle",
+      state: finalState,
       messages: finalSnapshot?.messages,
-      activeTools: [],
+      activeTools: stillWorking ? (finalSnapshot?.activeTools ?? []) : [],
     });
   }
 
