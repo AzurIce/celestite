@@ -3,6 +3,7 @@ import {
   IPC_CHANNELS,
   type CelestiteApi,
   type McpNavigateRequest,
+  type OrcaNotistCardRecord,
   type OrcaTurnUpdateEvent,
   type SlideCursor,
   type SlidesState,
@@ -301,6 +302,19 @@ const api: CelestiteApi = {
       ipcRenderer.on(IPC_CHANNELS.ORCA_TURN_UPDATE, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.ORCA_TURN_UPDATE, handler);
+      };
+    },
+    listCards: (vaultRoot) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_CARDS, vaultRoot),
+    getCard: (cardId) => ipcRenderer.invoke(IPC_CHANNELS.ORCA_GET_CARD, cardId),
+    onCardCreated: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        card: OrcaNotistCardRecord,
+      ) => listener(card);
+      ipcRenderer.on(IPC_CHANNELS.ORCA_CARD_CREATED, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.ORCA_CARD_CREATED, handler);
       };
     },
     onMcpContextRequest: (listener) => {

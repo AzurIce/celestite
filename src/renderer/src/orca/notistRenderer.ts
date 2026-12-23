@@ -17,12 +17,13 @@ import {
 } from "./contextBuilder";
 
 /**
- * Virtual document path at the Vault root used for Layer-3 transient
+ * Virtual document path at the Vault root used for transient
  * `notist/renderDocument` calls. Never written to disk, never `didOpen`ed,
  * and never pollutes Problems or the open-documents table while inheriting
- * `<vaultRoot>/Notist.toml` (e.g. `notist.math`) and Vault link conventions.
+ * `<vaultRoot>/Notist.toml` and Vault link conventions.
  */
 export const ORCA_CHAT_VIRTUAL_REL_PATH = ".celestite-chat-preview.md";
+export const ORCA_CHAT_CARD_VIRTUAL_REL_PATH = ".celestite-chat-card.md";
 
 export const DEFAULT_NOTIST_CHAT_CACHE_MAX_ENTRIES = 200;
 export const DEFAULT_NOTIST_CHAT_RENDER_TIMEOUT_MS = 4_000;
@@ -59,13 +60,23 @@ export type NotistRenderClientLike = Pick<
 >;
 
 /**
- * Only assistant replies are rendered through Notist so user messages remain
- * plain text + image thumbnails and are never evaluated as Notist expressions.
+ * Regular chat messages (user, assistant, system) use the Layer-1 common
+ * intersection Markdown + LaTeX (KaTeX) renderer so Vault-specific Notist
+ * dialect overrides (e.g. Typst math) never corrupt standard LLM LaTeX prose.
+ * Vault-native Notist rendering is opt-in via Layer-2 `celestite_render_card`.
  */
 export function shouldRenderMessageWithNotist(
-  role: OrcaChatMessage["role"],
+  _role: OrcaChatMessage["role"],
 ): boolean {
-  return role === "assistant";
+  return false;
+}
+
+function normalizeVirtualRelPath(relPath?: string): string {
+  const cleaned = (relPath ?? "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+  return cleaned || ORCA_CHAT_VIRTUAL_REL_PATH;
 }
 
 function normalizeVaultRootKey(vaultRoot: string): string {
@@ -104,8 +115,13 @@ export class OrcaNotistRenderCache {
     return this.entries.size;
   }
 
-  makeKey(vaultRoot: string, text: string, hotReloadVersion: number): string {
-    return `${normalizeVaultRootKey(vaultRoot)}\0${hashChatMarkdown(text)}\0${hotReloadVersion}`;
+  makeKey(
+    vaultRoot: string,
+    text: string,
+    hotReloadVersion: number,
+    relPath?: string,
+  ): string {
+    return `${normalizeVaultRootKey(vaultRoot)}\0${normalizeVirtualRelPath(relPath)}\0${hashChatMarkdown(text)}\0${hotReloadVersion}`;
   }
 
   getByKey(key: string): OrcaNotistRenderEntry | undefined {
@@ -122,8 +138,11 @@ export class OrcaNotistRenderCache {
     vaultRoot: string,
     text: string,
     hotReloadVersion: number,
+    relPath?: string,
   ): OrcaNotistRenderEntry | undefined {
-    return this.getByKey(this.makeKey(vaultRoot, text, hotReloadVersion));
+    return this.getByKey(
+      this.makeKey(vaultRoot, text, hotReloadVersion, relPath),
+    );
   }
 
   setByKey(key: string, entry: OrcaNotistRenderEntry): void {
@@ -143,8 +162,12 @@ export class OrcaNotistRenderCache {
     text: string,
     hotReloadVersion: number,
     entry: OrcaNotistRenderEntry,
+    relPath?: string,
   ): void {
-    this.setByKey(this.makeKey(vaultRoot, text, hotReloadVersion), entry);
+    this.setByKey(
+      this.makeKey(vaultRoot, text, hotReloadVersion, relPath),
+      entry,
+    );
   }
 
   getInflight(key: string): Promise<OrcaNotistRenderResult> | undefined {
@@ -314,6 +337,7 @@ export interface RenderChatMarkdownOptions {
   cache: OrcaNotistRenderCache;
   vaultRoot: string | null;
   text: string;
+  relPath?: string;
   hotReloadVersion?: number;
   timeoutMs?: number;
 }
@@ -340,7 +364,8 @@ export async function renderChatMarkdownWithNotist(
   }
 
   const version = options.hotReloadVersion ?? client.getHotReloadVersion();
-  const key = cache.makeKey(vaultRoot, text, version);
+  const relPath = normalizeVirtualRelPath(options.relPath);
+  const key = cache.makeKey(vaultRoot, text, version, relPath);
   const cached = cache.getByKey(key);
   if (cached) {
     if (cached.status === "ok") {
@@ -369,14 +394,10 @@ export async function renderChatMarkdownWithNotist(
     (async (): Promise<OrcaNotistRenderResult> => {
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       try {
-        const renderPromise = client.renderDocument(
-          vaultRoot,
-          ORCA_CHAT_VIRTUAL_REL_PATH,
-          {
-            text,
-            mathMode: "raw",
-          },
-        );
+        const renderPromise = client.renderDocument(vaultRoot, relPath, {
+          text,
+          mathMode: "raw",
+        });
 
         let timedOut = false;
         const response =
@@ -413,7 +434,7 @@ export async function renderChatMarkdownWithNotist(
           // new version key so the current message hits cache immediately without looping.
           const postVersion = client.getHotReloadVersion();
           if (postVersion !== version) {
-            cache.set(vaultRoot, text, postVersion, entry);
+            cache.set(vaultRoot, text, postVersion, entry, relPath);
           }
           return {
             status: "ok",

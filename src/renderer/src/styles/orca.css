@@ -588,6 +588,12 @@
   font-family: var(--font-mono);
 }
 
+.orca-msg-plain {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 .orca-md-p {
   margin: 0 0 8px;
 }
@@ -635,6 +641,66 @@
 
 .orca-md-list li:last-child {
   margin-bottom: 0;
+}
+
+.orca-md-list .orca-md-list {
+  margin: 3px 0 2px;
+}
+
+.orca-md-list li.is-task {
+  list-style: none;
+  margin-left: -14px;
+}
+
+.orca-md-task-check {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+  accent-color: var(--indicator);
+}
+
+.orca-md-math-inline {
+  display: inline;
+  max-width: 100%;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.orca-md-math-inline .katex {
+  font-size: 1.03em;
+}
+
+.orca-md-math-block {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 8px 0;
+  padding: 4px 2px;
+  text-align: center;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.orca-md-math-block .katex-display {
+  margin: 0.25em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+
+.orca-md-math-block .katex {
+  font-size: 1.04em;
+}
+
+.orca-math-fallback {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--git-conflict);
+  background: var(--bg-code-surface);
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
 }
 
 .orca-md-quote {
@@ -989,6 +1055,131 @@
   white-space: normal;
   word-break: normal;
   overflow-wrap: normal;
+}
+
+[data-theme="dark"] .orca-notist-prose [notist-content][notist-text] {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+/* ── Layer-2 Vault Notist Render Cards ──────────────────────────────── */
+
+.orca-notist-cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.orca-notist-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.orca-notist-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.orca-notist-card.is-collapsed .orca-notist-card-header {
+  border-bottom: none;
+}
+
+.orca-notist-card-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.orca-notist-card-toggle:hover {
+  color: var(--indicator);
+}
+
+.orca-notist-card-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.orca-notist-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.orca-notist-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.orca-notist-card-btn {
+  height: 19px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.orca-notist-card-btn:hover,
+.orca-notist-card-btn.is-active {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.orca-notist-card-body {
+  padding: 10px 11px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.orca-notist-card-source {
+  margin: 0;
+  background: var(--bg-code-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
 }
 
 .orca-notist-prose img {

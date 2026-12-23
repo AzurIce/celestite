@@ -6,6 +6,13 @@ import {
   Show,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import type { OrcaNotistCardRecord } from "@shared/orca";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CopyIcon,
+} from "../components/Icons";
 import { getNotistClient, type NotistClient } from "../notist/client";
 import {
   parseInlineCodePathReference,
@@ -23,6 +30,7 @@ import {
 export interface OrcaNotistMessageProps {
   text: string;
   vaultRoot: string | null;
+  relPath?: string;
   fallback: () => JSX.Element;
   onOpenReference: (ref: ParsedSourceReference) => void;
   onOpenEditorLink: (target: string) => Promise<boolean> | boolean;
@@ -33,6 +41,7 @@ export interface OrcaNotistMessageProps {
 
 interface AsyncRenderSnapshot {
   vaultRoot: string;
+  relPath: string | undefined;
   text: string;
   key: string;
   html: string | null;
@@ -53,6 +62,12 @@ function NotistProseHost(props: {
       const container = hostEl;
       if (!container) return;
       container.innerHTML = html;
+      if (
+        typeof customElements !== "undefined" &&
+        typeof customElements.upgrade === "function"
+      ) {
+        customElements.upgrade(container);
+      }
       return enhanceNotistChatDom(container, { vaultRoot });
     },
   );
@@ -132,6 +147,7 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
   const requestState = createMemo(() => {
     const vaultRoot = props.vaultRoot;
     const text = props.text;
+    const relPath = props.relPath;
     const enabled = canUseNotist();
     const version = hotReloadVersion();
     if (!enabled || !vaultRoot || !text.trim()) {
@@ -139,9 +155,10 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
     }
     return {
       vaultRoot,
+      relPath,
       text,
       version,
-      key: cache.makeKey(vaultRoot, text, version),
+      key: cache.makeKey(vaultRoot, text, version, relPath),
     };
   });
 
@@ -153,6 +170,7 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
       if (cached) {
         setAsyncSnapshot({
           vaultRoot: req.vaultRoot,
+          relPath: req.relPath,
           text: req.text,
           key: req.key,
           html: cached.status === "ok" ? cached.html : null,
@@ -165,6 +183,7 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
         client,
         cache,
         vaultRoot: req.vaultRoot,
+        relPath: req.relPath,
         text: req.text,
         hotReloadVersion: req.version,
       }).then((res) => {
@@ -172,10 +191,11 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
         const nextVersion = client.getHotReloadVersion();
         const resolvedKey =
           nextVersion !== req.version
-            ? cache.makeKey(req.vaultRoot, req.text, nextVersion)
+            ? cache.makeKey(req.vaultRoot, req.text, nextVersion, req.relPath)
             : req.key;
         setAsyncSnapshot({
           vaultRoot: req.vaultRoot,
+          relPath: req.relPath,
           text: req.text,
           key: resolvedKey,
           html: res.status === "ok" ? res.html : null,
@@ -193,14 +213,19 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
     if (!req) return null;
 
     // Fast synchronous cache lookup guarantees zero flicker & zero delay on
-    // cached messages across 700ms polling, scrolling, and sidebar view switches.
+    // cached cards across polling, scrolling, and sidebar view switches.
     const cached = cache.getByKey(req.key);
     if (cached) {
       return cached.status === "ok" ? cached.html : null;
     }
 
     const snap = asyncSnapshot();
-    if (snap && snap.vaultRoot === req.vaultRoot && snap.text === req.text) {
+    if (
+      snap &&
+      snap.vaultRoot === req.vaultRoot &&
+      snap.relPath === req.relPath &&
+      snap.text === req.text
+    ) {
       return snap.html;
     }
 
@@ -219,5 +244,136 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
         />
       )}
     </Show>
+  );
+}
+
+export interface OrcaNotistCardProps {
+  card: OrcaNotistCardRecord;
+  vaultRoot: string | null;
+  onOpenReference: (ref: ParsedSourceReference) => void;
+  onOpenEditorLink: (target: string) => Promise<boolean> | boolean;
+  onOpenExternalUrl?: (href: string) => void;
+  notistClient?: NotistClient;
+  renderCache?: OrcaNotistRenderCache;
+}
+
+export function OrcaNotistCard(props: OrcaNotistCardProps) {
+  const [collapsed, setCollapsed] = createSignal(false);
+  const [showSource, setShowSource] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const handleCopySource = () => {
+    void navigator.clipboard?.writeText(props.card.source).then(() => {
+      setCopied(true);
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyTimer = null;
+        setCopied(false);
+      }, 1_600);
+    });
+  };
+
+  onSettled(() => () => {
+    if (copyTimer) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
+
+  const effectiveVaultRoot = () => props.vaultRoot || props.card.vaultRoot;
+  const displayTitle = () => props.card.title?.trim() || "Notist Card";
+
+  return (
+    <div
+      class={{
+        "orca-notist-card": true,
+        "is-collapsed": collapsed(),
+      }}
+      data-orca-card-id={props.card.cardId}
+    >
+      <div class="orca-notist-card-header">
+        <button
+          type="button"
+          class="orca-notist-card-toggle"
+          aria-expanded={collapsed() ? "false" : "true"}
+          title={collapsed() ? "Expand Notist card" : "Collapse Notist card"}
+          onClick={() => setCollapsed((prev) => !prev)}
+        >
+          <Show when={!collapsed()} fallback={<ChevronRightIcon size={11} />}>
+            <ChevronDownIcon size={11} />
+          </Show>
+          <span class="orca-notist-card-badge">Notist</span>
+          <span class="orca-notist-card-title" title={displayTitle()}>
+            {displayTitle()}
+          </span>
+        </button>
+
+        <div class="orca-notist-card-actions">
+          <button
+            type="button"
+            class={{
+              "orca-notist-card-btn": true,
+              "is-active": showSource(),
+            }}
+            title={
+              showSource() ? "Show rendered preview" : "View Notist source"
+            }
+            onClick={() => {
+              if (collapsed()) setCollapsed(false);
+              setShowSource((prev) => !prev);
+            }}
+          >
+            {showSource() ? "Preview" : "Source"}
+          </button>
+
+          <Show when={showSource()}>
+            <button
+              type="button"
+              class={{
+                "orca-md-copy-btn": true,
+                "is-copied": copied(),
+              }}
+              title="Copy Notist source"
+              onClick={handleCopySource}
+            >
+              <Show when={copied()} fallback={<CopyIcon size={11} />}>
+                <CheckIcon size={11} />
+              </Show>
+              <span>{copied() ? "Copied" : "Copy"}</span>
+            </button>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={!collapsed()}>
+        <div class="orca-notist-card-body">
+          <Show
+            when={!showSource()}
+            fallback={
+              <pre class="orca-md-pre orca-notist-card-source">
+                <code>{props.card.source}</code>
+              </pre>
+            }
+          >
+            <OrcaNotistMessage
+              text={props.card.source}
+              relPath={props.card.relPath}
+              vaultRoot={effectiveVaultRoot()}
+              onOpenReference={props.onOpenReference}
+              onOpenEditorLink={props.onOpenEditorLink}
+              onOpenExternalUrl={props.onOpenExternalUrl}
+              notistClient={props.notistClient}
+              renderCache={props.renderCache}
+              fallback={() => (
+                <pre class="orca-md-pre orca-notist-card-source">
+                  <code>{props.card.source}</code>
+                </pre>
+              )}
+            />
+          </Show>
+        </div>
+      </Show>
+    </div>
   );
 }

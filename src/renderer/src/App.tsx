@@ -485,6 +485,8 @@ export default function App() {
           activePaneId: tabs.activePaneId(),
           activeEditor: activeEditorSnapshot(),
           openTabs,
+          activeOrcaSessionId: orca.activeSessionId(),
+          activeOrcaTurnIndex: orca.currentTurnIndex(),
         });
       },
     );

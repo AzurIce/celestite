@@ -202,6 +202,36 @@ export const BRIDGE_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "celestite_render_card",
+    description:
+      "Render an optional Vault-native Notist Markdown card in the Celestite sidebar (for Vault-specific .not components, Typst math, #expr interactive cards, or Vault-styled blocks). Keep regular chat replies in standard Markdown + LaTeX math; only call this tool when you want to display a Vault-native Notist card in Celestite. Compiles transiently via notist/renderDocument without writing to disk and returns structured diagnostics on error so you can fix the Notist source in the same turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: {
+          type: "string",
+          description:
+            "Vault-native Notist Markdown source to compile and display as a sidebar card.",
+        },
+        title: {
+          type: "string",
+          description: "Optional card header title shown in the sidebar.",
+        },
+        rel_path: {
+          type: "string",
+          description:
+            "Optional vault-relative virtual document path used as the base directory for resolving relative links, assets, and local Notist.toml (defaults to '.celestite-chat-card.md' at the vault root).",
+        },
+        vault_root: {
+          type: "string",
+          description: "Optional target vault root path.",
+        },
+      },
+      required: ["source"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export function getRegistryPath() {

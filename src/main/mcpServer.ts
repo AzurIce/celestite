@@ -22,17 +22,22 @@ import {
   type McpNavigateRequest,
   type McpRendererContextResponse,
   type McpRendererReadBufferResponse,
+  type OrcaNotistCardRecord,
 } from "../shared/ipc";
 import type {
   LspDiagnostic,
   LspServerConfig,
   LspServerStatus,
 } from "../shared/lsp";
+import { generateStableCardId, OrcaCardStore } from "./orcaCardStore";
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 const MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024;
 const RENDERER_BRIDGE_TIMEOUT_MS = 3_000;
 const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
+export const DEFAULT_RENDER_CARD_REL_PATH = ".celestite-chat-card.md";
+const NOTIST_ERROR_MARKUP_RE =
+  /(?:class\s*=\s*["'][^"']*\bnotist-(?:widget-)?error\b|\bdata-notist-error\b|<notist-error\b)/i;
 
 export interface McpRegistryInstance {
   pid: number;
@@ -246,6 +251,36 @@ export const CELESTITE_MCP_TOOLS: readonly McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "celestite_render_card",
+    description:
+      "Render an optional Vault-native Notist Markdown card in the Celestite sidebar (for Vault-specific .not components, Typst math, #expr interactive cards, or Vault-styled blocks). Keep regular chat replies in standard Markdown + LaTeX math; only call this tool when you want to display a Vault-native Notist card in Celestite. Compiles transiently via notist/renderDocument without writing to disk and returns structured diagnostics on error so you can fix the Notist source in the same turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: {
+          type: "string",
+          description:
+            "Vault-native Notist Markdown source to compile and display as a sidebar card.",
+        },
+        title: {
+          type: "string",
+          description: "Optional card header title shown in the sidebar.",
+        },
+        rel_path: {
+          type: "string",
+          description:
+            "Optional vault-relative virtual document path used as the base directory for resolving relative links, assets, and local Notist.toml (defaults to '.celestite-chat-card.md' at the vault root).",
+        },
+        vault_root: {
+          type: "string",
+          description: "Optional target vault root path.",
+        },
+      },
+      required: ["source"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 export interface McpLspAdapter {
@@ -281,12 +316,15 @@ export interface McpRendererAdapter {
   getContext: () => Promise<McpRendererContextResponse>;
   readBuffer: (relPath: string) => Promise<McpRendererReadBufferResponse>;
   navigate: (req: McpNavigateRequest) => Promise<void>;
+  notifyCardCreated?: (card: OrcaNotistCardRecord) => void;
 }
 
 export interface CelestiteMcpServerOptions {
   workspace: McpWorkspaceAdapter;
   lsp: McpLspAdapter;
   renderer: McpRendererAdapter;
+  cardStore?: OrcaCardStore;
+  cardsDir?: string;
   registryPath?: string;
   token?: string;
   pid?: number;
@@ -442,6 +480,7 @@ export class CelestiteMcpServer {
   private readonly workspace: McpWorkspaceAdapter;
   private readonly lsp: McpLspAdapter;
   private readonly renderer: McpRendererAdapter;
+  private readonly cardStore: OrcaCardStore;
   private readonly registryPath: string;
   private readonly token: string;
   private readonly pid: number;
@@ -454,9 +493,19 @@ export class CelestiteMcpServer {
     this.workspace = options.workspace;
     this.lsp = options.lsp;
     this.renderer = options.renderer;
+    this.cardStore =
+      options.cardStore ??
+      new OrcaCardStore(
+        options.cardsDir ??
+          join(homedir(), ".config", "celestite", "orca-cards"),
+      );
     this.registryPath = options.registryPath ?? getDefaultMcpRegistryPath();
     this.token = options.token ?? randomBytes(32).toString("hex");
     this.pid = options.pid ?? process.pid;
+  }
+
+  getCardStore(): OrcaCardStore {
+    return this.cardStore;
   }
 
   getPort(): number | null {
@@ -821,6 +870,8 @@ export class CelestiteMcpServer {
         return this.handleNotistInspect(args);
       case "celestite_navigate":
         return this.handleNavigate(args);
+      case "celestite_render_card":
+        return this.handleRenderCard(args);
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
@@ -1382,6 +1433,222 @@ export class CelestiteMcpServer {
     });
     return { ok: true, relPath: cleanRelPath, line, character };
   }
+
+  private async handleRenderCard(
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    const rawSource = args.source;
+    if (typeof rawSource !== "string" || !rawSource.trim()) {
+      throw new Error("source must be a non-empty string");
+    }
+    const source = rawSource;
+    const title =
+      typeof args.title === "string" && args.title.trim()
+        ? args.title.trim()
+        : undefined;
+    const rawRelPath =
+      typeof args.rel_path === "string" && args.rel_path.trim()
+        ? args.rel_path.trim()
+        : DEFAULT_RENDER_CARD_REL_PATH;
+
+    const rootPath = this.requireRootPath();
+    const { cleanRelPath, uri } = await this.resolveVaultUri(rawRelPath);
+
+    const status = await this.lsp.ensureStarted("notist");
+    if (status.state !== "ready") {
+      return {
+        ok: false,
+        diagnostics: [],
+        error: status.message || `notist lsp is ${status.state}`,
+      };
+    }
+
+    const notistCaps =
+      (
+        status.capabilities?.experimental as
+          { notist?: Record<string, unknown> } | undefined
+      )?.notist ?? {};
+    if (!notistCaps.renderDocument) {
+      return {
+        ok: false,
+        diagnostics: [],
+        error:
+          "notist lsp does not advertise experimental.notist.renderDocument capability.",
+      };
+    }
+
+    let rawRes: unknown;
+    try {
+      rawRes = await this.lsp.request("notist", "notist/renderDocument", {
+        uri,
+        text: source,
+        render: {
+          assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
+          mathMode: "raw",
+        },
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        diagnostics: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const res =
+      rawRes && typeof rawRes === "object"
+        ? (rawRes as Record<string, unknown>)
+        : null;
+    if (!res) {
+      return {
+        ok: false,
+        diagnostics: [],
+        error: "notist/renderDocument returned an empty response",
+      };
+    }
+
+    interface CardDiagnostic {
+      severity: number;
+      message: string;
+      range?: unknown;
+    }
+
+    const diagnostics: CardDiagnostic[] = [];
+    if (Array.isArray(res.diagnostics)) {
+      for (const item of res.diagnostics) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const severity = typeof rec.severity === "number" ? rec.severity : 1;
+        const message =
+          typeof rec.message === "string" && rec.message.trim()
+            ? rec.message.trim()
+            : "Notist diagnostic";
+        diagnostics.push({
+          severity,
+          message,
+          ...(rec.range ? { range: rec.range } : {}),
+        });
+      }
+    }
+
+    const missingImports = Array.isArray(res.missingImports)
+      ? res.missingImports.filter(
+          (x): x is string => typeof x === "string" && x.trim().length > 0,
+        )
+      : [];
+    const missingData = Array.isArray(res.missingData)
+      ? res.missingData.filter(
+          (x): x is string => typeof x === "string" && x.trim().length > 0,
+        )
+      : [];
+    const missingAssets = Array.isArray(res.missingAssets)
+      ? res.missingAssets.filter(
+          (x): x is string => typeof x === "string" && x.trim().length > 0,
+        )
+      : [];
+
+    for (const imp of missingImports) {
+      diagnostics.push({
+        severity: 1,
+        message: `Missing Notist import: ${imp}`,
+      });
+    }
+    for (const dat of missingData) {
+      diagnostics.push({
+        severity: 1,
+        message: `Missing Notist data: ${dat}`,
+      });
+    }
+
+    const renderError =
+      typeof res.error === "string" && res.error.trim()
+        ? res.error.trim()
+        : null;
+    if (renderError && !diagnostics.some((d) => d.message === renderError)) {
+      diagnostics.push({ severity: 1, message: renderError });
+    }
+
+    const html = typeof res.html === "string" ? res.html : "";
+    const errorDiags = diagnostics.filter((d) => d.severity === 1);
+    const hasErrorMarkup = html ? NOTIST_ERROR_MARKUP_RE.test(html) : false;
+
+    if (errorDiags.length > 0 || !html.trim() || hasErrorMarkup) {
+      const errorMsg =
+        renderError ??
+        errorDiags[0]?.message ??
+        (hasErrorMarkup
+          ? "Notist rendered error placeholder markup"
+          : "notist/renderDocument produced empty HTML");
+      return {
+        ok: false,
+        diagnostics,
+        error: errorMsg,
+      };
+    }
+
+    const requiredComponents: string[] = [];
+    if (Array.isArray(res.components)) {
+      for (const comp of res.components) {
+        if (comp && typeof comp === "object") {
+          const tag = (comp as { tag?: unknown }).tag;
+          if (typeof tag === "string" && tag.trim()) {
+            requiredComponents.push(tag.trim());
+          }
+        }
+      }
+    }
+
+    let sessionId: string | undefined;
+    let turnIndex: number | undefined;
+    try {
+      const ctx = await this.renderer.getContext();
+      if (
+        typeof ctx.activeOrcaSessionId === "string" &&
+        ctx.activeOrcaSessionId.trim()
+      ) {
+        sessionId = ctx.activeOrcaSessionId.trim();
+      }
+      if (
+        typeof ctx.activeOrcaTurnIndex === "number" &&
+        Number.isInteger(ctx.activeOrcaTurnIndex) &&
+        ctx.activeOrcaTurnIndex >= 0
+      ) {
+        turnIndex = ctx.activeOrcaTurnIndex;
+      }
+    } catch {
+      // Renderer context is optional for card persistence
+    }
+
+    const cardRecord: OrcaNotistCardRecord = {
+      cardId: generateStableCardId(),
+      ...(title ? { title } : {}),
+      source,
+      relPath: cleanRelPath,
+      vaultRoot: rootPath,
+      createdAt: Date.now(),
+      ...(sessionId ? { sessionId } : {}),
+      ...(turnIndex !== undefined ? { turnIndex } : {}),
+      ...(requiredComponents.length > 0 ? { requiredComponents } : {}),
+    };
+
+    const saved = await this.cardStore.saveCard(cardRecord);
+    this.renderer.notifyCardCreated?.(saved);
+
+    const warningMessages = [
+      ...diagnostics.filter((d) => d.severity === 2).map((d) => d.message),
+      ...missingAssets.map((a) => `Missing asset: ${a}`),
+    ];
+    const warning =
+      warningMessages.length > 0 ? warningMessages.join("; ") : undefined;
+
+    return {
+      ok: true,
+      cardId: saved.cardId,
+      ...(saved.title ? { title: saved.title } : {}),
+      requiredComponents,
+      ...(warning ? { warning } : {}),
+    };
+  }
 }
 
 export function createElectronMcpRendererAdapter(): McpRendererAdapter {
@@ -1483,6 +1750,14 @@ export function createElectronMcpRendererAdapter(): McpRendererAdapter {
         throw new Error("No active Celestite window available for navigation");
       }
       win.webContents.send(IPC_CHANNELS.MCP_NAVIGATE, req);
+    },
+
+    notifyCardCreated: (card: OrcaNotistCardRecord) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send(IPC_CHANNELS.ORCA_CARD_CREATED, card);
+        }
+      }
     },
   };
 }

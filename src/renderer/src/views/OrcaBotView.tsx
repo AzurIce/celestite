@@ -11,6 +11,7 @@ import type {
   ActiveEditorSnapshot,
   OrcaBotChatSummary,
   OrcaChatMessage,
+  OrcaNotistCardRecord,
   OrcaToolActivity,
 } from "@shared/orca";
 import { ORCA_ATTACHMENT_MIME_TO_EXT } from "@shared/orca";
@@ -26,8 +27,17 @@ import {
   ResetIcon,
   SearchIcon,
 } from "../components/Icons";
+import { isMermaidInfoString } from "../editors/cm/mermaidBlocks";
+import {
+  getCachedMermaidSvg,
+  getCurrentMermaidTheme,
+  renderMermaidDiagram,
+  subscribeMermaidTheme,
+  type MermaidThemeMode,
+} from "../editors/cm/mermaidRenderer";
 import { openEditorLink } from "../editors/cm/linkNavigation";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
+import { resolveMessageRenderCards } from "../orca/cards";
 import {
   extractSourceReferences,
   filterAndSortBotChats,
@@ -35,7 +45,6 @@ import {
   formatRelativeTime,
   parseInlineCodePathReference,
   parseUserMessagePayload,
-  resolveVaultRelativeFromHref,
   resolveWorkspacePathCandidates,
   stripProtocolFromPreview,
   type DiagnosticsSnapshotForChip,
@@ -44,11 +53,20 @@ import {
 } from "../orca/contextBuilder";
 import { getOrcaController, isNearBottom } from "../orca/controller";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
-import { parseMarkdownBlocks } from "../orca/markdown";
-import { shouldRenderMessageWithNotist } from "../orca/notistRenderer";
+import {
+  parseInlineMarkdownTokens,
+  parseMarkdownBlocks,
+  renderLatexMathToHtml,
+  type MarkdownBlock,
+  type MarkdownInlineToken,
+} from "../orca/markdown";
+import {
+  activateOrcaNotistLink,
+  classifyOrcaNotistLink,
+} from "../orca/notistRenderer";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import type { TabManager } from "../workbench/tabs";
-import { OrcaNotistMessage } from "./OrcaNotistMessage";
+import { OrcaNotistCard } from "./OrcaNotistMessage";
 
 interface OrcaBotViewProps {
   workspace: WorkspaceState;
@@ -58,6 +76,7 @@ interface OrcaBotViewProps {
 interface InlineMarkdownOptions {
   vaultRoot: string | null;
   onOpenReference?: (ref: ParsedSourceReference) => void;
+  onOpenEditorLink?: (target: string) => Promise<boolean> | boolean;
 }
 
 function isSupportedImageFile(file: File): boolean {
@@ -66,70 +85,67 @@ function isSupportedImageFile(file: File): boolean {
   return /\.(?:png|jpe?g|webp|gif)$/i.test(file.name);
 }
 
-function renderInlineMarkdown(
-  text: string,
+function LatexMathView(props: { tex: string; display: boolean }) {
+  const rendered = createMemo(() =>
+    renderLatexMathToHtml(props.tex, props.display),
+  );
+  let el: HTMLElement | undefined;
+
+  createEffect(
+    () => rendered().html,
+    (html) => {
+      if (el) {
+        el.innerHTML = html;
+      }
+    },
+  );
+
+  if (props.display) {
+    return (
+      <div
+        ref={(node) => {
+          el = node;
+        }}
+        class={{
+          "orca-md-math-block": true,
+          "is-math-error": rendered().hasError,
+        }}
+      />
+    );
+  }
+
+  return (
+    <span
+      ref={(node) => {
+        el = node;
+      }}
+      class={{
+        "orca-md-math-inline": true,
+        "is-math-error": rendered().hasError,
+      }}
+    />
+  );
+}
+
+function renderInlineTokens(
+  tokens: readonly MarkdownInlineToken[],
   options: InlineMarkdownOptions,
 ): JSX.Element[] {
   const nodes: JSX.Element[] = [];
-  const tokenRe =
-    /(\[[^\]]+\]\([^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)/g;
-  let lastIndex = 0;
 
-  for (const match of text.matchAll(tokenRe)) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) {
-      nodes.push(text.slice(lastIndex, start));
+  for (const token of tokens) {
+    if (token.kind === "text") {
+      nodes.push(token.text);
+      continue;
     }
-    const token = match[0]!;
-    if (token.startsWith("[")) {
-      const linkMatch = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token);
-      if (linkMatch) {
-        const rawLabel = linkMatch[1]!;
-        const labelNode =
-          rawLabel.startsWith("`") &&
-          rawLabel.endsWith("`") &&
-          rawLabel.length > 2 ? (
-            <code class="orca-md-code-inline">{rawLabel.slice(1, -1)}</code>
-          ) : (
-            rawLabel
-          );
-        const href = linkMatch[2]!;
-        const vaultRef = resolveVaultRelativeFromHref(href, options.vaultRoot);
-        if (vaultRef && options.onOpenReference) {
-          const openRef = options.onOpenReference;
-          nodes.push(
-            <button
-              type="button"
-              class="orca-md-link"
-              title={vaultRef.virtualUri ?? vaultRef.relPath ?? href}
-              onClick={() => openRef(vaultRef)}
-            >
-              {labelNode}
-            </button>,
-          );
-        } else if (/^https?:\/\//i.test(href)) {
-          nodes.push(
-            <a
-              class="orca-md-link"
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {labelNode}
-            </a>,
-          );
-        } else {
-          nodes.push(
-            <span class="orca-md-link-muted" title={href}>
-              {labelNode}
-            </span>,
-          );
-        }
-      } else {
-        nodes.push(token);
-      }
-    } else if (token.startsWith("`") && token.endsWith("`")) {
-      const inner = token.slice(1, -1);
+
+    if (token.kind === "math") {
+      nodes.push(<LatexMathView tex={token.tex} display={token.display} />);
+      continue;
+    }
+
+    if (token.kind === "code") {
+      const inner = token.text;
       const codeRef = options.onOpenReference
         ? parseInlineCodePathReference(inner, options.vaultRoot)
         : null;
@@ -148,23 +164,226 @@ function renderInlineMarkdown(
       } else {
         nodes.push(<code class="orca-md-code-inline">{inner}</code>);
       }
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      nodes.push(<strong>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      nodes.push(<del>{token.slice(2, -2)}</del>);
-    } else if (token.startsWith("*") && token.endsWith("*")) {
-      nodes.push(<em>{token.slice(1, -1)}</em>);
-    } else {
-      nodes.push(token);
+      continue;
     }
-    lastIndex = start + token.length;
-  }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    if (token.kind === "wikilink") {
+      const target = token.target;
+      const onOpenRef = options.onOpenReference;
+      const onOpenLink = options.onOpenEditorLink;
+      if (onOpenRef || onOpenLink) {
+        nodes.push(
+          <button
+            type="button"
+            class="orca-md-link orca-md-wikilink"
+            title={`[[${target}]]`}
+            onClick={() => {
+              void activateOrcaNotistLink(target, {
+                vaultRoot: options.vaultRoot,
+                onOpenReference: onOpenRef ?? (() => {}),
+                onOpenEditorLink: onOpenLink,
+              });
+            }}
+          >
+            {token.label}
+          </button>,
+        );
+      } else {
+        nodes.push(<span class="orca-md-link-muted">{token.label}</span>);
+      }
+      continue;
+    }
+
+    if (token.kind === "link") {
+      const labelNodes = renderInlineTokens(token.label, options);
+      const href = token.href;
+      const classified = classifyOrcaNotistLink(href, options.vaultRoot);
+
+      if (classified.kind === "external") {
+        nodes.push(
+          <a
+            class="orca-md-link"
+            href={classified.href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {labelNodes}
+          </a>,
+        );
+      } else if (
+        (classified.kind === "reference" || classified.kind === "local") &&
+        (options.onOpenReference || options.onOpenEditorLink)
+      ) {
+        nodes.push(
+          <button
+            type="button"
+            class="orca-md-link"
+            title={
+              classified.kind === "reference"
+                ? (classified.ref.virtualUri ?? classified.ref.relPath ?? href)
+                : href
+            }
+            onClick={() => {
+              void activateOrcaNotistLink(href, {
+                vaultRoot: options.vaultRoot,
+                onOpenReference: options.onOpenReference ?? (() => {}),
+                onOpenEditorLink: options.onOpenEditorLink,
+              });
+            }}
+          >
+            {labelNodes}
+          </button>,
+        );
+      } else {
+        nodes.push(
+          <span class="orca-md-link-muted" title={href}>
+            {labelNodes}
+          </span>,
+        );
+      }
+      continue;
+    }
+
+    if (token.kind === "strong") {
+      nodes.push(
+        <strong>{renderInlineTokens(token.children, options)}</strong>,
+      );
+      continue;
+    }
+
+    if (token.kind === "del") {
+      nodes.push(<del>{renderInlineTokens(token.children, options)}</del>);
+      continue;
+    }
+
+    if (token.kind === "em") {
+      nodes.push(<em>{renderInlineTokens(token.children, options)}</em>);
+      continue;
+    }
   }
 
   return nodes;
+}
+
+function renderInlineMarkdown(
+  text: string,
+  options: InlineMarkdownOptions,
+): JSX.Element[] {
+  return renderInlineTokens(parseInlineMarkdownTokens(text), options);
+}
+
+function MermaidCodeBlock(props: { source: string }) {
+  const [svg, setSvg] = createSignal<string | null>(
+    getCachedMermaidSvg(props.source, getCurrentMermaidTheme()) ?? null,
+  );
+  const [failed, setFailed] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let canvasEl: HTMLDivElement | undefined;
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(props.source).then(() => {
+      setCopied(true);
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyTimer = null;
+        setCopied(false);
+      }, 1_600);
+    });
+  };
+
+  createEffect(
+    () => props.source,
+    (source) => {
+      let disposed = false;
+      let epoch = 0;
+
+      const renderForTheme = (theme: MermaidThemeMode) => {
+        const myEpoch = ++epoch;
+        const cached = getCachedMermaidSvg(source, theme);
+        if (cached) {
+          setFailed(false);
+          setSvg(cached);
+          return;
+        }
+        void renderMermaidDiagram(source, theme).then((res) => {
+          if (disposed || myEpoch !== epoch) return;
+          if (res.svg) {
+            setFailed(false);
+            setSvg(res.svg);
+          } else {
+            setFailed(true);
+            setSvg(null);
+          }
+        });
+      };
+
+      renderForTheme(getCurrentMermaidTheme());
+      const unsub = subscribeMermaidTheme((nextTheme) => {
+        if (!disposed) {
+          renderForTheme(nextTheme);
+        }
+      });
+
+      return () => {
+        disposed = true;
+        unsub();
+      };
+    },
+  );
+
+  createEffect(
+    () => svg(),
+    (markup) => {
+      if (canvasEl && markup) {
+        canvasEl.innerHTML = markup;
+      }
+    },
+  );
+
+  onSettled(() => () => {
+    if (copyTimer) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
+
+  return (
+    <Show
+      when={!failed()}
+      fallback={<CodeBlock lang="mermaid" text={props.source} />}
+    >
+      <div class="orca-notist-mermaid" data-orca-mermaid="true">
+        <div class="orca-md-code-header">
+          <span class="orca-md-pre-lang">mermaid</span>
+          <button
+            type="button"
+            class={{
+              "orca-md-copy-btn": true,
+              "is-copied": copied(),
+            }}
+            title="Copy Mermaid source"
+            onClick={handleCopy}
+          >
+            <Show when={copied()} fallback={<CopyIcon size={11} />}>
+              <CheckIcon size={11} />
+            </Show>
+            <span>{copied() ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+        <div
+          ref={(el) => {
+            canvasEl = el;
+          }}
+          class="orca-notist-mermaid-body"
+        >
+          <Show when={!svg()}>
+            <div class="orca-notist-mermaid-loading">Rendering diagram…</div>
+          </Show>
+        </div>
+      </div>
+    </Show>
+  );
 }
 
 function CodeBlock(props: { lang: string; text: string }) {
@@ -215,28 +434,31 @@ function CodeBlock(props: { lang: string; text: string }) {
   );
 }
 
-function MessageMarkdown(props: {
-  text: string;
-  vaultRoot: string | null;
-  onOpenReference?: (ref: ParsedSourceReference) => void;
+function MarkdownBlockList(props: {
+  blocks: readonly MarkdownBlock[];
+  inlineOpts: () => InlineMarkdownOptions;
 }) {
-  const blocks = createMemo(() => parseMarkdownBlocks(props.text));
-  const inlineOpts = (): InlineMarkdownOptions => ({
-    vaultRoot: props.vaultRoot,
-    onOpenReference: props.onOpenReference,
-  });
-
   return (
-    <For each={blocks()}>
+    <For each={props.blocks}>
       {(block) => {
         if (block.kind === "code") {
+          if (
+            block.lang &&
+            isMermaidInfoString(block.lang) &&
+            block.text.trim()
+          ) {
+            return <MermaidCodeBlock source={block.text} />;
+          }
           return <CodeBlock lang={block.lang} text={block.text} />;
+        }
+        if (block.kind === "math") {
+          return <LatexMathView tex={block.tex} display={true} />;
         }
         if (block.kind === "heading") {
           const level = Math.min(4, Math.max(1, block.level));
           return (
             <div class={`orca-md-h is-h${level}`}>
-              {renderInlineMarkdown(block.text, inlineOpts())}
+              {renderInlineMarkdown(block.text, props.inlineOpts())}
             </div>
           );
         }
@@ -246,13 +468,10 @@ function MessageMarkdown(props: {
         if (block.kind === "blockquote") {
           return (
             <blockquote class="orca-md-quote">
-              <For each={block.lines}>
-                {(line) => (
-                  <p class="orca-md-p">
-                    {renderInlineMarkdown(line, inlineOpts())}
-                  </p>
-                )}
-              </For>
+              <MarkdownBlockList
+                blocks={block.blocks}
+                inlineOpts={props.inlineOpts}
+              />
             </blockquote>
           );
         }
@@ -269,7 +488,7 @@ function MessageMarkdown(props: {
                             "text-align": block.alignments[idx()] ?? undefined,
                           }}
                         >
-                          {renderInlineMarkdown(cell, inlineOpts())}
+                          {renderInlineMarkdown(cell, props.inlineOpts())}
                         </th>
                       )}
                     </For>
@@ -287,7 +506,7 @@ function MessageMarkdown(props: {
                                   block.alignments[idx()] ?? undefined,
                               }}
                             >
-                              {renderInlineMarkdown(cell, inlineOpts())}
+                              {renderInlineMarkdown(cell, props.inlineOpts())}
                             </td>
                           )}
                         </For>
@@ -300,23 +519,42 @@ function MessageMarkdown(props: {
           );
         }
         if (block.kind === "list") {
+          const renderItem = (item: (typeof block.items)[number]) => (
+            <li class={{ "is-task": item.checked !== undefined }}>
+              <Show when={item.checked !== undefined}>
+                <input
+                  type="checkbox"
+                  class="orca-md-task-check"
+                  checked={item.checked}
+                  disabled
+                />
+              </Show>
+              <span>{renderInlineMarkdown(item.text, props.inlineOpts())}</span>
+              <Show when={item.children && item.children.length > 0}>
+                <MarkdownBlockList
+                  blocks={item.children!}
+                  inlineOpts={props.inlineOpts}
+                />
+              </Show>
+            </li>
+          );
+
           return block.ordered ? (
-            <ol class="orca-md-list">
-              <For each={block.items}>
-                {(item) => <li>{renderInlineMarkdown(item, inlineOpts())}</li>}
-              </For>
+            <ol
+              class="orca-md-list"
+              start={block.start !== 1 ? block.start : undefined}
+            >
+              <For each={block.items}>{renderItem}</For>
             </ol>
           ) : (
             <ul class="orca-md-list">
-              <For each={block.items}>
-                {(item) => <li>{renderInlineMarkdown(item, inlineOpts())}</li>}
-              </For>
+              <For each={block.items}>{renderItem}</For>
             </ul>
           );
         }
         return (
           <p class="orca-md-p">
-            {renderInlineMarkdown(block.text, inlineOpts())}
+            {renderInlineMarkdown(block.text, props.inlineOpts())}
           </p>
         );
       }}
@@ -324,8 +562,25 @@ function MessageMarkdown(props: {
   );
 }
 
+function MessageMarkdown(props: {
+  text: string;
+  vaultRoot: string | null;
+  onOpenReference?: (ref: ParsedSourceReference) => void;
+  onOpenEditorLink?: (target: string) => Promise<boolean> | boolean;
+}) {
+  const blocks = createMemo(() => parseMarkdownBlocks(props.text));
+  const inlineOpts = (): InlineMarkdownOptions => ({
+    vaultRoot: props.vaultRoot,
+    onOpenReference: props.onOpenReference,
+    onOpenEditorLink: props.onOpenEditorLink,
+  });
+
+  return <MarkdownBlockList blocks={blocks()} inlineOpts={inlineOpts} />;
+}
+
 function MessageRow(props: {
   message: OrcaChatMessage;
+  cards: readonly OrcaNotistCardRecord[];
   botName: string;
   vaultRoot: string | null;
   onOpenReference: (ref: ParsedSourceReference) => void;
@@ -423,30 +678,33 @@ function MessageRow(props: {
 
         <Show when={parsedUser().body.trim().length > 0}>
           <Show
-            when={shouldRenderMessageWithNotist(props.message.role)}
-            fallback={
-              <MessageMarkdown
-                text={parsedUser().body}
-                vaultRoot={props.vaultRoot}
-              />
-            }
+            when={props.message.role === "assistant"}
+            fallback={<div class="orca-msg-plain">{parsedUser().body}</div>}
           >
-            <OrcaNotistMessage
+            <MessageMarkdown
               text={parsedUser().body}
               vaultRoot={props.vaultRoot}
               onOpenReference={props.onOpenReference}
               onOpenEditorLink={props.onOpenEditorLink}
-              fallback={() => (
-                <MessageMarkdown
-                  text={parsedUser().body}
-                  vaultRoot={props.vaultRoot}
-                  onOpenReference={props.onOpenReference}
-                />
-              )}
             />
           </Show>
         </Show>
       </div>
+
+      <Show when={props.cards.length > 0}>
+        <div class="orca-notist-cards-stack">
+          <For each={props.cards}>
+            {(card) => (
+              <OrcaNotistCard
+                card={card}
+                vaultRoot={props.vaultRoot}
+                onOpenReference={props.onOpenReference}
+                onOpenEditorLink={props.onOpenEditorLink}
+              />
+            )}
+          </For>
+        </div>
+      </Show>
 
       <Show when={refs().length > 0}>
         <div class="orca-ref-chips">
@@ -1017,6 +1275,18 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     () => new Set(controller.sessions().map((s) => s.sessionId)),
   );
 
+  const resolvedCards = createMemo(() =>
+    resolveMessageRenderCards({
+      messages: controller.messages(),
+      trailingCardSlots: controller.trailingCardSlots(),
+      cards: controller.cards(),
+      sessionId: controller.activeSessionId(),
+      vaultRoot: props.workspace.rootPath(),
+      limited: controller.sessionLimited(),
+      liveCardIds: controller.liveCardIds(),
+    }),
+  );
+
   const isRunning = () => Boolean(controller.status()?.running);
 
   const canSend = () =>
@@ -1431,6 +1701,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
               {(msg) => (
                 <MessageRow
                   message={msg}
+                  cards={resolvedCards().cardsByMessageId.get(msg.id) ?? []}
                   botName={controller.selectedBot()}
                   vaultRoot={props.workspace.rootPath()}
                   onOpenReference={handleOpenReference}
@@ -1439,6 +1710,23 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 />
               )}
             </For>
+
+            <Show when={resolvedCards().trailingCards.length > 0}>
+              <div class="orca-msg is-assistant orca-trailing-cards">
+                <div class="orca-notist-cards-stack">
+                  <For each={resolvedCards().trailingCards}>
+                    {(card) => (
+                      <OrcaNotistCard
+                        card={card}
+                        vaultRoot={props.workspace.rootPath()}
+                        onOpenReference={handleOpenReference}
+                        onOpenEditorLink={handleOpenEditorLink}
+                      />
+                    )}
+                  </For>
+                </div>
+              </div>
+            </Show>
 
             <Show when={controller.working()}>
               <WorkingStatusCard

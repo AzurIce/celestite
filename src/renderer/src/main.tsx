@@ -1,5 +1,6 @@
 /* @refresh reload */
 import { render } from "@solidjs/web";
+import "katex/dist/katex.min.css";
 import "./styles/tokens.css";
 import "./styles/shell.css";
 import "./styles/terminal.css";

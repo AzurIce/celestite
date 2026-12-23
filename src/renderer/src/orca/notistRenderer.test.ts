@@ -150,9 +150,9 @@ const mathComponent: RequiredComponent = {
   assetHash: "hash-v1",
 };
 
-describe("Role gating (user bubbles never go through Notist)", () => {
-  test("only enables Notist rendering for assistant messages", () => {
-    expect(shouldRenderMessageWithNotist("assistant")).toBe(true);
+describe("Role gating (Layer-1 common intersection default for regular chat)", () => {
+  test("keeps regular chat messages off Notist so LaTeX prose never collides with Vault Typst dialect", () => {
+    expect(shouldRenderMessageWithNotist("assistant")).toBe(false);
     expect(shouldRenderMessageWithNotist("user")).toBe(false);
     expect(shouldRenderMessageWithNotist("system")).toBe(false);
   });
@@ -258,6 +258,93 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
     expect(env.lspRequests).toHaveLength(2);
 
     unsubHotReload();
+  });
+
+  test("isolates Notist render cache by relPath and retries component registration after transient load failure", async () => {
+    const registry = new Map<string, CustomElementConstructor>();
+    const definedTags: string[] = [];
+    let importAttempts = 0;
+
+    const env = createNotistTestEnv();
+    (globalThis as { customElements?: CustomElementRegistry }).customElements =
+      {
+        get: (name: string) => registry.get(name),
+        define: (name: string, ctor: CustomElementConstructor) => {
+          registry.set(name, ctor);
+          definedTags.push(name);
+        },
+      } as unknown as CustomElementRegistry;
+    await env.initLsp();
+
+    const flakyClient = new NotistClient({
+      importModule: async () => {
+        importAttempts += 1;
+        if (importAttempts === 1) {
+          throw new Error("Transient package asset fetch failure");
+        }
+        return {
+          default:
+            class TypstMathMock {} as unknown as CustomElementConstructor,
+        };
+      },
+    });
+
+    const typstComp: RequiredComponent = {
+      tag: "notist-typst-93fe1f7d-math",
+      modulePath:
+        "git+https://github.com/AzurIce/notist-components#typst/lib.not",
+      name: "math",
+      entryPath: "_notist/pkgs/typst-93fe1f7d/components/math/index.js",
+      scriptCandidates: [
+        "_notist/pkgs/typst-93fe1f7d/components/math/index.js",
+      ],
+      assetHash: "1d1dd4291e88c187",
+    };
+
+    const seenUris: string[] = [];
+    env.setRenderHandler(async (params) => {
+      seenUris.push((params as { uri: string }).uri);
+      return {
+        html: '<p><notist-typst-93fe1f7d-math notist-content="inline" notist-text="psi"></notist-typst-93fe1f7d-math></p>',
+        title: null,
+        headings: [],
+        components: [typstComp],
+        error: null,
+        missingImports: [],
+        missingData: [],
+      };
+    });
+
+    const cache = new OrcaNotistRenderCache(20);
+
+    // 1st render at root relPath: initial component script load fails transiently
+    const r1 = await renderChatMarkdownWithNotist({
+      client: flakyClient,
+      cache,
+      vaultRoot: "/home/test/Vault",
+      relPath: ".celestite-chat-card.md",
+      text: "$psi$",
+    });
+    expect(r1.status).toBe("ok");
+    expect(importAttempts).toBe(1);
+    expect(definedTags).toEqual([]);
+
+    // 2nd render at a different relPath: cache key is distinct AND ensureComponentsRegistered
+    // MUST retry loading the failed component even though assetHash is unchanged!
+    const r2 = await renderChatMarkdownWithNotist({
+      client: flakyClient,
+      cache,
+      vaultRoot: "/home/test/Vault",
+      relPath: "notes/sub/.celestite-chat-card.md",
+      text: "$psi$",
+    });
+    expect(r2.status).toBe("ok");
+    expect(importAttempts).toBe(2);
+    expect(definedTags).toEqual(["notist-typst-93fe1f7d-math"]);
+    expect(seenUris).toEqual([
+      "file:///home/test/Vault/.celestite-chat-card.md",
+      "file:///home/test/Vault/notes/sub/.celestite-chat-card.md",
+    ]);
   });
 
   test("deduplicates concurrent inflight requests and enforces LRU maxEntries cap", async () => {

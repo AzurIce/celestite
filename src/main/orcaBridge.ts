@@ -30,6 +30,7 @@ import {
   type OrcaBotSummary,
   type OrcaChatMessage,
   type OrcaMcpRegistrationResult,
+  type OrcaMessageCardSlot,
   type OrcaReadSessionResult,
   type OrcaSaveAttachmentInput,
   type OrcaSavedAttachment,
@@ -635,6 +636,49 @@ export function isInternalOrcaMessage(
   return false;
 }
 
+const RENDER_CARD_TOOL_NAME_RE = /(?:^|[:/__-])celestite_render_card$/i;
+const CARD_ID_EXTRACT_RE = /\b(card_[A-Za-z0-9_-]{4,64})\b/;
+
+export function isRenderCardToolName(name: string): boolean {
+  return RENDER_CARD_TOOL_NAME_RE.test(name.trim());
+}
+
+function extractCardIdFromUnknown(val: unknown, depth = 0): string | undefined {
+  if (depth > 4 || val == null) return undefined;
+  if (typeof val === "string") {
+    const m = CARD_ID_EXTRACT_RE.exec(val);
+    return m?.[1];
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const hit = extractCardIdFromUnknown(item, depth + 1);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.cardId === "string") {
+      const hit = extractCardIdFromUnknown(rec.cardId, depth + 1);
+      if (hit) return hit;
+    }
+    for (const key of [
+      "detail",
+      "summary",
+      "result",
+      "output",
+      "text",
+      "content",
+    ]) {
+      if (key in rec) {
+        const hit = extractCardIdFromUnknown(rec[key], depth + 1);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function parseAgentReadResponse(
   sessionId: string,
   val: unknown,
@@ -659,6 +703,9 @@ export function parseAgentReadResponse(
   const messages: OrcaChatMessage[] = [];
   let turnTools: OrcaToolActivity[] = [];
   let stageSummary: string | undefined;
+  let currentTurnIndex = 0;
+  let cardSlotOrdinal = 0;
+  let pendingCardSlots: OrcaMessageCardSlot[] = [];
 
   for (let i = 0; i < rawEntries.length; i++) {
     const raw = rawEntries[i];
@@ -691,6 +738,23 @@ export function parseAgentReadResponse(
         state: toolState,
         ...(detail ? { detail } : {}),
       });
+      if (isRenderCardToolName(toolName)) {
+        const lowerState = toolState.toLowerCase();
+        if (
+          lowerState !== "running" &&
+          lowerState !== "error" &&
+          lowerState !== "failed"
+        ) {
+          const explicitCardId = extractCardIdFromUnknown(rec);
+          pendingCardSlots.push({
+            ...(explicitCardId ? { cardId: explicitCardId } : {}),
+            toolName,
+            state: toolState,
+            turnIndex: currentTurnIndex,
+            ordinalInSession: cardSlotOrdinal++,
+          });
+        }
+      }
       continue;
     }
 
@@ -740,6 +804,25 @@ export function parseAgentReadResponse(
     const text = extractEntryText(rec).trim();
     if (!text || isInternalOrcaMessage(role, text)) continue;
 
+    if (role === "user") {
+      // Attach any unattached card slots from the previous turn to the prior assistant message if present
+      if (pendingCardSlots.length > 0) {
+        const prevAssistant = [...messages]
+          .reverse()
+          .find(
+            (m) => m.role === "assistant" && m.turnIndex === currentTurnIndex,
+          );
+        if (prevAssistant) {
+          prevAssistant.renderCardSlots = [
+            ...(prevAssistant.renderCardSlots ?? []),
+            ...pendingCardSlots,
+          ];
+        }
+        pendingCardSlots = [];
+      }
+      currentTurnIndex += 1;
+    }
+
     const id =
       (typeof rec.id === "string" && rec.id.trim()) ||
       `${sessionId}:${i}:${role}`;
@@ -750,12 +833,22 @@ export function parseAgentReadResponse(
           ? rec.createdAt
           : undefined;
 
+    const attachedSlots =
+      role === "assistant" && pendingCardSlots.length > 0
+        ? pendingCardSlots
+        : undefined;
+    if (attachedSlots) {
+      pendingCardSlots = [];
+    }
+
     messages.push({
       id,
       role,
       text,
       ...(timestamp !== undefined ? { timestamp } : {}),
       ...(kind ? { rawKind: kind } : {}),
+      turnIndex: currentTurnIndex,
+      ...(attachedSlots ? { renderCardSlots: attachedSlots } : {}),
     });
   }
 
@@ -765,6 +858,9 @@ export function parseAgentReadResponse(
     messages,
     activeTools: working ? turnTools.slice(-MAX_TURN_TOOLS) : [],
     ...(working && stageSummary ? { stageSummary } : {}),
+    ...(pendingCardSlots.length > 0
+      ? { trailingCardSlots: pendingCardSlots }
+      : {}),
     limited,
   };
 }
@@ -1619,6 +1715,9 @@ export class OrcaBridgeService {
               ? { stageSummary: snapshot.stageSummary }
               : {}),
             messages: snapshot.messages,
+            ...(snapshot.trailingCardSlots
+              ? { trailingCardSlots: snapshot.trailingCardSlots }
+              : {}),
           });
         } catch {
           // Transient poll read failures should not abort wait
@@ -1742,6 +1841,9 @@ export class OrcaBridgeService {
       phase: waitOutcome === "timed_out" ? "timed_out" : "done",
       state: finalState,
       messages: finalSnapshot?.messages,
+      ...(finalSnapshot?.trailingCardSlots
+        ? { trailingCardSlots: finalSnapshot.trailingCardSlots }
+        : {}),
       activeTools: stillWorking ? (finalSnapshot?.activeTools ?? []) : [],
       ...(stillWorking && finalSnapshot?.stageSummary
         ? { stageSummary: finalSnapshot.stageSummary }

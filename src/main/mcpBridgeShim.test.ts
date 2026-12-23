@@ -67,8 +67,9 @@ describe("celestite-mcp-bridge stdio shim", () => {
       { registryPath: missingReg },
     );
     const tools = (list?.result as { tools: Array<{ name: string }> }).tools;
-    expect(tools).toHaveLength(5);
+    expect(tools).toHaveLength(6);
     expect(tools[0]?.name).toBe("celestite_get_context");
+    expect(tools[5]?.name).toBe("celestite_render_card");
   });
 
   test("returns graceful running=false when no alive Celestite instance exists", async () => {

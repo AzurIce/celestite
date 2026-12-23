@@ -5,6 +5,8 @@ import type {
   OrcaBotResolution,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
+  OrcaMessageCardSlot,
+  OrcaNotistCardRecord,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -74,6 +76,11 @@ export interface OrcaBridgeApi {
   registerMcpBridge: (botName: string) => Promise<OrcaMcpRegistrationResult>;
   unregisterMcpBridge: (botName: string) => Promise<OrcaMcpRegistrationResult>;
   onTurnUpdate: (listener: (event: OrcaTurnUpdateEvent) => void) => () => void;
+  listCards?: (vaultRoot?: string) => Promise<OrcaNotistCardRecord[]>;
+  getCard?: (cardId: string) => Promise<OrcaNotistCardRecord | null>;
+  onCardCreated?: (
+    listener: (card: OrcaNotistCardRecord) => void,
+  ) => () => void;
 }
 
 export interface CreateOrcaControllerOptions {
@@ -105,6 +112,29 @@ export function isWorkingState(state: string | undefined): boolean {
   );
 }
 
+function areCardSlotsEqual(
+  a: readonly OrcaMessageCardSlot[] | undefined,
+  b: readonly OrcaMessageCardSlot[] | undefined,
+): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    const sa = a![i]!;
+    const sb = b![i]!;
+    if (
+      sa.cardId !== sb.cardId ||
+      sa.toolName !== sb.toolName ||
+      sa.state !== sb.state ||
+      sa.turnIndex !== sb.turnIndex ||
+      sa.ordinalInSession !== sb.ordinalInSession
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function reconcileChatMessages(
   prev: readonly OrcaChatMessage[],
   next: readonly OrcaChatMessage[],
@@ -112,7 +142,11 @@ export function reconcileChatMessages(
   if (
     prev.length === next.length &&
     prev.every(
-      (msg, i) => msg.role === next[i]!.role && msg.text === next[i]!.text,
+      (msg, i) =>
+        msg.role === next[i]!.role &&
+        msg.text === next[i]!.text &&
+        msg.turnIndex === next[i]!.turnIndex &&
+        areCardSlotsEqual(msg.renderCardSlots, next[i]!.renderCardSlots),
     )
   ) {
     return prev;
@@ -152,7 +186,9 @@ export function reconcileChatMessages(
     if (
       existing &&
       existing.role === incoming.role &&
-      existing.text === incoming.text
+      existing.text === incoming.text &&
+      existing.turnIndex === incoming.turnIndex &&
+      areCardSlotsEqual(existing.renderCardSlots, incoming.renderCardSlots)
     ) {
       merged[i] = existing;
     } else {
@@ -261,6 +297,14 @@ export function createOrcaController(
     null,
   );
   const [messages, setMessages] = createSignal<OrcaChatMessage[]>([]);
+  const [trailingCardSlots, setTrailingCardSlots] = createSignal<
+    OrcaMessageCardSlot[]
+  >([]);
+  const [sessionLimited, setSessionLimited] = createSignal(false);
+  const [cards, setCards] = createSignal<OrcaNotistCardRecord[]>([]);
+  const [liveCardIds, setLiveCardIds] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
   const [loadingMessages, setLoadingMessages] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
   const [activeTools, setActiveTools] = createSignal<OrcaToolActivity[]>([]);
@@ -283,6 +327,7 @@ export function createOrcaController(
   const [focusInputTick, setFocusInputTick] = createSignal(0);
 
   let unsubTurnUpdate: (() => void) | null = null;
+  let unsubCardCreated: (() => void) | null = null;
   let initialized = false;
   let disposed = false;
   let syncEpoch = 0;
@@ -392,6 +437,53 @@ export function createOrcaController(
     }
   };
 
+  const upsertCard = (card: OrcaNotistCardRecord, markLive = false) => {
+    setCards((prev) => {
+      const exists = prev.some((c) => c.cardId === card.cardId);
+      if (exists) {
+        return prev.map((c) => (c.cardId === card.cardId ? card : c));
+      }
+      return [...prev, card];
+    });
+    if (markLive) {
+      setLiveCardIds((prev) => {
+        const next = new Set(prev);
+        next.add(card.cardId);
+        return next;
+      });
+    }
+  };
+
+  const loadPersistedCards = async (root = vaultRoot()) => {
+    const api = getApi();
+    if (!api?.listCards || disposed) return;
+    try {
+      const loaded = await api.listCards(root ?? undefined);
+      if (disposed || vaultRoot() !== root) return;
+      setCards((prev) => {
+        const byId = new Map<string, OrcaNotistCardRecord>();
+        for (const c of loaded) byId.set(c.cardId, c);
+        for (const c of prev) {
+          if (!byId.has(c.cardId)) byId.set(c.cardId, c);
+        }
+        return Array.from(byId.values()).sort(
+          (a, b) => a.createdAt - b.createdAt,
+        );
+      });
+    } catch {
+      // Ignore transient card-load errors
+    }
+  };
+
+  const applyTrailingSlotsReconciled = (
+    incoming: readonly OrcaMessageCardSlot[] | undefined,
+  ) => {
+    const next = incoming ?? [];
+    if (!areCardSlotsEqual(trailingCardSlots(), next)) {
+      setTrailingCardSlots([...next]);
+    }
+  };
+
   const applyReadSnapshot = (
     res: OrcaReadSessionResult,
     fromLocalTurn: boolean,
@@ -400,6 +492,8 @@ export function createOrcaController(
     applyMessagesReconciled(res.messages, {
       preserveOptimistic: nextWorking && fromLocalTurn,
     });
+    applyTrailingSlotsReconciled(res.trailingCardSlots);
+    setSessionLimited(Boolean(res.limited));
     applyToolsReconciled(nextWorking ? res.activeTools : []);
     setWorkingWithTimer(nextWorking);
     setStageSummary(nextWorking ? (res.stageSummary ?? null) : null);
@@ -482,9 +576,15 @@ export function createOrcaController(
   };
 
   const ensureSubscribed = () => {
-    if (unsubTurnUpdate) return;
     const api = getApi();
     if (!api) return;
+    if (!unsubCardCreated && api.onCardCreated) {
+      unsubCardCreated = api.onCardCreated((card) => {
+        if (disposed) return;
+        upsertCard(card, true);
+      });
+    }
+    if (unsubTurnUpdate) return;
     unsubTurnUpdate = api.onTurnUpdate((event) => {
       if (disposed || event.sessionId !== activeSessionId()) return;
       if (event.messages) {
@@ -497,6 +597,9 @@ export function createOrcaController(
             preserveOptimistic: event.phase === "working",
           });
         }
+      }
+      if (event.trailingCardSlots !== undefined || event.phase === "done") {
+        applyTrailingSlotsReconciled(event.trailingCardSlots);
       }
       if (event.activeTools !== undefined) {
         applyToolsReconciled(event.activeTools);
@@ -724,6 +827,7 @@ export function createOrcaController(
         await Promise.all([
           refreshBotResolution(targetBot),
           loadSessionsForCurrent(targetBot, vaultRoot()),
+          loadPersistedCards(vaultRoot()),
         ]);
       } else {
         clearPollTimer();
@@ -793,6 +897,10 @@ export function createOrcaController(
     setActiveSessionId(null);
     setLastSelectedSessionId(null);
     setMessages([]);
+    setTrailingCardSlots([]);
+    setSessionLimited(false);
+    setCards([]);
+    setLiveCardIds(new Set<string>());
     setActiveTools([]);
     setWorkingWithTimer(false);
     setWorkingSource("idle");
@@ -803,6 +911,9 @@ export function createOrcaController(
     setAttachments([]);
     lastEditorSnapshot = null;
     dismissedAutoSelectionSig = null;
+    if (root) {
+      void loadPersistedCards(root);
+    }
     if (status()?.running) {
       void loadSessionsForCurrent(selectedBot(), root);
     } else if (!root) {
@@ -844,6 +955,8 @@ export function createOrcaController(
     setActiveSessionId(sessionId);
     setLastSelectedSessionId(sessionId);
     setMessages([]);
+    setTrailingCardSlots([]);
+    setSessionLimited(false);
     setActiveTools([]);
     setWorkingWithTimer(false);
     setWorkingSource("idle");
@@ -1271,8 +1384,12 @@ export function createOrcaController(
     await Promise.all([
       syncActiveSession({ silent: false }),
       refreshBotChats().catch(() => []),
+      loadPersistedCards(vaultRoot()),
     ]);
   };
+
+  const currentTurnIndex = () =>
+    messages().reduce((count, m) => (m.role === "user" ? count + 1 : count), 0);
 
   const dispose = () => {
     disposed = true;
@@ -1280,6 +1397,8 @@ export function createOrcaController(
     clearMcpNoticeTimer();
     unsubTurnUpdate?.();
     unsubTurnUpdate = null;
+    unsubCardCreated?.();
+    unsubCardCreated = null;
   };
 
   return {
@@ -1297,6 +1416,11 @@ export function createOrcaController(
     lastSelectedSessionId,
     activeSessionId,
     messages,
+    trailingCardSlots,
+    sessionLimited,
+    cards,
+    liveCardIds,
+    currentTurnIndex,
     loadingMessages,
     refreshing,
     activeTools,

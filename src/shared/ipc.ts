@@ -16,6 +16,8 @@ import type {
   OrcaBotSummary,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
+  OrcaMessageCardSlot,
+  OrcaNotistCardRecord,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -56,6 +58,8 @@ export type {
   OrcaBotSummary,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
+  OrcaMessageCardSlot,
+  OrcaNotistCardRecord,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -170,6 +174,9 @@ export const IPC_CHANNELS = {
   ORCA_REGISTER_MCP: "orca:register-mcp",
   ORCA_UNREGISTER_MCP: "orca:unregister-mcp",
   ORCA_TURN_UPDATE: "orca:turn-update",
+  ORCA_LIST_CARDS: "orca:list-cards",
+  ORCA_GET_CARD: "orca:get-card",
+  ORCA_CARD_CREATED: "orca:card-created",
   MCP_CONTEXT_REQUEST: "mcp:context-request",
   MCP_CONTEXT_RESPONSE: "mcp:context-response",
   MCP_READ_BUFFER_REQUEST: "mcp:read-buffer-request",
@@ -603,6 +610,11 @@ export interface CelestiteApi {
     ) => Promise<OrcaMcpRegistrationResult>;
     onTurnUpdate: (
       listener: (event: OrcaTurnUpdateEvent) => void,
+    ) => () => void;
+    listCards: (vaultRoot?: string) => Promise<OrcaNotistCardRecord[]>;
+    getCard: (cardId: string) => Promise<OrcaNotistCardRecord | null>;
+    onCardCreated: (
+      listener: (card: OrcaNotistCardRecord) => void,
     ) => () => void;
     onMcpContextRequest: (listener: (requestId: string) => void) => () => void;
     sendMcpContextResponse: (

@@ -69,12 +69,34 @@ export interface OrcaSavedAttachment {
   previewUrl: string;
 }
 
+export interface OrcaNotistCardRecord {
+  cardId: string;
+  title?: string;
+  source: string;
+  relPath: string;
+  vaultRoot: string;
+  createdAt: number;
+  sessionId?: string;
+  turnIndex?: number;
+  requiredComponents?: string[];
+}
+
+export interface OrcaMessageCardSlot {
+  cardId?: string;
+  toolName: string;
+  state: string;
+  turnIndex: number;
+  ordinalInSession: number;
+}
+
 export interface OrcaChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
   timestamp?: number;
   rawKind?: string;
+  turnIndex?: number;
+  renderCardSlots?: OrcaMessageCardSlot[];
 }
 
 export interface OrcaToolActivity {
@@ -89,6 +111,7 @@ export interface OrcaReadSessionResult {
   messages: OrcaChatMessage[];
   activeTools: OrcaToolActivity[];
   stageSummary?: string;
+  trailingCardSlots?: OrcaMessageCardSlot[];
   limited: boolean;
 }
 
@@ -113,6 +136,7 @@ export interface OrcaTurnUpdateEvent {
   activeTools?: OrcaToolActivity[];
   stageSummary?: string;
   messages?: OrcaChatMessage[];
+  trailingCardSlots?: OrcaMessageCardSlot[];
   error?: string;
   chatUnavailable?: boolean;
 }
@@ -168,6 +192,8 @@ export interface McpRendererContextResponse {
   activePaneId: string | null;
   activeEditor: ActiveEditorSnapshot | null;
   openTabs: McpOpenTabSummary[];
+  activeOrcaSessionId?: string | null;
+  activeOrcaTurnIndex?: number;
 }
 
 export interface McpRendererReadBufferResponse {

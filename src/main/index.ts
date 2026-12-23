@@ -18,6 +18,7 @@ import {
   createElectronMcpRendererAdapter,
 } from "./mcpServer";
 import { OrcaBridgeService, registerOrcaIpc } from "./orcaBridge";
+import { OrcaCardStore } from "./orcaCardStore";
 import { registerTerminalIpc, TerminalManager } from "./terminal";
 import {
   registerMediaProtocol,
@@ -35,6 +36,8 @@ const workspaceService: WorkspaceService = new WorkspaceService(
   },
 );
 const orcaAttachmentsDir = join(app.getPath("userData"), "orca-attachments");
+const orcaCardsDir = join(app.getPath("userData"), "orca-cards");
+const orcaCardStore = new OrcaCardStore(orcaCardsDir);
 const orcaBridge = new OrcaBridgeService({
   sessionsFilePath: join(app.getPath("userData"), "orca-sessions.json"),
   attachmentsDir: orcaAttachmentsDir,
@@ -43,6 +46,7 @@ const mcpServer = new CelestiteMcpServer({
   workspace: workspaceService,
   lsp: lspManager,
   renderer: createElectronMcpRendererAdapter(),
+  cardStore: orcaCardStore,
 });
 const slides = new SlidesPreview(
   (path) => workspaceService.resolveWorkspaceFile(path),
@@ -101,6 +105,12 @@ function registerIpcHandlers(): void {
   registerLspIpc(lspManager);
   registerTerminalIpc(terminalManager);
   registerOrcaIpc(orcaBridge);
+  ipcMain.handle(IPC_CHANNELS.ORCA_LIST_CARDS, (_event, vaultRoot?: string) =>
+    orcaCardStore.listCards(vaultRoot ? { vaultRoot } : undefined),
+  );
+  ipcMain.handle(IPC_CHANNELS.ORCA_GET_CARD, (_event, cardId: string) =>
+    orcaCardStore.getCard(cardId),
+  );
 }
 
 function createMainWindow(): BrowserWindow {

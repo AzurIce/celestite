@@ -808,6 +808,15 @@ export class NotistClient {
             const inflight = this.loadingComponents.get(comp.tag);
             if (inflight) {
               await inflight;
+            } else if (!state.loaded && !customElements.get(state.activeTag)) {
+              // Retry component registration if an earlier load failed transiently
+              await this.startComponentLoad(
+                comp,
+                state,
+                state.activeTag,
+                state.rev,
+                epoch,
+              );
             }
           }
         }

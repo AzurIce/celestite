@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LspDiagnostic, LspServerStatus } from "../shared/lsp";
@@ -7,6 +14,7 @@ import type {
   McpNavigateRequest,
   McpRendererContextResponse,
   McpRendererReadBufferResponse,
+  OrcaNotistCardRecord,
 } from "../shared/orca";
 
 mock.module("electron", () => ({
@@ -16,6 +24,7 @@ mock.module("electron", () => ({
 }));
 
 const { LspManager } = await import("./lsp");
+const { OrcaCardStore } = await import("./orcaCardStore");
 const {
   CelestiteMcpServer,
   computeSimpleLineDiff,
@@ -358,6 +367,7 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
       "celestite_lsp_query",
       "celestite_notist_inspect",
       "celestite_navigate",
+      "celestite_render_card",
     ]);
 
     // 1. celestite_get_context
@@ -535,5 +545,193 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
       instances: unknown[];
     };
     expect(afterStop.instances).toHaveLength(0);
+  });
+
+  test("celestite_render_card compiles transiently, persists cards, returns diagnostics on error, and rejects escaping rel_path", async () => {
+    const vault = await makeTempDir();
+    const outside = await makeTempDir();
+    const cardsDir = await makeTempDir();
+    const registryDir = await makeTempDir();
+    const registryPath = join(registryDir, "mcp-registry.json");
+
+    await writeFile(join(outside, "escape.md"), "outside", "utf8");
+    await symlink(join(outside, "escape.md"), join(vault, "link-escape.md"));
+
+    const notifiedCards: OrcaNotistCardRecord[] = [];
+    const renderRequests: Array<{ uri: string; text: string }> = [];
+    let nextRenderResponse: Record<string, unknown> = {
+      html: '<p><notist-typst-93fe1f7d-math notist-content="inline" notist-text="psi"></notist-typst-93fe1f7d-math></p>',
+      title: null,
+      headings: [],
+      components: [
+        {
+          tag: "notist-typst-93fe1f7d-math",
+          modulePath: "git+https://example.com#typst/lib.not",
+          name: "math",
+        },
+      ],
+      error: null,
+      diagnostics: [],
+      missingImports: [],
+      missingData: [],
+    };
+
+    const notistStatus: LspServerStatus = {
+      serverId: "notist",
+      name: "Notist",
+      state: "ready",
+      command: "notist",
+      capabilities: {
+        experimental: {
+          notist: {
+            renderDocument: true,
+          },
+        },
+      },
+    };
+
+    const server = new CelestiteMcpServer({
+      registryPath,
+      cardsDir,
+      workspace: {
+        getRootPath: () => vault,
+        resolveWorkspaceFile: async (rel) =>
+          (await resolveVaultPathStrict(vault, rel)).absPath,
+        readFileContent: async (rel) =>
+          readFile((await resolveVaultPathStrict(vault, rel)).absPath, "utf8"),
+      },
+      lsp: {
+        listStatus: () => [notistStatus],
+        getServerStatus: (id) => (id === "notist" ? notistStatus : undefined),
+        getServerConfigForPath: () => null,
+        ensureStarted: async () => notistStatus,
+        request: async (_serverId, method, params) => {
+          if (method === "notist/renderDocument") {
+            const p = params as { uri: string; text: string };
+            renderRequests.push({ uri: p.uri, text: p.text });
+            return nextRenderResponse;
+          }
+          return null;
+        },
+        getDiagnostics: () => [],
+        getDiagnosticsSummary: () => ({
+          errors: 0,
+          warnings: 0,
+          infos: 0,
+          hints: 0,
+          filesWithDiagnostics: 0,
+        }),
+      },
+      renderer: {
+        getContext: async () => ({
+          vaultRoot: vault,
+          activeScope: "",
+          activePaneId: "pane-1",
+          activeEditor: null,
+          openTabs: [],
+          activeOrcaSessionId: "sess-card-1",
+          activeOrcaTurnIndex: 2,
+        }),
+        readBuffer: async (relPath) => ({ found: false, relPath }),
+        navigate: async () => {},
+        notifyCardCreated: (card) => {
+          notifiedCards.push(card);
+        },
+      },
+    });
+    runningServers.push(server);
+    const { port, token } = await server.start();
+
+    // 1. Successful compilation persists card to userData/orca-cards (NEVER inside Vault)
+    const okCall = parseToolPayload(
+      (
+        await postMcp(port, token, {
+          jsonrpc: "2.0",
+          id: 21,
+          method: "tools/call",
+          params: {
+            name: "celestite_render_card",
+            arguments: {
+              title: "Typst Formula",
+              source: "$psi$",
+            },
+          },
+        })
+      ).json,
+    );
+    expect(okCall.isError).toBe(false);
+    expect(okCall.data.ok).toBe(true);
+    expect(typeof okCall.data.cardId).toBe("string");
+    expect(okCall.data.title).toBe("Typst Formula");
+    expect(okCall.data.requiredComponents).toEqual([
+      "notist-typst-93fe1f7d-math",
+    ]);
+    expect(renderRequests[0]?.uri).toMatch(/\/\.celestite-chat-card\.md$/);
+    // Ensure virtual card file was NEVER written into the Vault
+    await expect(
+      access(join(vault, ".celestite-chat-card.md")),
+    ).rejects.toThrow();
+    // Renderer notified and persisted to disk (re-readable by a fresh OrcaCardStore)
+    expect(notifiedCards).toHaveLength(1);
+    const reloadedStore = new OrcaCardStore(cardsDir);
+    const persisted = await reloadedStore.getCard(String(okCall.data.cardId));
+    expect(persisted?.source).toBe("$psi$");
+    expect(persisted?.sessionId).toBe("sess-card-1");
+    expect(persisted?.turnIndex).toBe(2);
+
+    // 2. Compile error / diagnostics returns structured { ok: false, diagnostics, error } without persisting
+    nextRenderResponse = {
+      html: null,
+      title: null,
+      headings: [],
+      components: [],
+      error: "expected string literal, found identifier",
+      diagnostics: [
+        { severity: 1, message: "expected string literal, found identifier" },
+      ],
+      missingImports: [],
+      missingData: [],
+    };
+    const errCall = parseToolPayload(
+      (
+        await postMcp(port, token, {
+          jsonrpc: "2.0",
+          id: 22,
+          method: "tools/call",
+          params: {
+            name: "celestite_render_card",
+            arguments: {
+              source: "#import broken",
+            },
+          },
+        })
+      ).json,
+    );
+    expect(errCall.isError).toBe(false);
+    expect(errCall.data.ok).toBe(false);
+    expect(Array.isArray(errCall.data.diagnostics)).toBe(true);
+    expect((errCall.data.diagnostics as unknown[]).length).toBeGreaterThan(0);
+    expect(String(errCall.data.error)).toContain("expected string literal");
+    expect(notifiedCards).toHaveLength(1);
+    expect(await reloadedStore.listCards({ vaultRoot: vault })).toHaveLength(1);
+
+    // 3. Out-of-bounds rel_path (traversal, absolute, escaping symlink) rejected strictly
+    for (const badPath of ["../escape.md", "/etc/passwd", "link-escape.md"]) {
+      const badCall = parseToolPayload(
+        (
+          await postMcp(port, token, {
+            jsonrpc: "2.0",
+            id: 23,
+            method: "tools/call",
+            params: {
+              name: "celestite_render_card",
+              arguments: { source: "hello", rel_path: badPath },
+            },
+          })
+        ).json,
+      );
+      expect(badCall.isError).toBe(true);
+      expect(String(badCall.data.error)).toMatch(/escapes vault boundary/i);
+    }
   });
 });
