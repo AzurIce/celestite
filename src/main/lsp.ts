@@ -13,7 +13,9 @@ import {
   type WorkspaceSettings,
 } from "../shared/ipc";
 import {
+  findMatchingLspServer,
   resolveLspServerConfigs,
+  type LspDiagnostic,
   type LspFileEvent,
   type LspLogEntry,
   type LspLogLevel,
@@ -552,6 +554,7 @@ function summarizeCapabilities(caps?: LspServerCapabilities): string {
     if (notistExp.renderDocument) parts.push("notist/renderDocument");
     if (notistExp.readPackageAsset) parts.push("notist/readPackageAsset");
     if (notistExp.readVirtualDocument) parts.push("notist/readVirtualDocument");
+    if (notistExp.inspectDocument) parts.push("notist/inspectDocument");
   }
   const sync =
     typeof caps.textDocumentSync === "number"
@@ -678,6 +681,13 @@ function summarizeRpcResult(method: string, result: unknown): string {
   if (method === "notist/editorDecor") {
     const rec = result as { decors?: unknown[] };
     return `${Array.isArray(rec.decors) ? rec.decors.length : 0} decors`;
+  }
+  if (method === "notist/inspectDocument") {
+    const rec = result as Record<string, unknown>;
+    const stages = ["ast", "lowered", "evaluated"].filter(
+      (k) => rec[k] !== undefined && rec[k] !== null,
+    );
+    return stages.length > 0 ? `stages: ${stages.join(",")}` : "ok";
   }
   return "ok";
 }
@@ -958,6 +968,7 @@ export class LspManager {
   private rootPath: string | null = null;
   private settings: WorkspaceSettings = { ...DEFAULT_WORKSPACE_SETTINGS };
   private servers = new Map<string, ManagedServerEntry>();
+  private diagnosticsMirror = new Map<string, Map<string, LspDiagnostic[]>>();
   private workspaceEpoch = 0;
   private envCache: {
     key: string;
@@ -1107,6 +1118,7 @@ export class LspManager {
 
     await this.stopAllServers();
     this.servers.clear();
+    this.diagnosticsMirror.clear();
     this.syncEntriesFromSettings();
     this.log("system", "info", `Workspace switched to ${rootPath}`);
     for (const entry of this.servers.values()) {
@@ -1120,6 +1132,7 @@ export class LspManager {
     this.envCache = null;
     await this.stopAllServers();
     this.servers.clear();
+    this.diagnosticsMirror.clear();
   }
 
   updateSettings(settings: WorkspaceSettings): void {
@@ -1146,6 +1159,86 @@ export class LspManager {
   getServerStatus(serverId: string): LspServerStatus | undefined {
     const entry = this.servers.get(serverId);
     return entry ? this.toStatus(entry) : undefined;
+  }
+
+  getRootPath(): string | null {
+    return this.rootPath;
+  }
+
+  getServerConfigForPath(relPath: string): LspServerConfig | null {
+    return findMatchingLspServer(relPath, this.settings.lspServers);
+  }
+
+  recordDiagnostics(
+    serverId: string,
+    uri: string,
+    diagnostics: LspDiagnostic[],
+  ): void {
+    let byUri = this.diagnosticsMirror.get(serverId);
+    if (!byUri) {
+      byUri = new Map();
+      this.diagnosticsMirror.set(serverId, byUri);
+    }
+    if (diagnostics.length === 0) {
+      byUri.delete(uri);
+    } else {
+      byUri.set(uri, diagnostics);
+    }
+  }
+
+  getDiagnostics(options?: {
+    serverId?: string;
+    uri?: string;
+  }): Array<{ serverId: string; uri: string; diagnostics: LspDiagnostic[] }> {
+    const out: Array<{
+      serverId: string;
+      uri: string;
+      diagnostics: LspDiagnostic[];
+    }> = [];
+    for (const [serverId, byUri] of this.diagnosticsMirror.entries()) {
+      if (options?.serverId && options.serverId !== serverId) continue;
+      for (const [uri, diagnostics] of byUri.entries()) {
+        if (options?.uri && options.uri !== uri) continue;
+        if (diagnostics.length > 0) {
+          out.push({ serverId, uri, diagnostics: [...diagnostics] });
+        }
+      }
+    }
+    return out;
+  }
+
+  getDiagnosticsSummary(): {
+    errors: number;
+    warnings: number;
+    infos: number;
+    hints: number;
+    filesWithDiagnostics: number;
+  } {
+    let errors = 0;
+    let warnings = 0;
+    let infos = 0;
+    let hints = 0;
+    const files = new Set<string>();
+    for (const byUri of this.diagnosticsMirror.values()) {
+      for (const [uri, list] of byUri.entries()) {
+        if (list.length === 0) continue;
+        files.add(uri);
+        for (const d of list) {
+          const sev = d.severity ?? 1;
+          if (sev === 1) errors += 1;
+          else if (sev === 2) warnings += 1;
+          else if (sev === 3) infos += 1;
+          else hints += 1;
+        }
+      }
+    }
+    return {
+      errors,
+      warnings,
+      infos,
+      hints,
+      filesWithDiagnostics: files.size,
+    };
   }
 
   async resolveWorkspaceTool(command: string) {
@@ -1332,14 +1425,17 @@ export class LspManager {
             if (this.workspaceEpoch !== startEpoch) return;
             if (method === "textDocument/publishDiagnostics") {
               const diagParams = params as
-                { uri?: string; diagnostics?: unknown[] } | undefined;
-              const count = Array.isArray(diagParams?.diagnostics)
-                ? diagParams.diagnostics.length
-                : 0;
+                { uri?: string; diagnostics?: LspDiagnostic[] } | undefined;
+              const diagnostics = Array.isArray(diagParams?.diagnostics)
+                ? diagParams.diagnostics
+                : [];
+              if (typeof diagParams?.uri === "string" && diagParams.uri) {
+                this.recordDiagnostics(serverId, diagParams.uri, diagnostics);
+              }
               this.log(
                 serverId,
                 "rpc",
-                `← publishDiagnostics ${summarizeUri(diagParams?.uri, rootPath)} (${count})`,
+                `← publishDiagnostics ${summarizeUri(diagParams?.uri, rootPath)} (${diagnostics.length})`,
               );
             } else if (
               method === "window/logMessage" ||
@@ -1393,6 +1489,7 @@ export class LspManager {
 
             entry.crashTimestamps.push(Date.now());
             this.clearRuntimeMeta(entry);
+            this.diagnosticsMirror.delete(serverId);
             entry.state = "error";
             const detail = stderr
               ? stderr.split(/\r?\n/).slice(-2).join(" | ")
@@ -1737,6 +1834,7 @@ export class LspManager {
     const proc = entry.process;
     entry.process = null;
     this.clearRuntimeMeta(entry);
+    this.diagnosticsMirror.delete(entry.config.id);
     entry.stopping = true;
     try {
       if (proc) {
@@ -1763,6 +1861,7 @@ export class LspManager {
       entry.process = null;
     }
     this.servers.clear();
+    this.diagnosticsMirror.clear();
   }
 }
 

@@ -1,16 +1,24 @@
 import { createEffect, createSignal, flush, onSettled, Show } from "solid-js";
-import type { WorkspaceSessionState } from "@shared/ipc";
+import type {
+  ActiveEditorSnapshot,
+  McpOpenTabSummary,
+  WorkspaceSessionState,
+} from "@shared/ipc";
 import { EDITOR_PROVIDERS } from "./editors";
 import { getLspClient } from "./lsp/client";
 import { getNotistClient } from "./notist/client";
+import { getOrcaController } from "./orca/controller";
+import { activeEditorSnapshot } from "./orca/editorSnapshot";
 import {
   createWorkspaceState,
   getDocPath,
   getParentFolder,
+  isDocDirty,
 } from "./store/workspace";
 import { createTerminalController } from "./terminal/controller";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { WORKBENCH_VIEWS } from "./views";
+import { buildDiagnosticsChipForActiveDoc } from "./views/OrcaBotView";
 import { DockDropZone } from "./workbench/DockDropZone";
 import { DockPanel } from "./workbench/DockPanel";
 import { DockRail } from "./workbench/DockRail";
@@ -48,6 +56,39 @@ export default function App() {
     },
     getToggleShortcut: () => workspace.settings().shortcuts.toggleTerminal,
   });
+
+  const orca = getOrcaController();
+
+  const openOrcaWithContext = (
+    snapshotOverride?: ActiveEditorSnapshot | null,
+  ) => {
+    layout.openView("orca");
+    const root = workspace.rootPath();
+    let snap = snapshotOverride ?? activeEditorSnapshot();
+    if (!snap) {
+      const doc = tabs.activeDoc();
+      if (doc) {
+        snap = {
+          docId: doc.id,
+          relPath: getDocPath(doc),
+          virtualUri: doc.virtualUri ?? null,
+          language: null,
+          dirty: isDocDirty(doc),
+          readOnly: Boolean(doc.readOnly || doc.virtualUri),
+          cursor: null,
+          selections: [],
+          totalLines: doc.loaded ? doc.content.split(/\r?\n/).length : 0,
+          updatedAt: Date.now(),
+        };
+      }
+    }
+    const diag = buildDiagnosticsChipForActiveDoc(
+      root,
+      snap?.relPath ?? null,
+      snap?.cursor?.line,
+    );
+    orca.attachFromEditor(snap, diag);
+  };
 
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [settingsSection, setSettingsSection] =
@@ -344,6 +385,7 @@ export default function App() {
 
         getNotistClient().resetWorkspace();
         getLspClient().resetWorkspace();
+        orca.setVaultRoot(switchedRoot);
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
         void terminal.resetAllSessions().then(() => {
@@ -389,6 +431,7 @@ export default function App() {
       setSessionReady(false);
       getNotistClient().resetWorkspace();
       getLspClient().resetWorkspace();
+      orca.setVaultRoot(null);
       tabs.closeAllTabs();
       void terminal.resetAllSessions();
       terminal.closePanel();
@@ -412,6 +455,71 @@ export default function App() {
         await flushPendingSessionSave(false);
         await window.celestite.confirmCloseWindow();
       });
+    });
+
+    const unsubMcpContext = window.celestite.orca?.onMcpContextRequest?.(
+      (requestId) => {
+        const openTabs: McpOpenTabSummary[] = [];
+        for (const paneId of tabs.paneIds()) {
+          const pane = tabs.getPane(paneId);
+          if (!pane) continue;
+          for (const tab of pane.tabs) {
+            const doc = workspace.getDocument(tab.target.docId);
+            if (!doc) continue;
+            openTabs.push({
+              tabId: tab.id,
+              paneId,
+              active:
+                tabs.activePaneId() === paneId && pane.activeTabId === tab.id,
+              relPath: getDocPath(doc),
+              ...(doc.virtualUri ? { virtualUri: doc.virtualUri } : {}),
+              dirty: isDocDirty(doc),
+              readOnly: Boolean(doc.readOnly || doc.virtualUri),
+              editorId: tab.editorId,
+            });
+          }
+        }
+        window.celestite.orca?.sendMcpContextResponse(requestId, {
+          vaultRoot: workspace.rootPath(),
+          activeScope: workspace.activeScopePath(),
+          activePaneId: tabs.activePaneId(),
+          activeEditor: activeEditorSnapshot(),
+          openTabs,
+        });
+      },
+    );
+
+    const unsubMcpReadBuffer = window.celestite.orca?.onMcpReadBufferRequest?.(
+      ({ requestId, relPath }) => {
+        const doc = workspace.documents.find(
+          (d) => d.loaded && !d.virtualUri && getDocPath(d) === relPath,
+        );
+        if (doc) {
+          window.celestite.orca?.sendMcpReadBufferResponse(requestId, {
+            found: true,
+            relPath,
+            content: doc.content,
+            savedContent: doc.savedContent,
+            dirty: isDocDirty(doc),
+            readOnly: Boolean(doc.readOnly),
+          });
+        } else {
+          window.celestite.orca?.sendMcpReadBufferResponse(requestId, {
+            found: false,
+            relPath,
+          });
+        }
+      },
+    );
+
+    const unsubMcpNavigate = window.celestite.orca?.onMcpNavigate?.((req) => {
+      const lineZero = Math.max(0, req.line - 1);
+      const charZero = Math.max(0, (req.character ?? 1) - 1);
+      if (req.virtualUri) {
+        tabs.openVirtualLocation(req.virtualUri, lineZero, charZero);
+      } else if (req.relPath) {
+        tabs.openLocation(req.relPath, lineZero, charZero);
+      }
     });
 
     void workspace.initialize();
@@ -547,6 +655,11 @@ export default function App() {
             setSymbolPickerOpen((open) => !open);
           }
           break;
+        case "askBot":
+          e.preventDefault();
+          e.stopPropagation();
+          openOrcaWithContext();
+          break;
       }
     };
 
@@ -585,6 +698,9 @@ export default function App() {
       unsubWatch();
       unsubGitWatch?.();
       unsubCloseRequest?.();
+      unsubMcpContext?.();
+      unsubMcpReadBuffer?.();
+      unsubMcpNavigate?.();
       window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -641,6 +757,7 @@ export default function App() {
             workspace={workspace}
             onRequestCloseTabs={requestCloseTabs}
             onOpenReferencesView={() => layout.openView("references")}
+            onAskBot={(snap) => openOrcaWithContext(snap)}
           />
 
           <TerminalPanel

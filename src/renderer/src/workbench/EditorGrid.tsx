@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import type { ActiveEditorSnapshot } from "@shared/orca";
 import type { WorkspaceState } from "../store/workspace";
 import { EditorHost } from "./EditorHost";
 import {
@@ -16,6 +17,7 @@ interface EditorGridProps {
   workspace: WorkspaceState;
   onRequestCloseTabs: (tabIds: string[], afterClose: () => void) => void;
   onOpenReferencesView?: () => void;
+  onAskBot?: (snapshot: ActiveEditorSnapshot) => void;
 }
 
 const ROOT_DROP_POSITIONS: readonly RootDropPosition[] = [
@@ -205,6 +207,7 @@ export function EditorGrid(props: EditorGridProps) {
                 tabs={props.tabs}
                 workspace={props.workspace}
                 onOpenReferencesView={props.onOpenReferencesView}
+                onAskBot={props.onAskBot}
               />
             </section>
           );

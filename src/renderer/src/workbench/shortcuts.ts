@@ -63,6 +63,13 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     defaultBinding: DEFAULT_SHORTCUTS.goToSymbol,
   },
   {
+    id: "askBot",
+    label: "Ask Orca Bot",
+    description:
+      "Open or focus the Orca Bot sidebar with the current selection",
+    defaultBinding: DEFAULT_SHORTCUTS.askBot,
+  },
+  {
     id: "openFolder",
     label: "Open folder",
     description: "Open a local workspace folder",

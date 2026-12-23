@@ -1177,8 +1177,9 @@ export class WorkspaceService {
     if (!(await isDirectory(abs))) return null;
 
     const real = await realpath(abs);
-    if (this.rootRealPath !== real) this.onRootChange?.();
+    const changed = this.rootRealPath !== real;
     this.rootRealPath = real;
+    if (changed) this.onRootChange?.();
     this.startWatcher(real);
 
     const {
@@ -1297,8 +1298,8 @@ export class WorkspaceService {
 
   async closeWorkspace(): Promise<void> {
     this.stopWatcher();
-    this.onRootChange?.();
     this.rootRealPath = null;
+    this.onRootChange?.();
     await this.lspManager?.clearWorkspace();
     await this.runPersistedStateMutation(async (state) => ({
       next: {

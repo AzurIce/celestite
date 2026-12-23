@@ -7,6 +7,7 @@ import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getNotistClient } from "../notist/client";
 import { getDocPath, isDocDirty } from "../store/workspace";
+import { formatShortcut } from "../workbench/shortcuts";
 import type { EditorContext } from "../workbench/types";
 import { syntaxLanguage } from "../highlighting/syntax";
 import { semanticMode } from "../highlighting/semantic";
@@ -256,6 +257,17 @@ export function NotistEditor(props: NotistEditorProps) {
           }
           getViewState={props.ctx.getViewState}
           setViewState={props.ctx.setViewState}
+          snapshotMeta={() => ({
+            relPath: docPath(),
+            virtualUri: doc().virtualUri ?? null,
+            language: "notist_markdown",
+            dirty: isDocDirty(doc()),
+            readOnly: Boolean(doc().readOnly || doc().virtualUri),
+          })}
+          onAskBot={props.ctx.askBot}
+          askBotShortcut={formatShortcut(
+            props.ctx.workspace.settings().shortcuts.askBot,
+          )}
         />
       )}
     </Show>

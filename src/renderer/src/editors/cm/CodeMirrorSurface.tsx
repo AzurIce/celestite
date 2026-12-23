@@ -6,7 +6,18 @@ import {
   type Extension,
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { createEffect, onSettled } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import type { ActiveEditorSnapshot } from "@shared/orca";
+import {
+  ContextMenu,
+  type ContextMenuItem,
+} from "../../components/ContextMenu";
+import {
+  buildActiveEditorSnapshot,
+  clearActiveEditorSnapshotIfDoc,
+  updateActiveEditorSnapshot,
+  type EditorSnapshotMeta,
+} from "../../orca/editorSnapshot";
 import type { ExternalReloadGuard } from "../../store/externalSync";
 import type { DocChangeBroadcast } from "../../store/workspace";
 import {
@@ -51,6 +62,9 @@ interface CodeMirrorSurfaceProps {
   ) => void;
   getViewState?: <T>() => T | undefined;
   setViewState?: <T>(state: T) => void;
+  snapshotMeta?: () => Omit<EditorSnapshotMeta, "docId">;
+  onAskBot?: (snapshot: ActiveEditorSnapshot) => void;
+  askBotShortcut?: string;
 }
 
 interface CmViewSnapshot {
@@ -88,6 +102,19 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   let listenerCompartment = new Compartment();
   let appliedExtensions: Extension[] | undefined;
   let version = 1;
+  const [contextMenu, setContextMenu] = createSignal<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+  } | null>(null);
+
+  const publishEditorSnapshot = (state: EditorState, docId: string) => {
+    const meta = props.snapshotMeta?.();
+    if (!meta) return;
+    updateActiveEditorSnapshot(
+      buildActiveEditorSnapshot(state, { ...meta, docId }),
+    );
+  };
 
   const applyLocationTarget = (
     target: SurfaceLocationTarget | null | undefined,
@@ -173,8 +200,13 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
           });
         }
       }
-      if (update.docChanged || update.selectionSet) {
-        props.onMetrics?.(computeTextMetrics(update.state));
+      if (update.docChanged || update.selectionSet || update.focusChanged) {
+        if (update.docChanged || update.selectionSet) {
+          props.onMetrics?.(computeTextMetrics(update.state));
+        }
+        if (update.view.hasFocus || update.docChanged || update.selectionSet) {
+          publishEditorSnapshot(update.state, mountedDocId);
+        }
       }
     });
 
@@ -235,6 +267,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     }
 
     props.onMetrics?.(computeTextMetrics(view.state));
+    publishEditorSnapshot(view.state, mountedDocId);
     applyLocationTarget(props.targetLocation);
 
     const unregisterReloadGuard = props.registerExternalReloadGuard?.(
@@ -307,6 +340,7 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       }
       view?.destroy();
       view = undefined;
+      clearActiveEditorSnapshotIfDoc(mountedDocId);
     };
   });
 
@@ -342,12 +376,104 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     { defer: true },
   );
 
+  const handleContextMenu = (e: MouseEvent) => {
+    if (!view || !props.onAskBot || !props.snapshotMeta) return;
+    e.preventDefault();
+    const currentView = view;
+    const meta = props.snapshotMeta();
+    const snap = buildActiveEditorSnapshot(currentView.state, {
+      ...meta,
+      docId: props.docId,
+    });
+    updateActiveEditorSnapshot(snap);
+    const hasSelection = snap.selections.some(
+      (s) => !s.isEmpty && s.text.length > 0,
+    );
+    const selectedText = currentView.state.selection.ranges
+      .filter((r) => !r.empty)
+      .map((r) => currentView.state.sliceDoc(r.from, r.to))
+      .join("\n");
+
+    const items: ContextMenuItem[] = [
+      {
+        id: "copy",
+        label: "Copy",
+        disabled: !hasSelection,
+        onSelect: () => {
+          if (selectedText) {
+            void navigator.clipboard.writeText(selectedText);
+          }
+        },
+      },
+      {
+        id: "cut",
+        label: "Cut",
+        disabled: !hasSelection || meta.readOnly,
+        onSelect: () => {
+          if (selectedText && !meta.readOnly) {
+            void navigator.clipboard.writeText(selectedText);
+            currentView.dispatch(currentView.state.replaceSelection(""));
+          }
+        },
+      },
+      {
+        id: "paste",
+        label: "Paste",
+        disabled: meta.readOnly,
+        onSelect: () => {
+          if (meta.readOnly) return;
+          void navigator.clipboard.readText().then((text) => {
+            if (text && view) {
+              view.dispatch(view.state.replaceSelection(text));
+            }
+          });
+        },
+      },
+      {
+        id: "select-all",
+        label: "Select All",
+        onSelect: () => {
+          currentView.dispatch({
+            selection: { anchor: 0, head: currentView.state.doc.length },
+          });
+          currentView.focus();
+        },
+      },
+      {
+        id: "ask-life",
+        label: hasSelection
+          ? "Ask Life about selection"
+          : "Ask Life about file",
+        shortcut: props.askBotShortcut,
+        separatorBefore: true,
+        onSelect: () => {
+          props.onAskBot?.(snap);
+        },
+      },
+    ];
+
+    setContextMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
   return (
-    <div
-      ref={(el) => {
-        hostEl = el;
-      }}
-      class={props.class ?? "cm-surface"}
-    />
+    <>
+      <div
+        ref={(el) => {
+          hostEl = el;
+        }}
+        class={props.class ?? "cm-surface"}
+        onContextMenu={handleContextMenu}
+      />
+      <Show when={contextMenu()}>
+        {(menu) => (
+          <ContextMenu
+            x={menu().x}
+            y={menu().y}
+            items={menu().items}
+            onClose={() => setContextMenu(null)}
+          />
+        )}
+      </Show>
+    </>
   );
 }

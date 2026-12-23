@@ -13,6 +13,11 @@ import {
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
 import { isAllowedAppNavigation } from "./externalImport";
 import { LspManager, registerLspIpc } from "./lsp";
+import {
+  CelestiteMcpServer,
+  createElectronMcpRendererAdapter,
+} from "./mcpServer";
+import { OrcaBridgeService, registerOrcaIpc } from "./orcaBridge";
 import { registerTerminalIpc, TerminalManager } from "./terminal";
 import {
   registerMediaProtocol,
@@ -24,8 +29,19 @@ const isDev = !app.isPackaged;
 const lspManager = new LspManager();
 const workspaceService: WorkspaceService = new WorkspaceService(
   lspManager,
-  () => slides.stop(),
+  () => {
+    slides.stop();
+    void mcpServer.syncVaultRoot();
+  },
 );
+const orcaBridge = new OrcaBridgeService({
+  sessionsFilePath: join(app.getPath("userData"), "orca-sessions.json"),
+});
+const mcpServer = new CelestiteMcpServer({
+  workspace: workspaceService,
+  lsp: lspManager,
+  renderer: createElectronMcpRendererAdapter(),
+});
 const slides = new SlidesPreview(
   (path) => workspaceService.resolveWorkspaceFile(path),
   (state) => {
@@ -82,6 +98,7 @@ function registerIpcHandlers(): void {
   registerWorkspaceIpc(workspaceService);
   registerLspIpc(lspManager);
   registerTerminalIpc(terminalManager);
+  registerOrcaIpc(orcaBridge);
 }
 
 function createMainWindow(): BrowserWindow {
@@ -105,6 +122,9 @@ function createMainWindow(): BrowserWindow {
   });
 
   mainWindow.on("closed", () => slides.stop());
+  mainWindow.on("focus", () => {
+    void mcpServer.markFocused();
+  });
   mainWindow.on("ready-to-show", () => {
     mainWindow.show();
   });
@@ -187,6 +207,9 @@ void app.whenReady().then(() => {
   configureApplicationMenu();
   registerMediaProtocol(workspaceService);
   registerIpcHandlers();
+  void mcpServer.start().catch((err) => {
+    console.error("Failed to start Celestite MCP server:", err);
+  });
   createMainWindow();
 
   app.on("activate", () => {
@@ -198,6 +221,8 @@ void app.whenReady().then(() => {
 
 app.on("before-quit", () => {
   slides.stop();
+  orcaBridge.dispose();
+  void mcpServer.stop();
   terminalManager.dispose();
   lspManager.dispose();
   workspaceService.dispose();

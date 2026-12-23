@@ -1,5 +1,6 @@
 import { SlidesControl } from "./SlidesControl";
 import { createMemo, For, Show } from "solid-js";
+import type { ActiveEditorSnapshot } from "@shared/orca";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import { PaneDropShield } from "./PaneDropShield";
 import { withShortcutHint } from "./shortcuts";
@@ -15,6 +16,7 @@ interface EditorHostProps {
   tabs: TabManager;
   workspace: WorkspaceState;
   onOpenReferencesView?: () => void;
+  onAskBot?: (snapshot: ActiveEditorSnapshot) => void;
 }
 
 interface ActiveEditorMount {
@@ -142,6 +144,7 @@ export function EditorHost(props: EditorHostProps) {
               );
             },
             openReferencesView: props.onOpenReferencesView,
+            askBot: props.onAskBot,
             pendingLocation: () => {
               const pending = props.tabs.pendingLocation();
               if (!pending) return null;

@@ -5,6 +5,25 @@ import type {
   LspServerStatus,
 } from "./lsp";
 import type {
+  ActiveEditorSnapshot,
+  EditorSelectionRange,
+  McpNavigateRequest,
+  McpOpenTabSummary,
+  McpRendererContextResponse,
+  McpRendererReadBufferResponse,
+  OrcaBotResolution,
+  OrcaBotSummary,
+  OrcaChatMessage,
+  OrcaMcpRegistrationResult,
+  OrcaReadSessionResult,
+  OrcaSendOptions,
+  OrcaSendResult,
+  OrcaSessionRecord,
+  OrcaStatusResult,
+  OrcaToolActivity,
+  OrcaTurnUpdateEvent,
+} from "./orca";
+import type {
   PersistedTerminalLayout,
   TerminalCreateOptions,
   TerminalDataEvent,
@@ -23,6 +42,23 @@ import type {
 } from "./vaultRail";
 
 export type {
+  ActiveEditorSnapshot,
+  EditorSelectionRange,
+  McpNavigateRequest,
+  McpOpenTabSummary,
+  McpRendererContextResponse,
+  McpRendererReadBufferResponse,
+  OrcaBotResolution,
+  OrcaBotSummary,
+  OrcaChatMessage,
+  OrcaMcpRegistrationResult,
+  OrcaReadSessionResult,
+  OrcaSendOptions,
+  OrcaSendResult,
+  OrcaSessionRecord,
+  OrcaStatusResult,
+  OrcaToolActivity,
+  OrcaTurnUpdateEvent,
   PersistedTerminalLayout,
   TerminalCreateOptions,
   TerminalDataEvent,
@@ -110,6 +146,23 @@ export const IPC_CHANNELS = {
   TERMINAL_DATA: "terminal:data",
   TERMINAL_EXIT: "terminal:exit",
   TERMINAL_HOST_STATUS: "terminal:host-status",
+  ORCA_GET_STATUS: "orca:get-status",
+  ORCA_OPEN_APP: "orca:open-app",
+  ORCA_RESOLVE_BOT: "orca:resolve-bot",
+  ORCA_LIST_SESSIONS: "orca:list-sessions",
+  ORCA_CREATE_SESSION: "orca:create-session",
+  ORCA_DELETE_LOCAL_SESSION: "orca:delete-local-session",
+  ORCA_READ_SESSION: "orca:read-session",
+  ORCA_SEND_MESSAGE: "orca:send-message",
+  ORCA_OPEN_IN_ORCA: "orca:open-in-orca",
+  ORCA_REGISTER_MCP: "orca:register-mcp",
+  ORCA_UNREGISTER_MCP: "orca:unregister-mcp",
+  ORCA_TURN_UPDATE: "orca:turn-update",
+  MCP_CONTEXT_REQUEST: "mcp:context-request",
+  MCP_CONTEXT_RESPONSE: "mcp:context-response",
+  MCP_READ_BUFFER_REQUEST: "mcp:read-buffer-request",
+  MCP_READ_BUFFER_RESPONSE: "mcp:read-buffer-response",
+  MCP_NAVIGATE: "mcp:navigate",
 } as const;
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -125,7 +178,8 @@ export type ShortcutActionId =
   | "toggleSidebar"
   | "toggleTerminal"
   | "switchEditorView"
-  | "goToSymbol";
+  | "goToSymbol"
+  | "askBot";
 
 export type ShortcutMap = Record<ShortcutActionId, string>;
 
@@ -139,6 +193,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   toggleTerminal: "Ctrl+`",
   switchEditorView: "Mod+E",
   goToSymbol: "Mod+T",
+  askBot: "Mod+Shift+L",
 };
 
 export interface VaultScope {
@@ -490,5 +545,50 @@ export interface CelestiteApi {
     onHostStatus: (
       listener: (status: TerminalHostStatusEvent) => void,
     ) => () => void;
+  };
+  orca: {
+    getStatus: () => Promise<OrcaStatusResult>;
+    openApp: () => Promise<{ ok: boolean; error?: string }>;
+    resolveBot: (botName: string) => Promise<OrcaBotResolution>;
+    listSessions: (
+      botName: string,
+      vaultRoot: string,
+    ) => Promise<OrcaSessionRecord[]>;
+    createSession: (
+      botName: string,
+      vaultRoot: string,
+      title?: string,
+    ) => Promise<OrcaSessionRecord>;
+    deleteLocalSession: (sessionId: string) => Promise<void>;
+    readSession: (
+      sessionId: string,
+      limit?: number,
+    ) => Promise<OrcaReadSessionResult>;
+    sendMessage: (
+      sessionId: string,
+      text: string,
+      options?: OrcaSendOptions,
+    ) => Promise<OrcaSendResult>;
+    openInOrca: (botName: string, sessionId: string) => Promise<void>;
+    registerMcpBridge: (botName: string) => Promise<OrcaMcpRegistrationResult>;
+    unregisterMcpBridge: (
+      botName: string,
+    ) => Promise<OrcaMcpRegistrationResult>;
+    onTurnUpdate: (
+      listener: (event: OrcaTurnUpdateEvent) => void,
+    ) => () => void;
+    onMcpContextRequest: (listener: (requestId: string) => void) => () => void;
+    sendMcpContextResponse: (
+      requestId: string,
+      data: McpRendererContextResponse,
+    ) => void;
+    onMcpReadBufferRequest: (
+      listener: (req: { requestId: string; relPath: string }) => void,
+    ) => () => void;
+    sendMcpReadBufferResponse: (
+      requestId: string,
+      data: McpRendererReadBufferResponse,
+    ) => void;
+    onMcpNavigate: (listener: (req: McpNavigateRequest) => void) => () => void;
   };
 }

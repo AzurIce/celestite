@@ -6,7 +6,7 @@ export const VIEW_DRAG_MIME = "application/x-celestite-view";
 
 const DEFAULT_DOCK_WIDTH = 244;
 export const MIN_DOCK_WIDTH = 200;
-export const MAX_DOCK_WIDTH = 360;
+export const MAX_DOCK_WIDTH = 600;
 
 export function createWorkbenchLayout(
   views: readonly WorkbenchViewDefinition[],

@@ -1,0 +1,152 @@
+export interface OrcaBotSummary {
+  name: string;
+  id?: string;
+  agent?: string;
+  host?: string;
+  online?: boolean;
+}
+
+export interface OrcaStatusResult {
+  available: boolean;
+  running: boolean;
+  cliCommand: string | null;
+  bots: OrcaBotSummary[];
+  defaultBot: string;
+  error?: string;
+}
+
+export interface OrcaBotResolution {
+  botName: string;
+  agent: string;
+  workspace: string;
+  mcpRegistered: boolean;
+  mcpDetail?: string;
+  mcpMatchesCurrentBridge: boolean;
+  problems?: Record<string, unknown>;
+}
+
+export interface OrcaSessionRecord {
+  sessionId: string;
+  botName: string;
+  vaultRoot: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OrcaChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  timestamp?: number;
+  rawKind?: string;
+}
+
+export interface OrcaToolActivity {
+  name: string;
+  state: string;
+  detail?: string;
+}
+
+export interface OrcaReadSessionResult {
+  sessionId: string;
+  state: string;
+  messages: OrcaChatMessage[];
+  activeTools: OrcaToolActivity[];
+  limited: boolean;
+}
+
+export interface OrcaSendOptions {
+  now?: boolean;
+  botName?: string;
+}
+
+export interface OrcaSendResult {
+  sessionId: string;
+  requestId?: string;
+  queued?: boolean;
+  state?: string;
+}
+
+export interface OrcaTurnUpdateEvent {
+  sessionId: string;
+  botName?: string;
+  phase: "working" | "done" | "error" | "timed_out";
+  state?: string;
+  activeTools?: OrcaToolActivity[];
+  messages?: OrcaChatMessage[];
+  error?: string;
+  chatUnavailable?: boolean;
+}
+
+export interface OrcaMcpRegistrationResult {
+  ok: boolean;
+  registered: boolean;
+  toolName: string;
+  command: string;
+  message?: string;
+}
+
+export interface EditorSelectionRange {
+  /** 1-based start line */
+  startLine: number;
+  /** 1-based start column */
+  startColumn: number;
+  /** 1-based end line */
+  endLine: number;
+  /** 1-based end column */
+  endColumn: number;
+  text: string;
+  isEmpty: boolean;
+}
+
+export interface ActiveEditorSnapshot {
+  docId: string | null;
+  relPath: string | null;
+  virtualUri?: string | null;
+  language: string | null;
+  dirty: boolean;
+  readOnly: boolean;
+  cursor: { line: number; column: number } | null;
+  selections: EditorSelectionRange[];
+  totalLines: number;
+  updatedAt: number;
+}
+
+export interface McpOpenTabSummary {
+  tabId: string;
+  paneId: string;
+  active: boolean;
+  relPath: string;
+  virtualUri?: string;
+  dirty: boolean;
+  readOnly: boolean;
+  editorId: string;
+}
+
+export interface McpRendererContextResponse {
+  vaultRoot: string | null;
+  activeScope: string;
+  activePaneId: string | null;
+  activeEditor: ActiveEditorSnapshot | null;
+  openTabs: McpOpenTabSummary[];
+}
+
+export interface McpRendererReadBufferResponse {
+  found: boolean;
+  relPath: string;
+  content?: string;
+  savedContent?: string;
+  dirty?: boolean;
+  readOnly?: boolean;
+  virtualUri?: string;
+}
+
+export interface McpNavigateRequest {
+  relPath?: string;
+  virtualUri?: string;
+  /** 1-based line number */
+  line: number;
+  /** 1-based column / character offset (default 1) */
+  character?: number;
+}

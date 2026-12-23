@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import {
   IPC_CHANNELS,
   type CelestiteApi,
+  type McpNavigateRequest,
+  type OrcaTurnUpdateEvent,
   type SlideCursor,
   type SlidesState,
   type TerminalDataEvent,
@@ -232,6 +234,82 @@ const api: CelestiteApi = {
       ipcRenderer.on(IPC_CHANNELS.TERMINAL_HOST_STATUS, handler);
       return () => {
         ipcRenderer.off(IPC_CHANNELS.TERMINAL_HOST_STATUS, handler);
+      };
+    },
+  },
+  orca: {
+    getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.ORCA_GET_STATUS),
+    openApp: () => ipcRenderer.invoke(IPC_CHANNELS.ORCA_OPEN_APP),
+    resolveBot: (botName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_RESOLVE_BOT, botName),
+    listSessions: (botName, vaultRoot) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_SESSIONS, botName, vaultRoot),
+    createSession: (botName, vaultRoot, title) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_CREATE_SESSION,
+        botName,
+        vaultRoot,
+        title,
+      ),
+    deleteLocalSession: (sessionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_DELETE_LOCAL_SESSION, sessionId),
+    readSession: (sessionId, limit) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_READ_SESSION, sessionId, limit),
+    sendMessage: (sessionId, text, options) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_SEND_MESSAGE,
+        sessionId,
+        text,
+        options,
+      ),
+    openInOrca: (botName, sessionId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_OPEN_IN_ORCA, botName, sessionId),
+    registerMcpBridge: (botName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_REGISTER_MCP, botName),
+    unregisterMcpBridge: (botName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_UNREGISTER_MCP, botName),
+    onTurnUpdate: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: OrcaTurnUpdateEvent,
+      ) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.ORCA_TURN_UPDATE, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.ORCA_TURN_UPDATE, handler);
+      };
+    },
+    onMcpContextRequest: (listener) => {
+      const handler = (_event: Electron.IpcRendererEvent, requestId: string) =>
+        listener(requestId);
+      ipcRenderer.on(IPC_CHANNELS.MCP_CONTEXT_REQUEST, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.MCP_CONTEXT_REQUEST, handler);
+      };
+    },
+    sendMcpContextResponse: (requestId, data) => {
+      ipcRenderer.send(IPC_CHANNELS.MCP_CONTEXT_RESPONSE, requestId, data);
+    },
+    onMcpReadBufferRequest: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: { requestId: string; relPath: string },
+      ) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.MCP_READ_BUFFER_REQUEST, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.MCP_READ_BUFFER_REQUEST, handler);
+      };
+    },
+    sendMcpReadBufferResponse: (requestId, data) => {
+      ipcRenderer.send(IPC_CHANNELS.MCP_READ_BUFFER_RESPONSE, requestId, data);
+    },
+    onMcpNavigate: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: McpNavigateRequest,
+      ) => listener(payload);
+      ipcRenderer.on(IPC_CHANNELS.MCP_NAVIGATE, handler);
+      return () => {
+        ipcRenderer.off(IPC_CHANNELS.MCP_NAVIGATE, handler);
       };
     },
   },

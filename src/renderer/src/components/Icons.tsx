@@ -117,6 +117,44 @@ export function ReferencesRailIcon(props: IconProps) {
   );
 }
 
+export function OrcaBotRailIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 17}
+      height={props.size ?? 17}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.25 4.75a1.75 1.75 0 0 1 1.75-1.75h8a1.75 1.75 0 0 1 1.75 1.75v6.25a1.75 1.75 0 0 1-1.75 1.75H7.5L4.25 15.25v-2.5H5a1.75 1.75 0 0 1-1.75-1.75v-6.25Z" />
+      <circle cx="7.25" cy="7.85" r="0.65" fill="currentColor" stroke="none" />
+      <circle cx="10.75" cy="7.85" r="0.65" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function ExternalLinkIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M6.5 3.5H3.75a1 1 0 0 0-1 1v7.75a1 1 0 0 0 1 1h7.75a1 1 0 0 0 1-1V9.5" />
+      <path d="M9.5 2.75h3.75V6.5" />
+      <path d="M7.25 8.75 13.25 2.75" />
+    </svg>
+  );
+}
+
 export function FilePlusIcon(props: IconProps) {
   return (
     <svg

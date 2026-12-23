@@ -7,6 +7,7 @@ import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getDocPath, isDocDirty } from "../store/workspace";
+import { formatShortcut } from "../workbench/shortcuts";
 import type { EditorContext } from "../workbench/types";
 import { semanticMode } from "../highlighting/semantic";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
@@ -194,6 +195,17 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
           }
           getViewState={props.ctx.getViewState}
           setViewState={props.ctx.setViewState}
+          snapshotMeta={() => ({
+            relPath: docPath(),
+            virtualUri: doc().virtualUri ?? null,
+            language: language() ?? null,
+            dirty: isDocDirty(doc()),
+            readOnly: isReadOnly(),
+          })}
+          onAskBot={props.ctx.askBot}
+          askBotShortcut={formatShortcut(
+            props.ctx.workspace.settings().shortcuts.askBot,
+          )}
         />
       )}
     </Show>

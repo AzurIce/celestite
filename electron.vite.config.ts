@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -49,6 +50,23 @@ function copyPtyHostBinary() {
   };
 }
 
+function copyMcpBridgeScript() {
+  return {
+    name: "copy-mcp-bridge-script",
+    closeBundle() {
+      const src = resolve("scripts/celestite-mcp-bridge.mjs");
+      if (!existsSync(src)) return;
+      const outDir = resolve("out/bin");
+      mkdirSync(outDir, { recursive: true });
+      const dest = join(outDir, "celestite-mcp-bridge.mjs");
+      const tmpDest = `${dest}.tmp-${process.pid}`;
+      copyFileSync(src, tmpDest);
+      chmodSync(tmpDest, 0o755);
+      renameSync(tmpDest, dest);
+    },
+  };
+}
+
 function copyPdfJsAssets() {
   return {
     name: "copy-pdfjs-assets",
@@ -89,7 +107,7 @@ export default defineConfig({
         "@shared": resolve("src/shared"),
       },
     },
-    plugins: [copyPtyHostBinary()],
+    plugins: [copyPtyHostBinary(), copyMcpBridgeScript()],
   },
   preload: {
     resolve: {

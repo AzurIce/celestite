@@ -6,6 +6,7 @@ import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getDocPath, isDocDirty } from "../store/workspace";
+import { formatShortcut } from "../workbench/shortcuts";
 import type { EditorContext } from "../workbench/types";
 import { syntaxLanguage } from "../highlighting/syntax";
 import { semanticMode } from "../highlighting/semantic";
@@ -220,6 +221,17 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           }
           getViewState={props.ctx.getViewState}
           setViewState={props.ctx.setViewState}
+          snapshotMeta={() => ({
+            relPath: docPath(),
+            virtualUri: doc().virtualUri ?? null,
+            language: "markdown",
+            dirty: isDocDirty(doc()),
+            readOnly: Boolean(doc().readOnly || doc().virtualUri),
+          })}
+          onAskBot={props.ctx.askBot}
+          askBotShortcut={formatShortcut(
+            props.ctx.workspace.settings().shortcuts.askBot,
+          )}
         />
       )}
     </Show>

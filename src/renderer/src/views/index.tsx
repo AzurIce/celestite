@@ -1,12 +1,15 @@
 import {
   FilesRailIcon,
+  OrcaBotRailIcon,
   OutlineRailIcon,
   ProblemsRailIcon,
   ReferencesRailIcon,
 } from "../components/Icons";
 import { getLspClient } from "../lsp/client";
+import { getOrcaController } from "../orca/controller";
 import type { WorkbenchViewDefinition } from "../workbench/types";
 import { FileExplorerView } from "./FileExplorerView";
+import { OrcaBotView } from "./OrcaBotView";
 import { OutlineView } from "./OutlineView";
 import { ProblemsView } from "./ProblemsView";
 import { ReferencesView } from "./ReferencesView";
@@ -59,5 +62,14 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
     render: (ctx) => (
       <ReferencesView workspace={ctx.workspace} tabs={ctx.tabs} />
     ),
+  },
+  {
+    id: "orca",
+    title: "Life",
+    defaultSide: "right",
+    icon: () => <OrcaBotRailIcon size={16} />,
+    badge: () =>
+      getOrcaController().working() ? { count: 1, tone: "neutral" } : null,
+    render: (ctx) => <OrcaBotView workspace={ctx.workspace} tabs={ctx.tabs} />,
   },
 ];
