@@ -26,6 +26,7 @@ import {
   ResetIcon,
   SearchIcon,
 } from "../components/Icons";
+import { openEditorLink } from "../editors/cm/linkNavigation";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
 import {
   extractSourceReferences,
@@ -44,8 +45,10 @@ import {
 import { getOrcaController, isNearBottom } from "../orca/controller";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
 import { parseMarkdownBlocks } from "../orca/markdown";
+import { shouldRenderMessageWithNotist } from "../orca/notistRenderer";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import type { TabManager } from "../workbench/tabs";
+import { OrcaNotistMessage } from "./OrcaNotistMessage";
 
 interface OrcaBotViewProps {
   workspace: WorkspaceState;
@@ -326,6 +329,7 @@ function MessageRow(props: {
   botName: string;
   vaultRoot: string | null;
   onOpenReference: (ref: ParsedSourceReference) => void;
+  onOpenEditorLink: (target: string) => Promise<boolean>;
   onPreviewImage: (src: string, alt: string) => void;
 }) {
   const [contextExpanded, setContextExpanded] = createSignal(false);
@@ -418,15 +422,29 @@ function MessageRow(props: {
         </Show>
 
         <Show when={parsedUser().body.trim().length > 0}>
-          <MessageMarkdown
-            text={parsedUser().body}
-            vaultRoot={props.vaultRoot}
-            onOpenReference={
-              props.message.role === "assistant"
-                ? props.onOpenReference
-                : undefined
+          <Show
+            when={shouldRenderMessageWithNotist(props.message.role)}
+            fallback={
+              <MessageMarkdown
+                text={parsedUser().body}
+                vaultRoot={props.vaultRoot}
+              />
             }
-          />
+          >
+            <OrcaNotistMessage
+              text={parsedUser().body}
+              vaultRoot={props.vaultRoot}
+              onOpenReference={props.onOpenReference}
+              onOpenEditorLink={props.onOpenEditorLink}
+              fallback={() => (
+                <MessageMarkdown
+                  text={parsedUser().body}
+                  vaultRoot={props.vaultRoot}
+                  onOpenReference={props.onOpenReference}
+                />
+              )}
+            />
+          </Show>
         </Show>
       </div>
 
@@ -1043,6 +1061,17 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     })();
   };
 
+  const handleOpenEditorLink = (target: string): Promise<boolean> => {
+    return openEditorLink({
+      target,
+      docPath: "",
+      workspace: props.workspace,
+      openLocation: (relPath, line, character) => {
+        props.tabs.openLocation(relPath, line, character);
+      },
+    });
+  };
+
   const handleAttachCurrentContext = () => {
     const root = props.workspace.rootPath();
     const snap = activeEditorSnapshot();
@@ -1405,6 +1434,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                   botName={controller.selectedBot()}
                   vaultRoot={props.workspace.rootPath()}
                   onOpenReference={handleOpenReference}
+                  onOpenEditorLink={handleOpenEditorLink}
                   onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
                 />
               )}

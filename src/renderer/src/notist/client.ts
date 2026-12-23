@@ -8,6 +8,7 @@ import {
   extractNotistLivePreviewCaps,
   isNotistBroadComponentAssetPath,
   isNotistComponentAssetPath,
+  isNotistDependencyPath,
   isNotistManifestPath,
   isPackageMountPath,
   normalizeNotistRelPath,
@@ -283,9 +284,11 @@ export class NotistClient {
     url: string,
   ) => Promise<{ default?: CustomElementConstructor }>;
   private workspaceEpoch = 0;
+  private hotReloadVersion = 0;
   private componentsDir = "";
   private unsubscribeFs: (() => void) | null = null;
   private readonly changeListeners = new Set<() => void>();
+  private readonly hotReloadListeners = new Set<() => void>();
 
   constructor(options: NotistClientOptions = {}) {
     this.importModule = options.importModule ?? defaultImportModule;
@@ -306,6 +309,13 @@ export class NotistClient {
 
   private notifyDependencyChanged(): void {
     for (const listener of this.changeListeners) {
+      listener();
+    }
+  }
+
+  private bumpHotReloadVersion(): void {
+    this.hotReloadVersion += 1;
+    for (const listener of this.hotReloadListeners) {
       listener();
     }
   }
@@ -356,11 +366,16 @@ export class NotistClient {
   handleWorkspaceChanged(event?: WorkspaceChangeEvent): void {
     if (!event || event.hasUnknownChanges) {
       this.markAllComponentsDirty();
+      this.bumpHotReloadVersion();
       this.notifyDependencyChanged();
       return;
     }
     if (event.changes.length === 0) return;
-    this.markComponentsDirtyForPaths(event.changes.map((c) => c.path));
+    const paths = event.changes.map((c) => c.path);
+    this.markComponentsDirtyForPaths(paths);
+    if (paths.some((p) => isNotistDependencyPath(p))) {
+      this.bumpHotReloadVersion();
+    }
     this.notifyDependencyChanged();
   }
 
@@ -374,6 +389,9 @@ export class NotistClient {
       .filter(Boolean);
     if (cleaned.length === 0) return;
     this.markComponentsDirtyForPaths(cleaned);
+    if (cleaned.some((p) => isNotistDependencyPath(p))) {
+      this.bumpHotReloadVersion();
+    }
     this.notifyDependencyChanged();
   }
 
@@ -407,6 +425,23 @@ export class NotistClient {
   }
 
   /**
+   * Monotonic counter incremented when Notist manifests, `.not` modules,
+   * component assets, `componentsDir`, or active component revisions change.
+   * Ordinary Markdown note edits do not increment this counter.
+   */
+  getHotReloadVersion(): number {
+    return this.hotReloadVersion;
+  }
+
+  onHotReload(listener: () => void): () => void {
+    this.ensureWorkspaceListener();
+    this.hotReloadListeners.add(listener);
+    return () => {
+      this.hotReloadListeners.delete(listener);
+    };
+  }
+
+  /**
    * Reactive check for whether the external `notist` LSP server is ready
    * and advertises Notist protocol capabilities.
    */
@@ -418,6 +453,10 @@ export class NotistClient {
   supportsLivePreview(): boolean {
     const caps = this.getLivePreviewCaps();
     return Boolean(caps?.editorDecor && caps?.evalWidgets);
+  }
+
+  supportsRenderDocument(): boolean {
+    return Boolean(this.getLivePreviewCaps()?.renderDocument);
   }
 
   supportsVirtualDocuments(): boolean {
@@ -438,6 +477,7 @@ export class NotistClient {
     this.componentsDir = normalized;
     this.loadingComponents.clear();
     this.markAllComponentsDirty();
+    this.bumpHotReloadVersion();
     this.notifyDependencyChanged();
   }
 
@@ -450,6 +490,7 @@ export class NotistClient {
     this.workspaceEpoch += 1;
     this.loadingComponents.clear();
     this.componentStates.clear();
+    this.bumpHotReloadVersion();
   }
 
   async parseDecor(
@@ -700,6 +741,7 @@ export class NotistClient {
     }
 
     const epoch = this.workspaceEpoch;
+    let reloadedWithoutLocalDirty = false;
 
     await Promise.all(
       Array.from(uniqueByTag.values()).map(async (comp) => {
@@ -729,6 +771,7 @@ export class NotistClient {
           );
         } else {
           const prevEntryPath = state.comp.entryPath;
+          const wasDirty = state.dirty;
           state.comp = comp;
 
           let shouldReload = false;
@@ -749,6 +792,9 @@ export class NotistClient {
 
           if (shouldReload) {
             state.dirty = false;
+            if (!wasDirty) {
+              reloadedWithoutLocalDirty = true;
+            }
             const allocated = this.allocateFreeTag(comp.tag, state.rev + 1);
             state.rev = allocated.rev;
             await this.startComponentLoad(
@@ -775,6 +821,10 @@ export class NotistClient {
         }
       }),
     );
+
+    if (this.workspaceEpoch === epoch && reloadedWithoutLocalDirty) {
+      this.bumpHotReloadVersion();
+    }
 
     return tagMap;
   }

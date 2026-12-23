@@ -115,6 +115,11 @@ export interface RenderDocumentOptions {
   sourceMap?: boolean;
 }
 
+export interface RenderDocumentDiagnostic {
+  severity?: number;
+  message?: string;
+}
+
 export interface RenderDocumentResponse {
   version?: number | null;
   html: string | null;
@@ -122,6 +127,7 @@ export interface RenderDocumentResponse {
   headings: RenderedHeading[];
   components: RequiredComponent[];
   error: string | null;
+  diagnostics?: RenderDocumentDiagnostic[];
   missingImports: string[];
   missingData: string[];
   missingAssets?: string[];

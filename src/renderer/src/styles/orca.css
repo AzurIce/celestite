@@ -792,6 +792,301 @@
   line-height: 1.5;
 }
 
+/* ── Native Notist Assistant Prose (360–600px Sidebar) ──────────────── */
+
+.orca-notist-prose {
+  min-width: 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--text-primary);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.orca-notist-prose section {
+  margin: 0;
+  padding: 0;
+}
+
+.orca-notist-prose > :first-child,
+.orca-notist-prose > section:first-child > :first-child {
+  margin-top: 0;
+}
+
+.orca-notist-prose > :last-child,
+.orca-notist-prose > section:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.orca-notist-prose p {
+  margin: 0 0 8px;
+}
+
+.orca-notist-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.orca-notist-prose h1,
+.orca-notist-prose h2,
+.orca-notist-prose h3,
+.orca-notist-prose h4,
+.orca-notist-prose h5,
+.orca-notist-prose h6 {
+  margin: 12px 0 5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.orca-notist-prose h1 {
+  font-size: 14.5px;
+}
+
+.orca-notist-prose h2 {
+  font-size: 13.5px;
+}
+
+.orca-notist-prose h3,
+.orca-notist-prose h4,
+.orca-notist-prose h5,
+.orca-notist-prose h6 {
+  font-size: 12.8px;
+}
+
+.orca-notist-prose ul,
+.orca-notist-prose ol {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.orca-notist-prose ul ul,
+.orca-notist-prose ul ol,
+.orca-notist-prose ol ul,
+.orca-notist-prose ol ol {
+  margin: 2px 0 2px;
+}
+
+.orca-notist-prose li {
+  margin-bottom: 3px;
+}
+
+.orca-notist-prose li:last-child {
+  margin-bottom: 0;
+}
+
+.orca-notist-prose li > p {
+  margin-bottom: 4px;
+}
+
+.orca-notist-prose li > p:last-child {
+  margin-bottom: 0;
+}
+
+.orca-notist-prose blockquote,
+.orca-notist-prose aside.callout {
+  margin: 6px 0 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.orca-notist-prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
+}
+
+.orca-notist-prose a {
+  color: var(--indicator);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--border-strong);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    text-decoration-color var(--dur-fast) var(--ease);
+}
+
+.orca-notist-prose a:hover {
+  text-decoration-color: currentColor;
+}
+
+.orca-notist-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.orca-notist-prose code.orca-notist-code-link {
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.orca-notist-prose code.orca-notist-code-link:hover,
+.orca-notist-prose code.orca-notist-code-link:focus-visible {
+  border-color: var(--border-strong);
+  color: var(--indicator);
+  outline: none;
+}
+
+.orca-notist-table-wrap {
+  margin: 8px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.orca-notist-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.orca-notist-prose th,
+.orca-notist-prose td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.orca-notist-prose th {
+  background: var(--bg-code-surface);
+  font-weight: 600;
+  color: var(--text-primary);
+  border-bottom-color: var(--border);
+  white-space: nowrap;
+}
+
+.orca-notist-prose tr:last-child td {
+  border-bottom: none;
+}
+
+.orca-notist-prose [notist-content="block"] {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 8px 0;
+  padding: 4px 2px;
+  text-align: center;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.orca-notist-prose [notist-content="inline"] {
+  max-width: 100%;
+  vertical-align: baseline;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.orca-notist-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  margin: 6px 0;
+}
+
+.orca-notist-code-block pre {
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+
+.orca-notist-code-block pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+/* Quiet semantic syntax tokens for Notist syntect code spans */
+.orca-notist-prose pre code .z-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.orca-notist-prose pre code .z-keyword,
+.orca-notist-prose pre code .z-storage {
+  color: var(--syn-keyword);
+}
+
+.orca-notist-prose pre code .z-keyword.z-operator {
+  color: var(--syn-operator);
+}
+
+.orca-notist-prose pre code .z-string {
+  color: var(--syn-string);
+}
+
+.orca-notist-prose pre code .z-constant.z-numeric,
+.orca-notist-prose pre code .z-constant.z-language {
+  color: var(--syn-number);
+}
+
+.orca-notist-prose pre code .z-entity.z-name.z-function,
+.orca-notist-prose pre code .z-support.z-function {
+  color: var(--syn-function);
+}
+
+.orca-notist-prose pre code .z-entity.z-name.z-type,
+.orca-notist-prose pre code .z-entity.z-name.z-class,
+.orca-notist-prose pre code .z-support.z-type {
+  color: var(--syn-type);
+}
+
+.orca-notist-prose pre code .z-variable.z-parameter {
+  color: var(--syn-parameter);
+}
+
+.orca-notist-mermaid {
+  margin: 8px 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.orca-notist-mermaid-body {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px 8px;
+  overflow-x: auto;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.orca-notist-mermaid-body svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.orca-notist-mermaid-loading {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 8px 0;
+  user-select: none;
+}
+
 .orca-ref-chips {
   display: flex;
   flex-wrap: wrap;
