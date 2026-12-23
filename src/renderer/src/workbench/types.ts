@@ -15,6 +15,8 @@ export interface WorkbenchViewContext {
 export interface WorkbenchViewBadge {
   count: number;
   tone?: "error" | "warn" | "neutral";
+  /** Render a subtle breathing status dot instead of a numeric counter */
+  pulse?: boolean;
 }
 
 /**

@@ -5811,6 +5811,29 @@ body.is-vault-rail-dragging * {
   color: #ffffff;
 }
 
+.dock-rail-badge.is-pulse {
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  bottom: 2px;
+  right: 2px;
+  background: var(--indicator);
+  animation: dock-rail-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes dock-rail-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
 .tree-diag-badge {
   margin-left: auto;
   flex-shrink: 0;

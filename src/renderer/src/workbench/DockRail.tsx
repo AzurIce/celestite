@@ -149,9 +149,13 @@ export function DockRail(props: DockRailProps) {
                             "dock-rail-badge": true,
                             "is-error": badge().tone === "error",
                             "is-warn": badge().tone === "warn",
+                            "is-pulse": Boolean(badge().pulse),
                           }}
+                          aria-label={badge().pulse ? "Working" : undefined}
                         >
-                          {badge().count > 99 ? "99+" : badge().count}
+                          <Show when={!badge().pulse}>
+                            {badge().count > 99 ? "99+" : badge().count}
+                          </Show>
                         </span>
                       )}
                     </Show>

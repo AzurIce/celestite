@@ -8,6 +8,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -15,18 +16,23 @@ import {
   basename,
   delimiter,
   dirname,
+  extname,
   isAbsolute,
   join,
   resolve,
+  sep,
 } from "node:path";
 import { BrowserWindow, ipcMain } from "electron";
 import {
   IPC_CHANNELS,
+  type OrcaBotChatSummary,
   type OrcaBotResolution,
   type OrcaBotSummary,
   type OrcaChatMessage,
   type OrcaMcpRegistrationResult,
   type OrcaReadSessionResult,
+  type OrcaSaveAttachmentInput,
+  type OrcaSavedAttachment,
   type OrcaSendOptions,
   type OrcaSendResult,
   type OrcaSessionRecord,
@@ -34,15 +40,23 @@ import {
   type OrcaToolActivity,
   type OrcaTurnUpdateEvent,
 } from "../shared/ipc";
+import {
+  MAX_ORCA_ATTACHMENT_BYTES,
+  ORCA_ATTACHMENT_MIME_TO_EXT,
+} from "../shared/orca";
 
 const SESSION_PREFIX = "orca_session_id:";
+const CHAT_PREFIX = "chat:";
 const STRUCTURED_HANDLE_PREFIX = "structured-agent-session-";
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
 const AGENT_WAIT_TIMEOUT_SECS = 600;
 const AGENT_WAIT_PROC_TIMEOUT_MS = (AGENT_WAIT_TIMEOUT_SECS + 15) * 1000;
-const POLL_INTERVAL_MS = 900;
+const POLL_INTERVAL_MS = 700;
+const INITIAL_POLL_DELAY_MS = 450;
 const MAX_FALLBACK_POLL_MS = 120_000;
 const DEFAULT_READ_LIMIT = 100;
+const MAX_TURN_TOOLS = 50;
+const MAX_STAGE_SUMMARY_CHARS = 120;
 export const CELESTITE_MCP_TOOL_NAME = "celestite";
 const DEFAULT_BOT_NAME = "Life";
 
@@ -77,6 +91,8 @@ export interface OrcaBridgeDeps {
   runCli?: CliRunner;
   resolveCliCommand?: () => Promise<string | null>;
   sessionsFilePath?: string;
+  attachmentsDir?: string;
+  pickImagePaths?: () => Promise<string[]>;
   bridgeCommand?: string;
   pollIntervalMs?: number;
   waitTimeoutSecs?: number;
@@ -103,7 +119,10 @@ function getNestedString(
 }
 
 export function normalizeOrcaSessionId(raw: string): string {
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
+  if (trimmed.startsWith(CHAT_PREFIX)) {
+    trimmed = trimmed.slice(CHAT_PREFIX.length).trim();
+  }
   if (trimmed.startsWith(SESSION_PREFIX)) {
     return trimmed.slice(SESSION_PREFIX.length).trim();
   }
@@ -111,6 +130,114 @@ export function normalizeOrcaSessionId(raw: string): string {
     return trimmed.slice(STRUCTURED_HANDLE_PREFIX.length).trim();
   }
   return trimmed;
+}
+
+const ATTACHMENT_EXT_TO_MIME: Record<string, { mime: string; ext: string }> = {
+  ".png": { mime: "image/png", ext: "png" },
+  ".jpg": { mime: "image/jpeg", ext: "jpg" },
+  ".jpeg": { mime: "image/jpeg", ext: "jpg" },
+  ".webp": { mime: "image/webp", ext: "webp" },
+  ".gif": { mime: "image/gif", ext: "gif" },
+};
+
+export function resolveOrcaAttachmentExtension(
+  rawMime: string,
+  name?: string,
+): { mime: string; ext: string } | null {
+  const normalizedMime = rawMime.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (normalizedMime && normalizedMime in ORCA_ATTACHMENT_MIME_TO_EXT) {
+    const ext = ORCA_ATTACHMENT_MIME_TO_EXT[normalizedMime]!;
+    return {
+      mime: normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime,
+      ext,
+    };
+  }
+  if (
+    (!normalizedMime || normalizedMime === "application/octet-stream") &&
+    name
+  ) {
+    const ext = extname(name).toLowerCase();
+    if (ext in ATTACHMENT_EXT_TO_MIME) {
+      return ATTACHMENT_EXT_TO_MIME[ext]!;
+    }
+  }
+  return null;
+}
+
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+export function extractBotChatsFromResponse(
+  val: unknown,
+  options?: { includeClosed?: boolean },
+): OrcaBotChatSummary[] {
+  const rawChats =
+    getNestedValue(val, ["result", "chats"]) ?? getNestedValue(val, ["chats"]);
+  if (!Array.isArray(rawChats)) return [];
+
+  const chats: OrcaBotChatSummary[] = [];
+  const seen = new Set<string>();
+  for (const item of rawChats) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const rawId =
+      (typeof rec.id === "string" && rec.id) ||
+      (typeof rec.sessionId === "string" && rec.sessionId) ||
+      (typeof rec.chatId === "string" && rec.chatId) ||
+      "";
+    const id = normalizeOrcaSessionId(rawId);
+    if (!id || seen.has(id)) continue;
+    const closed = Boolean(rec.closed);
+    if (closed && !options?.includeClosed) continue;
+    seen.add(id);
+
+    const rawTitle =
+      typeof rec.title === "string" && rec.title.trim()
+        ? rec.title.trim()
+        : `Chat ${id.slice(0, 8)}`;
+    const lastActivityAt =
+      parseTimestampMs(rec.lastActivityAt) ||
+      parseTimestampMs(rec.updatedAt) ||
+      parseTimestampMs(rec.createdAt);
+    const lastAsked =
+      typeof rec.lastAsked === "string"
+        ? rec.lastAsked
+        : rec.lastAsked === null
+          ? null
+          : undefined;
+    const lastSaid =
+      typeof rec.lastSaid === "string"
+        ? rec.lastSaid
+        : rec.lastSaid === null
+          ? null
+          : undefined;
+
+    chats.push({
+      id,
+      title: rawTitle,
+      lastActivityAt,
+      ...(lastAsked !== undefined ? { lastAsked } : {}),
+      ...(lastSaid !== undefined ? { lastSaid } : {}),
+      home: Boolean(rec.home),
+      closed,
+    });
+  }
+
+  chats.sort((a, b) => {
+    if (b.lastActivityAt !== a.lastActivityAt) {
+      return b.lastActivityAt - a.lastActivityAt;
+    }
+    if (a.home !== b.home) return a.home ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+
+  return chats;
 }
 
 const CHAT_UNAVAILABLE_PATTERNS = [
@@ -531,6 +658,7 @@ export function parseAgentReadResponse(
 
   const messages: OrcaChatMessage[] = [];
   let turnTools: OrcaToolActivity[] = [];
+  let stageSummary: string | undefined;
 
   for (let i = 0; i < rawEntries.length; i++) {
     const raw = rawEntries[i];
@@ -566,7 +694,23 @@ export function parseAgentReadResponse(
       continue;
     }
 
-    if (kind === "thinking" || kind === "thought" || kind === "reasoning") {
+    if (
+      kind === "thinking" ||
+      kind === "thought" ||
+      kind === "reasoning" ||
+      kind === "progress" ||
+      kind === "status"
+    ) {
+      const rawStage = extractEntryText(rec)
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      if (rawStage) {
+        stageSummary =
+          rawStage.length > MAX_STAGE_SUMMARY_CHARS
+            ? `${rawStage.slice(0, MAX_STAGE_SUMMARY_CHARS - 1)}…`
+            : rawStage;
+      }
       continue;
     }
 
@@ -590,6 +734,7 @@ export function parseAgentReadResponse(
     if (role === "user") {
       // Every user turn or internal agent-mail wakeup starts a fresh tool cycle.
       turnTools = [];
+      stageSummary = undefined;
     }
 
     const text = extractEntryText(rec).trim();
@@ -618,7 +763,8 @@ export function parseAgentReadResponse(
     sessionId,
     state,
     messages,
-    activeTools: working ? turnTools.slice(-8) : [],
+    activeTools: working ? turnTools.slice(-MAX_TURN_TOOLS) : [],
+    ...(working && stageSummary ? { stageSummary } : {}),
     limited,
   };
 }
@@ -773,6 +919,11 @@ export function defaultRunCli(
 interface PersistedOrcaSessionsFile {
   version: 1;
   sessions: OrcaSessionRecord[];
+  lastSelected: Record<string, string>;
+}
+
+function makeSelectionKey(botName: string, vaultRoot: string): string {
+  return `${botName}\0${vaultRoot}`;
 }
 
 interface ActivePollHandle {
@@ -784,6 +935,8 @@ export class OrcaBridgeService {
   private readonly runCli: CliRunner;
   private readonly resolveCliFn: () => Promise<string | null>;
   private readonly sessionsFilePathOverride?: string;
+  private readonly attachmentsDirOverride?: string;
+  private readonly pickImagePathsOverride?: () => Promise<string[]>;
   private readonly bridgeCommandOverride?: string;
   private readonly pollIntervalMs: number;
   private readonly waitTimeoutSecs: number;
@@ -791,12 +944,15 @@ export class OrcaBridgeService {
   private cachedCliCommand: string | null | undefined = undefined;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
   private activePolls = new Map<string, ActivePollHandle>();
+  private wokenSessions = new Set<string>();
 
   constructor(deps: OrcaBridgeDeps = {}) {
     this.runCli = deps.runCli ?? defaultRunCli;
     this.resolveCliFn =
       deps.resolveCliCommand ?? (() => resolveOrcaCliCommand());
     this.sessionsFilePathOverride = deps.sessionsFilePath;
+    this.attachmentsDirOverride = deps.attachmentsDir;
+    this.pickImagePathsOverride = deps.pickImagePaths;
     this.bridgeCommandOverride = deps.bridgeCommand;
     this.pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
     this.waitTimeoutSecs = deps.waitTimeoutSecs ?? AGENT_WAIT_TIMEOUT_SECS;
@@ -810,6 +966,11 @@ export class OrcaBridgeService {
   private getSessionsFilePath(): string {
     if (this.sessionsFilePathOverride) return this.sessionsFilePathOverride;
     return join(homedir(), ".config", "celestite", "orca-sessions.json");
+  }
+
+  private getAttachmentsDir(): string {
+    if (this.attachmentsDirOverride) return this.attachmentsDirOverride;
+    return join(homedir(), ".config", "celestite", "orca-attachments");
   }
 
   getBridgeCommand(): string {
@@ -1003,35 +1164,50 @@ export class OrcaBridgeService {
     try {
       const raw = await readFile(filePath, "utf8");
       const parsed = JSON.parse(raw) as unknown;
-      if (
-        parsed &&
-        typeof parsed === "object" &&
-        Array.isArray((parsed as { sessions?: unknown }).sessions)
-      ) {
-        const list = (parsed as { sessions: unknown[] }).sessions.filter(
-          (item): item is OrcaSessionRecord => {
-            if (!item || typeof item !== "object") return false;
-            const rec = item as Record<string, unknown>;
-            return (
-              typeof rec.sessionId === "string" &&
-              rec.sessionId.length > 0 &&
-              typeof rec.botName === "string" &&
-              typeof rec.vaultRoot === "string" &&
-              typeof rec.title === "string"
-            );
-          },
-        );
-        return { version: 1, sessions: list };
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const parsedObj = parsed as {
+          sessions?: unknown;
+          lastSelected?: unknown;
+        };
+        const list = Array.isArray(parsedObj.sessions)
+          ? parsedObj.sessions.filter((item): item is OrcaSessionRecord => {
+              if (!item || typeof item !== "object") return false;
+              const rec = item as Record<string, unknown>;
+              return (
+                typeof rec.sessionId === "string" &&
+                rec.sessionId.length > 0 &&
+                typeof rec.botName === "string" &&
+                typeof rec.vaultRoot === "string" &&
+                typeof rec.title === "string"
+              );
+            })
+          : [];
+        const lastSelected: Record<string, string> = {};
+        if (
+          parsedObj.lastSelected &&
+          typeof parsedObj.lastSelected === "object" &&
+          !Array.isArray(parsedObj.lastSelected)
+        ) {
+          for (const [k, v] of Object.entries(
+            parsedObj.lastSelected as Record<string, unknown>,
+          )) {
+            if (typeof v === "string" && v.trim()) {
+              lastSelected[k] = normalizeOrcaSessionId(v);
+            }
+          }
+        }
+        return { version: 1, sessions: list, lastSelected };
       }
     } catch {
       // File missing or corrupt — start fresh
     }
-    return { version: 1, sessions: [] };
+    return { version: 1, sessions: [], lastSelected: {} };
   }
 
   private async mutateSessionsFile<T>(
-    mutator: (sessions: OrcaSessionRecord[]) => {
-      next: OrcaSessionRecord[];
+    mutator: (data: PersistedOrcaSessionsFile) => {
+      sessions?: OrcaSessionRecord[];
+      lastSelected?: Record<string, string>;
       result: T;
     },
   ): Promise<T> {
@@ -1040,12 +1216,22 @@ export class OrcaBridgeService {
       .catch(() => undefined)
       .then(async () => {
         const data = await this.loadSessionsFile();
-        const outcome = mutator(data.sessions);
+        const outcome = mutator(data);
+        const nextSessions = outcome.sessions ?? data.sessions;
+        const nextLastSelected = outcome.lastSelected ?? data.lastSelected;
         const filePath = this.getSessionsFilePath();
         const dir = dirname(filePath);
         await mkdir(dir, { recursive: true });
         const tmp = join(dir, `.orca-sessions.${randomUUID()}.tmp`);
-        const payload = `${JSON.stringify({ version: 1, sessions: outcome.next }, null, 2)}\n`;
+        const payload = `${JSON.stringify(
+          {
+            version: 1,
+            sessions: nextSessions,
+            lastSelected: nextLastSelected,
+          },
+          null,
+          2,
+        )}\n`;
         try {
           await writeFile(tmp, payload, "utf8");
           await rename(tmp, filePath);
@@ -1074,11 +1260,53 @@ export class OrcaBridgeService {
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  async listBotChats(botName: string): Promise<OrcaBotChatSummary[]> {
+    const cleanBot = botName.trim() || DEFAULT_BOT_NAME;
+    const { json } = await this.runJson([
+      "bot",
+      "chats",
+      "--bot",
+      cleanBot,
+      "--json",
+    ]);
+    return extractBotChatsFromResponse(json);
+  }
+
+  async getLastSelectedSession(
+    botName: string,
+    vaultRoot: string,
+  ): Promise<string | null> {
+    if (!vaultRoot) return null;
+    await this.sessionWriteQueue.catch(() => undefined);
+    const data = await this.loadSessionsFile();
+    const key = makeSelectionKey(botName.trim() || DEFAULT_BOT_NAME, vaultRoot);
+    return data.lastSelected[key] ?? null;
+  }
+
+  async setLastSelectedSession(
+    botName: string,
+    vaultRoot: string,
+    sessionId: string | null,
+  ): Promise<void> {
+    if (!vaultRoot) return;
+    const key = makeSelectionKey(botName.trim() || DEFAULT_BOT_NAME, vaultRoot);
+    await this.mutateSessionsFile((data) => {
+      const nextLastSelected = { ...data.lastSelected };
+      if (sessionId && sessionId.trim()) {
+        nextLastSelected[key] = normalizeOrcaSessionId(sessionId);
+      } else {
+        delete nextLastSelected[key];
+      }
+      return { lastSelected: nextLastSelected, result: undefined };
+    });
+  }
+
   async deleteLocalSession(sessionId: string): Promise<void> {
     const normalized = normalizeOrcaSessionId(sessionId);
     this.cancelPoll(normalized);
-    await this.mutateSessionsFile((sessions) => ({
-      next: sessions.filter((s) => s.sessionId !== normalized),
+    this.wokenSessions.delete(normalized);
+    await this.mutateSessionsFile((data) => ({
+      sessions: data.sessions.filter((s) => s.sessionId !== normalized),
       result: undefined,
     }));
   }
@@ -1101,6 +1329,7 @@ export class OrcaBridgeService {
       "--json",
     ]);
     const sessionId = extractSessionIdFromLaunchResponse(launchVal);
+    this.wokenSessions.add(sessionId);
 
     const vaultName = vaultRoot
       ? basename(vaultRoot) || vaultRoot
@@ -1131,10 +1360,17 @@ export class OrcaBridgeService {
       updatedAt: now,
     };
 
-    await this.mutateSessionsFile((sessions) => {
-      const filtered = sessions.filter((s) => s.sessionId !== sessionId);
+    await this.mutateSessionsFile((data) => {
+      const filtered = data.sessions.filter((s) => s.sessionId !== sessionId);
+      const nextLastSelected = vaultRoot
+        ? {
+            ...data.lastSelected,
+            [makeSelectionKey(target.botName, vaultRoot)]: sessionId,
+          }
+        : data.lastSelected;
       return {
-        next: [record, ...filtered].slice(0, 200),
+        sessions: [record, ...filtered].slice(0, 200),
+        lastSelected: nextLastSelected,
         result: record,
       };
     });
@@ -1159,13 +1395,36 @@ export class OrcaBridgeService {
     return parseAgentReadResponse(normalized, json);
   }
 
+  async ensureChatOpen(botName: string, sessionId: string): Promise<void> {
+    const normalized = normalizeOrcaSessionId(sessionId);
+    const cleanBot = botName.trim() || DEFAULT_BOT_NAME;
+    await this.runJson([
+      "bot",
+      "chats",
+      "open",
+      normalized,
+      "--bot",
+      cleanBot,
+      "--json",
+    ]);
+    this.wokenSessions.add(normalized);
+  }
+
   async sendMessage(
     sessionId: string,
     text: string,
     options: OrcaSendOptions = {},
   ): Promise<OrcaSendResult> {
     const normalized = normalizeOrcaSessionId(sessionId);
-    const args = [
+    const cleanBot = options.botName?.trim();
+    let wokeBeforeSend = false;
+
+    if (options.ensureOpen && cleanBot && !this.wokenSessions.has(normalized)) {
+      await this.ensureChatOpen(cleanBot, normalized);
+      wokeBeforeSend = true;
+    }
+
+    const sendArgs = [
       "agent",
       "send",
       `${SESSION_PREFIX}${normalized}`,
@@ -1173,12 +1432,30 @@ export class OrcaBridgeService {
       ...(options.now ? ["--now"] : []),
       "--json",
     ];
-    const { json } = await this.runJson(args);
+
+    let json: Record<string, unknown>;
+    try {
+      ({ json } = await this.runJson(sendArgs));
+    } catch (err) {
+      if (
+        !wokeBeforeSend &&
+        cleanBot &&
+        err instanceof OrcaBridgeError &&
+        err.kind === "chat_unavailable"
+      ) {
+        await this.ensureChatOpen(cleanBot, normalized);
+        ({ json } = await this.runJson(sendArgs));
+      } else {
+        throw err;
+      }
+    }
+
+    this.wokenSessions.add(normalized);
     const result = extractSendResultFromResponse(normalized, json);
 
     const now = Date.now();
-    await this.mutateSessionsFile((sessions) => ({
-      next: sessions.map((s) =>
+    await this.mutateSessionsFile((data) => ({
+      sessions: data.sessions.map((s) =>
         s.sessionId === normalized ? { ...s, updatedAt: now } : s,
       ),
       result: undefined,
@@ -1186,6 +1463,109 @@ export class OrcaBridgeService {
 
     void this.waitAndPoll(normalized, result.requestId, options.botName);
     return result;
+  }
+
+  async saveAttachment(
+    input: OrcaSaveAttachmentInput,
+  ): Promise<OrcaSavedAttachment> {
+    if (!input || typeof input !== "object") {
+      throw new Error("Invalid image attachment payload");
+    }
+    const rawBytes = input.bytes;
+    const bytes =
+      rawBytes instanceof Uint8Array
+        ? rawBytes
+        : ArrayBuffer.isView(rawBytes)
+          ? new Uint8Array(
+              (rawBytes as ArrayBufferView).buffer,
+              (rawBytes as ArrayBufferView).byteOffset,
+              (rawBytes as ArrayBufferView).byteLength,
+            )
+          : null;
+    if (!bytes || bytes.byteLength === 0) {
+      throw new Error("Image attachment is empty");
+    }
+    if (bytes.byteLength > MAX_ORCA_ATTACHMENT_BYTES) {
+      throw new Error(
+        `Image attachment exceeds ${Math.round(MAX_ORCA_ATTACHMENT_BYTES / (1024 * 1024))}MB limit`,
+      );
+    }
+
+    const resolved = resolveOrcaAttachmentExtension(
+      typeof input.mime === "string" ? input.mime : "",
+      typeof input.name === "string" ? input.name : undefined,
+    );
+    if (!resolved) {
+      throw new Error(
+        "Unsupported image format (supported: PNG, JPEG, WebP, GIF)",
+      );
+    }
+
+    const rootDir = resolve(this.getAttachmentsDir());
+    const id = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+    const filename = `${id}.${resolved.ext}`;
+    const destPath = resolve(rootDir, filename);
+    if (!destPath.startsWith(`${rootDir}${sep}`)) {
+      throw new Error("Refusing to write attachment outside attachments dir");
+    }
+
+    await mkdir(rootDir, { recursive: true });
+    await writeFile(destPath, bytes);
+
+    return {
+      id,
+      path: destPath,
+      filename,
+      mime: resolved.mime,
+      size: bytes.byteLength,
+      previewUrl: `celestite-file://orca-attachment/${encodeURIComponent(filename)}`,
+    };
+  }
+
+  async pickImageAttachments(): Promise<OrcaSavedAttachment[]> {
+    let filePaths: string[];
+    if (this.pickImagePathsOverride) {
+      filePaths = await this.pickImagePathsOverride();
+    } else {
+      const { dialog } = await import("electron");
+      const win = BrowserWindow.getFocusedWindow() ?? undefined;
+      const dialogOptions: Electron.OpenDialogOptions = {
+        properties: ["openFile", "multiSelections"],
+        title: "Attach images",
+        filters: [
+          {
+            name: "Images",
+            extensions: ["png", "jpg", "jpeg", "webp", "gif"],
+          },
+        ],
+      };
+      const picked = win
+        ? await dialog.showOpenDialog(win, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return [];
+      }
+      filePaths = picked.filePaths;
+    }
+
+    const saved: OrcaSavedAttachment[] = [];
+    for (const filePath of filePaths) {
+      const info = await stat(filePath);
+      if (!info.isFile()) continue;
+      if (info.size > MAX_ORCA_ATTACHMENT_BYTES) {
+        throw new Error(
+          `${basename(filePath)} exceeds ${Math.round(MAX_ORCA_ATTACHMENT_BYTES / (1024 * 1024))}MB limit`,
+        );
+      }
+      const buf = await readFile(filePath);
+      const attachment = await this.saveAttachment({
+        mime: "",
+        name: basename(filePath),
+        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      });
+      saved.push(attachment);
+    }
+    return saved;
   }
 
   private cancelPoll(sessionId: string): void {
@@ -1218,7 +1598,7 @@ export class OrcaBridgeService {
     });
 
     let pollDone = false;
-    const schedulePoll = () => {
+    const schedulePoll = (delayMs: number) => {
       if (handle.cancelled || pollDone) return;
       handle.timer = setTimeout(async () => {
         handle.timer = null;
@@ -1235,18 +1615,21 @@ export class OrcaBridgeService {
             phase: "working",
             state: snapshot.state,
             activeTools: snapshot.activeTools,
+            ...(snapshot.stageSummary
+              ? { stageSummary: snapshot.stageSummary }
+              : {}),
             messages: snapshot.messages,
           });
         } catch {
           // Transient poll read failures should not abort wait
         }
         if (!handle.cancelled && !pollDone) {
-          schedulePoll();
+          schedulePoll(this.pollIntervalMs);
         }
-      }, this.pollIntervalMs);
+      }, delayMs);
     };
 
-    schedulePoll();
+    schedulePoll(Math.min(this.pollIntervalMs, INITIAL_POLL_DELAY_MS));
 
     let waitOutcome: "done" | "timed_out" | "error" = "done";
     let waitError: string | undefined;
@@ -1360,6 +1743,9 @@ export class OrcaBridgeService {
       state: finalState,
       messages: finalSnapshot?.messages,
       activeTools: stillWorking ? (finalSnapshot?.activeTools ?? []) : [],
+      ...(stillWorking && finalSnapshot?.stageSummary
+        ? { stageSummary: finalSnapshot.stageSummary }
+        : {}),
     });
   }
 
@@ -1473,6 +1859,19 @@ export function registerOrcaIpc(service: OrcaBridgeService): void {
     (_event, botName: string, vaultRoot: string) =>
       service.listSessions(botName, vaultRoot),
   );
+  ipcMain.handle(IPC_CHANNELS.ORCA_LIST_BOT_CHATS, (_event, botName: string) =>
+    service.listBotChats(botName),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_GET_LAST_SESSION,
+    (_event, botName: string, vaultRoot: string) =>
+      service.getLastSelectedSession(botName, vaultRoot),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_SET_LAST_SESSION,
+    (_event, botName: string, vaultRoot: string, sessionId: string | null) =>
+      service.setLastSelectedSession(botName, vaultRoot, sessionId),
+  );
   ipcMain.handle(
     IPC_CHANNELS.ORCA_CREATE_SESSION,
     (_event, botName: string, vaultRoot: string, title?: string) =>
@@ -1493,9 +1892,21 @@ export function registerOrcaIpc(service: OrcaBridgeService): void {
       service.sendMessage(sessionId, text, options),
   );
   ipcMain.handle(
+    IPC_CHANNELS.ORCA_ENSURE_CHAT_OPEN,
+    (_event, botName: string, sessionId: string) =>
+      service.ensureChatOpen(botName, sessionId),
+  );
+  ipcMain.handle(
     IPC_CHANNELS.ORCA_OPEN_IN_ORCA,
     (_event, botName: string, sessionId: string) =>
       service.openInOrca(botName, sessionId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_SAVE_ATTACHMENT,
+    (_event, input: OrcaSaveAttachmentInput) => service.saveAttachment(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.ORCA_PICK_IMAGE_ATTACHMENTS, () =>
+    service.pickImageAttachments(),
   );
   ipcMain.handle(IPC_CHANNELS.ORCA_REGISTER_MCP, (_event, botName: string) =>
     service.registerMcpBridge(botName),

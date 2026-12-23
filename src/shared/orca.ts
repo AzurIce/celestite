@@ -34,6 +34,41 @@ export interface OrcaSessionRecord {
   updatedAt: number;
 }
 
+export interface OrcaBotChatSummary {
+  id: string;
+  title: string;
+  lastActivityAt: number;
+  lastAsked?: string | null;
+  lastSaid?: string | null;
+  home: boolean;
+  closed: boolean;
+}
+
+export const MAX_ORCA_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+export const ORCA_ATTACHMENT_MIME_TO_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+export interface OrcaSaveAttachmentInput {
+  mime: string;
+  bytes: Uint8Array;
+  name?: string;
+}
+
+export interface OrcaSavedAttachment {
+  id: string;
+  path: string;
+  filename: string;
+  mime: string;
+  size: number;
+  previewUrl: string;
+}
+
 export interface OrcaChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
@@ -53,12 +88,14 @@ export interface OrcaReadSessionResult {
   state: string;
   messages: OrcaChatMessage[];
   activeTools: OrcaToolActivity[];
+  stageSummary?: string;
   limited: boolean;
 }
 
 export interface OrcaSendOptions {
   now?: boolean;
   botName?: string;
+  ensureOpen?: boolean;
 }
 
 export interface OrcaSendResult {
@@ -74,6 +111,7 @@ export interface OrcaTurnUpdateEvent {
   phase: "working" | "done" | "error" | "timed_out";
   state?: string;
   activeTools?: OrcaToolActivity[];
+  stageSummary?: string;
   messages?: OrcaChatMessage[];
   error?: string;
   chatUnavailable?: boolean;

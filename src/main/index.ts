@@ -34,8 +34,10 @@ const workspaceService: WorkspaceService = new WorkspaceService(
     void mcpServer.syncVaultRoot();
   },
 );
+const orcaAttachmentsDir = join(app.getPath("userData"), "orca-attachments");
 const orcaBridge = new OrcaBridgeService({
   sessionsFilePath: join(app.getPath("userData"), "orca-sessions.json"),
+  attachmentsDir: orcaAttachmentsDir,
 });
 const mcpServer = new CelestiteMcpServer({
   workspace: workspaceService,

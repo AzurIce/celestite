@@ -11,11 +11,14 @@ import type {
   McpOpenTabSummary,
   McpRendererContextResponse,
   McpRendererReadBufferResponse,
+  OrcaBotChatSummary,
   OrcaBotResolution,
   OrcaBotSummary,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaReadSessionResult,
+  OrcaSaveAttachmentInput,
+  OrcaSavedAttachment,
   OrcaSendOptions,
   OrcaSendResult,
   OrcaSessionRecord,
@@ -48,11 +51,14 @@ export type {
   McpOpenTabSummary,
   McpRendererContextResponse,
   McpRendererReadBufferResponse,
+  OrcaBotChatSummary,
   OrcaBotResolution,
   OrcaBotSummary,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaReadSessionResult,
+  OrcaSaveAttachmentInput,
+  OrcaSavedAttachment,
   OrcaSendOptions,
   OrcaSendResult,
   OrcaSessionRecord,
@@ -150,11 +156,17 @@ export const IPC_CHANNELS = {
   ORCA_OPEN_APP: "orca:open-app",
   ORCA_RESOLVE_BOT: "orca:resolve-bot",
   ORCA_LIST_SESSIONS: "orca:list-sessions",
+  ORCA_LIST_BOT_CHATS: "orca:list-bot-chats",
+  ORCA_GET_LAST_SESSION: "orca:get-last-session",
+  ORCA_SET_LAST_SESSION: "orca:set-last-session",
   ORCA_CREATE_SESSION: "orca:create-session",
   ORCA_DELETE_LOCAL_SESSION: "orca:delete-local-session",
   ORCA_READ_SESSION: "orca:read-session",
   ORCA_SEND_MESSAGE: "orca:send-message",
+  ORCA_ENSURE_CHAT_OPEN: "orca:ensure-chat-open",
   ORCA_OPEN_IN_ORCA: "orca:open-in-orca",
+  ORCA_SAVE_ATTACHMENT: "orca:save-attachment",
+  ORCA_PICK_IMAGE_ATTACHMENTS: "orca:pick-image-attachments",
   ORCA_REGISTER_MCP: "orca:register-mcp",
   ORCA_UNREGISTER_MCP: "orca:unregister-mcp",
   ORCA_TURN_UPDATE: "orca:turn-update",
@@ -554,6 +566,16 @@ export interface CelestiteApi {
       botName: string,
       vaultRoot: string,
     ) => Promise<OrcaSessionRecord[]>;
+    listBotChats: (botName: string) => Promise<OrcaBotChatSummary[]>;
+    getLastSelectedSession: (
+      botName: string,
+      vaultRoot: string,
+    ) => Promise<string | null>;
+    setLastSelectedSession: (
+      botName: string,
+      vaultRoot: string,
+      sessionId: string | null,
+    ) => Promise<void>;
     createSession: (
       botName: string,
       vaultRoot: string,
@@ -569,7 +591,12 @@ export interface CelestiteApi {
       text: string,
       options?: OrcaSendOptions,
     ) => Promise<OrcaSendResult>;
+    ensureChatOpen: (botName: string, sessionId: string) => Promise<void>;
     openInOrca: (botName: string, sessionId: string) => Promise<void>;
+    saveAttachment: (
+      input: OrcaSaveAttachmentInput,
+    ) => Promise<OrcaSavedAttachment>;
+    pickImageAttachments: () => Promise<OrcaSavedAttachment[]>;
     registerMcpBridge: (botName: string) => Promise<OrcaMcpRegistrationResult>;
     unregisterMcpBridge: (
       botName: string,

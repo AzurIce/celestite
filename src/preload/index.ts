@@ -244,6 +244,21 @@ const api: CelestiteApi = {
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_RESOLVE_BOT, botName),
     listSessions: (botName, vaultRoot) =>
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_SESSIONS, botName, vaultRoot),
+    listBotChats: (botName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_BOT_CHATS, botName),
+    getLastSelectedSession: (botName, vaultRoot) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_GET_LAST_SESSION,
+        botName,
+        vaultRoot,
+      ),
+    setLastSelectedSession: (botName, vaultRoot, sessionId) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_SET_LAST_SESSION,
+        botName,
+        vaultRoot,
+        sessionId,
+      ),
     createSession: (botName, vaultRoot, title) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.ORCA_CREATE_SESSION,
@@ -262,8 +277,18 @@ const api: CelestiteApi = {
         text,
         options,
       ),
+    ensureChatOpen: (botName, sessionId) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_ENSURE_CHAT_OPEN,
+        botName,
+        sessionId,
+      ),
     openInOrca: (botName, sessionId) =>
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_OPEN_IN_ORCA, botName, sessionId),
+    saveAttachment: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_SAVE_ATTACHMENT, input),
+    pickImageAttachments: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_PICK_IMAGE_ATTACHMENTS),
     registerMcpBridge: (botName) =>
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_REGISTER_MCP, botName),
     unregisterMcpBridge: (botName) =>

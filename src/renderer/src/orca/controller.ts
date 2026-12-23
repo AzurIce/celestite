@@ -1,10 +1,13 @@
 import { createSignal } from "solid-js";
 import type {
   ActiveEditorSnapshot,
+  OrcaBotChatSummary,
   OrcaBotResolution,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaReadSessionResult,
+  OrcaSaveAttachmentInput,
+  OrcaSavedAttachment,
   OrcaSendOptions,
   OrcaSendResult,
   OrcaSessionRecord,
@@ -13,11 +16,20 @@ import type {
   OrcaTurnUpdateEvent,
 } from "@shared/orca";
 import {
-  buildPushContextHeader,
+  buildAttachedImagesBlock,
   composeOutgoingMessage,
+  computeSelectionSignature,
+  consumeOneShotChipsAfterSend,
+  createAutoFileChipFromEditor,
+  createAutoSelectionChipFromEditor,
   createChipsFromEditor,
+  isSameFileContextFingerprint,
+  resolvePushContextForSend,
   type DiagnosticsSnapshotForChip,
+  type FileContextChip,
   type OrcaContextChip,
+  type SelectionContextChip,
+  type SentFileContextFingerprint,
 } from "./contextBuilder";
 
 export interface OrcaBridgeApi {
@@ -28,6 +40,16 @@ export interface OrcaBridgeApi {
     botName: string,
     vaultRoot: string,
   ) => Promise<OrcaSessionRecord[]>;
+  listBotChats?: (botName: string) => Promise<OrcaBotChatSummary[]>;
+  getLastSelectedSession?: (
+    botName: string,
+    vaultRoot: string,
+  ) => Promise<string | null>;
+  setLastSelectedSession?: (
+    botName: string,
+    vaultRoot: string,
+    sessionId: string | null,
+  ) => Promise<void>;
   createSession: (
     botName: string,
     vaultRoot: string,
@@ -43,7 +65,12 @@ export interface OrcaBridgeApi {
     text: string,
     options?: OrcaSendOptions,
   ) => Promise<OrcaSendResult>;
+  ensureChatOpen?: (botName: string, sessionId: string) => Promise<void>;
   openInOrca: (botName: string, sessionId: string) => Promise<void>;
+  saveAttachment?: (
+    input: OrcaSaveAttachmentInput,
+  ) => Promise<OrcaSavedAttachment>;
+  pickImageAttachments?: () => Promise<OrcaSavedAttachment[]>;
   registerMcpBridge: (botName: string) => Promise<OrcaMcpRegistrationResult>;
   unregisterMcpBridge: (botName: string) => Promise<OrcaMcpRegistrationResult>;
   onTurnUpdate: (listener: (event: OrcaTurnUpdateEvent) => void) => () => void;
@@ -60,7 +87,7 @@ export interface CreateOrcaControllerOptions {
 export type OrcaWorkingSource = "idle" | "local" | "background";
 
 const DEFAULT_READ_LIMIT = 100;
-const DEFAULT_FAST_POLL_MS = 900;
+const DEFAULT_FAST_POLL_MS = 700;
 const DEFAULT_IDLE_POLL_MS = 4_500;
 const DEFAULT_MCP_NOTICE_MS = 4_000;
 const DEFAULT_FOCUS_SYNC_DEBOUNCE_MS = 300;
@@ -171,6 +198,36 @@ function looksChatUnavailable(message: string): boolean {
   );
 }
 
+function mergeChatsWithLocalSessions(
+  remoteChats: readonly OrcaBotChatSummary[],
+  localSessions: readonly OrcaSessionRecord[],
+): OrcaBotChatSummary[] {
+  const byId = new Map<string, OrcaBotChatSummary>();
+  for (const chat of remoteChats) {
+    byId.set(chat.id, chat);
+  }
+  for (const local of localSessions) {
+    if (!byId.has(local.sessionId)) {
+      byId.set(local.sessionId, {
+        id: local.sessionId,
+        title: local.title,
+        lastActivityAt: local.updatedAt || local.createdAt,
+        home: false,
+        closed: false,
+      });
+    }
+  }
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => {
+    if (b.lastActivityAt !== a.lastActivityAt) {
+      return b.lastActivityAt - a.lastActivityAt;
+    }
+    if (a.home !== b.home) return a.home ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+  return merged;
+}
+
 export function createOrcaController(
   options: CreateOrcaControllerOptions = {},
 ) {
@@ -195,6 +252,11 @@ export function createOrcaController(
 
   const [vaultRoot, setVaultRootSignal] = createSignal<string | null>(null);
   const [sessions, setSessions] = createSignal<OrcaSessionRecord[]>([]);
+  const [botChats, setBotChats] = createSignal<OrcaBotChatSummary[]>([]);
+  const [loadingChats, setLoadingChats] = createSignal(false);
+  const [lastSelectedSessionId, setLastSelectedSessionId] = createSignal<
+    string | null
+  >(null);
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(
     null,
   );
@@ -202,7 +264,11 @@ export function createOrcaController(
   const [loadingMessages, setLoadingMessages] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
   const [activeTools, setActiveTools] = createSignal<OrcaToolActivity[]>([]);
+  const [stageSummary, setStageSummary] = createSignal<string | null>(null);
   const [working, setWorking] = createSignal(false);
+  const [workingStartedAt, setWorkingStartedAt] = createSignal<number | null>(
+    null,
+  );
   const [workingSource, setWorkingSource] =
     createSignal<OrcaWorkingSource>("idle");
   const [turnState, setTurnState] = createSignal<string>("idle");
@@ -211,6 +277,9 @@ export function createOrcaController(
 
   const [draft, setDraft] = createSignal("");
   const [chips, setChips] = createSignal<OrcaContextChip[]>([]);
+  const [attachments, setAttachments] = createSignal<OrcaSavedAttachment[]>([]);
+  const [followActiveFile, setFollowActiveFileSignal] = createSignal(true);
+  const [sentContextVersion, setSentContextVersion] = createSignal(0);
   const [focusInputTick, setFocusInputTick] = createSignal(0);
 
   let unsubTurnUpdate: (() => void) | null = null;
@@ -228,6 +297,15 @@ export function createOrcaController(
   let inflightSyncKey: string | null = null;
   let lastFocusSyncAt = 0;
   let mcpNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingOptimisticMessage: OrcaChatMessage | null = null;
+  let lastEditorSnapshot: ActiveEditorSnapshot | null = null;
+  let dismissedAutoSelectionSig: string | null = null;
+
+  const wokenSessionIds = new Set<string>();
+  const lastSentContextBySession = new Map<
+    string,
+    SentFileContextFingerprint
+  >();
 
   const clearMcpNoticeTimer = () => {
     if (mcpNoticeTimer) {
@@ -259,6 +337,19 @@ export function createOrcaController(
     }
   };
 
+  const setWorkingWithTimer = (nextWorking: boolean, forceReset = false) => {
+    const prevWorking = working();
+    setWorking(nextWorking);
+    if (nextWorking) {
+      if (!prevWorking || forceReset || workingStartedAt() === null) {
+        setWorkingStartedAt(Date.now());
+      }
+    } else {
+      setWorkingStartedAt(null);
+      setStageSummary(null);
+    }
+  };
+
   const canBackgroundPoll = (): boolean =>
     !disposed &&
     viewActive &&
@@ -268,9 +359,28 @@ export function createOrcaController(
     !chatUnavailable() &&
     !localWaitActive;
 
-  const applyMessagesReconciled = (incoming: readonly OrcaChatMessage[]) => {
+  const applyMessagesReconciled = (
+    incoming: readonly OrcaChatMessage[],
+    options?: { preserveOptimistic?: boolean },
+  ) => {
+    let effective = incoming;
+    if (pendingOptimisticMessage) {
+      const pending = pendingOptimisticMessage;
+      const tailWindow = incoming.slice(-4);
+      const alreadyPresent = tailWindow.some(
+        (m) => m.role === "user" && m.text.trim() === pending.text.trim(),
+      );
+      if (alreadyPresent) {
+        pendingOptimisticMessage = null;
+      } else if (options?.preserveOptimistic) {
+        effective = [...incoming, pending];
+      } else {
+        pendingOptimisticMessage = null;
+      }
+    }
+
     const prev = messages();
-    const reconciled = reconcileChatMessages(prev, incoming);
+    const reconciled = reconcileChatMessages(prev, effective);
     if (reconciled !== prev) {
       setMessages(reconciled as OrcaChatMessage[]);
     }
@@ -286,10 +396,13 @@ export function createOrcaController(
     res: OrcaReadSessionResult,
     fromLocalTurn: boolean,
   ) => {
-    applyMessagesReconciled(res.messages);
     const nextWorking = isWorkingState(res.state);
+    applyMessagesReconciled(res.messages, {
+      preserveOptimistic: nextWorking && fromLocalTurn,
+    });
     applyToolsReconciled(nextWorking ? res.activeTools : []);
-    setWorking(nextWorking);
+    setWorkingWithTimer(nextWorking);
+    setStageSummary(nextWorking ? (res.stageSummary ?? null) : null);
     setTurnState(res.state);
     if (nextWorking) {
       if (workingSource() === "idle") {
@@ -346,7 +459,7 @@ export function createOrcaController(
         if (looksChatUnavailable(msg)) {
           setChatUnavailable(true);
           setError(msg);
-          setWorking(false);
+          setWorkingWithTimer(false);
           setWorkingSource("idle");
         } else if (!silent) {
           setError(msg);
@@ -380,7 +493,9 @@ export function createOrcaController(
           event.messages.length === 0 &&
           messages().length > 0
         )) {
-          applyMessagesReconciled(event.messages);
+          applyMessagesReconciled(event.messages, {
+            preserveOptimistic: event.phase === "working",
+          });
         }
       }
       if (event.activeTools !== undefined) {
@@ -389,14 +504,19 @@ export function createOrcaController(
       if (event.phase === "working") {
         localWaitActive = true;
         clearPollTimer();
-        setWorking(true);
+        setWorkingWithTimer(true);
+        if (event.stageSummary !== undefined) {
+          setStageSummary(event.stageSummary || null);
+        }
         setWorkingSource("local");
         setTurnState(event.state ?? "working");
       } else if (event.phase === "done") {
         localWaitActive = false;
+        pendingOptimisticMessage = null;
         const nextState = event.state ?? "idle";
         const stillWorking = isWorkingState(nextState);
-        setWorking(stillWorking);
+        setWorkingWithTimer(stillWorking);
+        setStageSummary(stillWorking ? (event.stageSummary ?? null) : null);
         setWorkingSource(stillWorking ? "background" : "idle");
         setTurnState(nextState);
         if (!stillWorking) {
@@ -406,7 +526,8 @@ export function createOrcaController(
         scheduleNextPoll();
       } else if (event.phase === "timed_out") {
         localWaitActive = false;
-        setWorking(false);
+        pendingOptimisticMessage = null;
+        setWorkingWithTimer(false);
         setWorkingSource("idle");
         setTurnState("timed_out");
         setError(
@@ -415,7 +536,8 @@ export function createOrcaController(
         scheduleNextPoll();
       } else if (event.phase === "error") {
         localWaitActive = false;
-        setWorking(false);
+        pendingOptimisticMessage = null;
+        setWorkingWithTimer(false);
         setWorkingSource("idle");
         setTurnState("error");
         setError(event.error ?? "Failed to complete turn");
@@ -447,6 +569,7 @@ export function createOrcaController(
     if (!api || disposed) return;
     const myEpoch = ++syncEpoch;
     localWaitActive = false;
+    pendingOptimisticMessage = null;
     clearPollTimer();
     setLoadingMessages(true);
     setRefreshing(true);
@@ -474,43 +597,110 @@ export function createOrcaController(
     }
   };
 
+  const refreshBotChats = async (
+    botName = selectedBot(),
+    root = vaultRoot(),
+  ): Promise<OrcaBotChatSummary[]> => {
+    const api = getApi();
+    if (!api || !status()?.running) return botChats();
+    setLoadingChats(true);
+    try {
+      const [remoteChats, localList] = await Promise.all([
+        api.listBotChats
+          ? api.listBotChats(botName).catch(() => [] as OrcaBotChatSummary[])
+          : Promise.resolve([] as OrcaBotChatSummary[]),
+        root
+          ? api
+              .listSessions(botName, root)
+              .catch(() => [] as OrcaSessionRecord[])
+          : Promise.resolve([] as OrcaSessionRecord[]),
+      ]);
+      if (selectedBot() !== botName || vaultRoot() !== root) {
+        return botChats();
+      }
+      setSessions(localList);
+      const merged = mergeChatsWithLocalSessions(remoteChats, localList);
+      setBotChats(merged);
+      return merged;
+    } finally {
+      setLoadingChats(false);
+    }
+  };
+
   const loadSessionsForCurrent = async (
     botName = selectedBot(),
     root = vaultRoot(),
   ) => {
     const api = getApi();
-    if (!api || !root) {
+    if (!api) {
       clearPollTimer();
       setSessions([]);
+      setBotChats([]);
       setActiveSessionId(null);
       setMessages([]);
       return;
     }
+    setLoadingChats(true);
     try {
-      const list = await api.listSessions(botName, root);
+      const [localList, remoteChats, remembered] = await Promise.all([
+        root
+          ? api
+              .listSessions(botName, root)
+              .catch(() => [] as OrcaSessionRecord[])
+          : Promise.resolve([] as OrcaSessionRecord[]),
+        api.listBotChats
+          ? api.listBotChats(botName).catch(() => [] as OrcaBotChatSummary[])
+          : Promise.resolve([] as OrcaBotChatSummary[]),
+        root && api.getLastSelectedSession
+          ? api.getLastSelectedSession(botName, root).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
       if (selectedBot() !== botName || vaultRoot() !== root) return;
-      setSessions(list);
+
+      setSessions(localList);
+      setLastSelectedSessionId(remembered);
+      const mergedChats = mergeChatsWithLocalSessions(remoteChats, localList);
+      setBotChats(mergedChats);
+
       const currentActive = activeSessionId();
-      const stillValid = list.find((s) => s.sessionId === currentActive);
-      if (stillValid) {
+      if (
+        currentActive &&
+        mergedChats.some((chat) => chat.id === currentActive)
+      ) {
         scheduleNextPoll();
         return;
       }
-      if (list.length > 0) {
-        setActiveSessionId(list[0]!.sessionId);
-        await loadSessionHistory(list[0]!.sessionId);
+
+      let nextSessionId: string | null = null;
+      if (remembered && mergedChats.some((chat) => chat.id === remembered)) {
+        nextSessionId = remembered;
+      } else if (
+        localList.length > 0 &&
+        mergedChats.some((chat) => chat.id === localList[0]!.sessionId)
+      ) {
+        nextSessionId = localList[0]!.sessionId;
+      } else if (mergedChats.length > 0) {
+        nextSessionId = mergedChats[0]!.id;
+      }
+
+      if (nextSessionId) {
+        setActiveSessionId(nextSessionId);
+        await loadSessionHistory(nextSessionId);
       } else {
         clearPollTimer();
         setActiveSessionId(null);
         setMessages([]);
         setActiveTools([]);
-        setWorking(false);
+        setWorkingWithTimer(false);
         setWorkingSource("idle");
         setTurnState("idle");
         setChatUnavailable(false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingChats(false);
     }
   };
 
@@ -597,21 +787,27 @@ export function createOrcaController(
     if (vaultRoot() === root) return;
     syncEpoch += 1;
     localWaitActive = false;
+    pendingOptimisticMessage = null;
     clearPollTimer();
     setVaultRootSignal(root);
     setActiveSessionId(null);
+    setLastSelectedSessionId(null);
     setMessages([]);
     setActiveTools([]);
-    setWorking(false);
+    setWorkingWithTimer(false);
     setWorkingSource("idle");
     setTurnState("idle");
     setError(null);
     setChatUnavailable(false);
     setChips([]);
-    if (status()?.running && root) {
+    setAttachments([]);
+    lastEditorSnapshot = null;
+    dismissedAutoSelectionSig = null;
+    if (status()?.running) {
       void loadSessionsForCurrent(selectedBot(), root);
     } else if (!root) {
       setSessions([]);
+      setBotChats([]);
     }
   };
 
@@ -619,13 +815,15 @@ export function createOrcaController(
     if (!botName || botName === selectedBot()) return;
     syncEpoch += 1;
     localWaitActive = false;
+    pendingOptimisticMessage = null;
     clearPollTimer();
     setSelectedBot(botName);
     setBotResolution(null);
     setActiveSessionId(null);
+    setLastSelectedSessionId(null);
     setMessages([]);
     setActiveTools([]);
-    setWorking(false);
+    setWorkingWithTimer(false);
     setWorkingSource("idle");
     setError(null);
     setChatUnavailable(false);
@@ -641,14 +839,24 @@ export function createOrcaController(
     if (!sessionId || sessionId === activeSessionId()) return;
     syncEpoch += 1;
     localWaitActive = false;
+    pendingOptimisticMessage = null;
     clearPollTimer();
     setActiveSessionId(sessionId);
+    setLastSelectedSessionId(sessionId);
     setMessages([]);
     setActiveTools([]);
-    setWorking(false);
+    setWorkingWithTimer(false);
     setWorkingSource("idle");
     setError(null);
     setChatUnavailable(false);
+
+    const api = getApi();
+    const root = vaultRoot();
+    if (api?.setLastSelectedSession && root) {
+      void api
+        .setLastSelectedSession(selectedBot(), root, sessionId)
+        .catch(() => undefined);
+    }
     await loadSessionHistory(sessionId);
   };
 
@@ -660,19 +868,25 @@ export function createOrcaController(
     if (!api || !root) return null;
     syncEpoch += 1;
     localWaitActive = false;
+    pendingOptimisticMessage = null;
     clearPollTimer();
     setError(null);
     setChatUnavailable(false);
     try {
       const record = await api.createSession(selectedBot(), root, title);
+      wokenSessionIds.add(record.sessionId);
       setSessions((prev) => [
         record,
         ...prev.filter((s) => s.sessionId !== record.sessionId),
       ]);
+      setBotChats((prev) =>
+        mergeChatsWithLocalSessions(prev, [record, ...sessions()]),
+      );
       setActiveSessionId(record.sessionId);
+      setLastSelectedSessionId(record.sessionId);
       setMessages([]);
       setActiveTools([]);
-      setWorking(false);
+      setWorkingWithTimer(false);
       setWorkingSource("idle");
       setTurnState("idle");
       scheduleNextPoll();
@@ -683,37 +897,204 @@ export function createOrcaController(
     }
   };
 
+  const syncFromActiveEditor = (snapshot: ActiveEditorSnapshot | null) => {
+    lastEditorSnapshot = snapshot;
+    const selSig = computeSelectionSignature(snapshot);
+    if (!selSig) {
+      dismissedAutoSelectionSig = null;
+    } else if (
+      dismissedAutoSelectionSig &&
+      dismissedAutoSelectionSig !== selSig
+    ) {
+      dismissedAutoSelectionSig = null;
+    }
+
+    setChips((prev) => {
+      const kept = prev.filter(
+        (chip) => !(chip.kind !== "diagnostics" && chip.autoSynced),
+      );
+      const hasPinnedOrExplicitSelection = kept.some(
+        (c) => c.kind === "selection",
+      );
+      const hasPinnedOrExplicitFile = kept.some((c) => c.kind === "file");
+
+      if (selSig && selSig !== dismissedAutoSelectionSig) {
+        if (!hasPinnedOrExplicitSelection) {
+          const autoSel = createAutoSelectionChipFromEditor(snapshot);
+          if (autoSel) {
+            return [...kept, autoSel];
+          }
+        }
+        return kept;
+      }
+
+      if (
+        followActiveFile() &&
+        snapshot?.relPath &&
+        !hasPinnedOrExplicitSelection &&
+        !hasPinnedOrExplicitFile
+      ) {
+        const autoFile = createAutoFileChipFromEditor(snapshot);
+        if (autoFile) {
+          return [...kept, autoFile];
+        }
+      }
+
+      return kept;
+    });
+  };
+
+  const setFollowActiveFile = (enabled: boolean) => {
+    setFollowActiveFileSignal(enabled);
+    syncFromActiveEditor(lastEditorSnapshot);
+  };
+
+  const toggleFollowActiveFile = () => {
+    setFollowActiveFile(!followActiveFile());
+  };
+
+  const isAutoFileChipDeduped = (activeScope = ""): boolean => {
+    // Depend on sentContextVersion so Solid memos re-evaluate after send
+    sentContextVersion();
+    const sid = activeSessionId();
+    const root = vaultRoot();
+    if (!sid || !root) return false;
+    const currentChips = chips();
+    if (
+      currentChips.some(
+        (c) => c.kind === "selection" || c.kind === "diagnostics",
+      )
+    ) {
+      return false;
+    }
+    const autoFile = currentChips.find(
+      (c): c is FileContextChip =>
+        c.kind === "file" && Boolean(c.autoSynced) && !c.pinned,
+    );
+    if (!autoFile) return false;
+    const lastSent = lastSentContextBySession.get(sid);
+    return isSameFileContextFingerprint(lastSent, {
+      vaultRoot: root,
+      activeScope,
+      targetPath: autoFile.virtualUri || autoFile.relPath,
+      dirty: autoFile.dirty,
+    });
+  };
+
+  const addImageAttachment = async (
+    input: OrcaSaveAttachmentInput,
+  ): Promise<OrcaSavedAttachment | null> => {
+    const api = getApi();
+    if (!api?.saveAttachment) {
+      setError("Image attachments are unavailable in this session.");
+      return null;
+    }
+    setError(null);
+    try {
+      const saved = await api.saveAttachment(input);
+      setAttachments((prev) => [...prev, saved]);
+      return saved;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  };
+
+  const pickImageAttachments = async (): Promise<OrcaSavedAttachment[]> => {
+    const api = getApi();
+    if (!api?.pickImageAttachments) {
+      setError("Image picker is unavailable in this session.");
+      return [];
+    }
+    setError(null);
+    try {
+      const picked = await api.pickImageAttachments();
+      if (picked.length > 0) {
+        setAttachments((prev) => [...prev, ...picked]);
+      }
+      return picked;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return [];
+    }
+  };
+
+  const removeAttachment = (attachmentId: string) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
+  };
+
+  const clearAttachments = () => {
+    setAttachments([]);
+  };
+
   const sendMessage = async (sendOpts?: {
     now?: boolean;
     activeScope?: string;
   }): Promise<boolean> => {
     const api = getApi();
     const text = draft().trim();
-    if (!api || !text) return false;
+    const currentAttachments = attachments();
+    if (!api || (!text && currentAttachments.length === 0)) return false;
 
     const root = vaultRoot();
-    if (!root) {
-      setError("Open a vault before starting a conversation.");
-      return false;
+    let sessionId = activeSessionId();
+    if (!sessionId) {
+      if (!root) {
+        setError("Open a vault or select an existing conversation first.");
+        return false;
+      }
+      const created = await createNewSession();
+      if (!created) return false;
+      sessionId = created.sessionId;
     }
 
     ensureSubscribed();
     setError(null);
     setChatUnavailable(false);
 
-    let sessionId = activeSessionId();
-    if (!sessionId) {
-      const created = await createNewSession();
-      if (!created) return false;
-      sessionId = created.sessionId;
+    const currentChips = chips();
+    const activeScope = sendOpts?.activeScope ?? "";
+    const pushOutcome = resolvePushContextForSend({
+      vaultRoot: root,
+      activeScope,
+      chips: currentChips,
+      lastSentFileContext: lastSentContextBySession.get(sessionId) ?? null,
+    });
+
+    const imagesBlock = buildAttachedImagesBlock(currentAttachments);
+    const outgoingText = composeOutgoingMessage(
+      text,
+      pushOutcome.header,
+      imagesBlock,
+    );
+
+    if (pushOutcome.nextFingerprint) {
+      lastSentContextBySession.set(sessionId, pushOutcome.nextFingerprint);
+      setSentContextVersion((n) => n + 1);
     }
 
-    const pushHeader = buildPushContextHeader({
-      vaultRoot: root,
-      activeScope: sendOpts?.activeScope ?? "",
-      chips: chips(),
-    });
-    const outgoingText = composeOutgoingMessage(text, pushHeader);
+    // Consume one-shot selection/diagnostics chips and image attachments immediately
+    const consumedAutoSel = currentChips.find(
+      (c): c is SelectionContextChip =>
+        c.kind === "selection" && Boolean(c.autoSynced) && !c.pinned,
+    );
+    if (consumedAutoSel?.selectionSignature) {
+      dismissedAutoSelectionSig = consumedAutoSel.selectionSignature;
+    } else if (lastEditorSnapshot) {
+      const currentSig = computeSelectionSignature(lastEditorSnapshot);
+      const consumedExplicitSel = currentChips.some(
+        (c) => c.kind === "selection" && !c.pinned,
+      );
+      if (consumedExplicitSel && currentSig) {
+        dismissedAutoSelectionSig = currentSig;
+      }
+    }
+
+    setChips((prev) => consumeOneShotChipsAfterSend(prev));
+    setAttachments([]);
+    if (followActiveFile() && lastEditorSnapshot) {
+      syncFromActiveEditor(lastEditorSnapshot);
+    }
 
     syncEpoch += 1;
     localWaitActive = true;
@@ -725,22 +1106,38 @@ export function createOrcaController(
       text: outgoingText,
       timestamp: Date.now(),
     };
+    pendingOptimisticMessage = optimisticMsg;
     setMessages((prev) => [...prev, optimisticMsg]);
     setDraft("");
-    setWorking(true);
+    setWorkingWithTimer(true, true);
     setWorkingSource("local");
     setTurnState("working");
+
+    const needsWake = !wokenSessionIds.has(sessionId);
 
     try {
       await api.sendMessage(sessionId, outgoingText, {
         now: sendOpts?.now,
         botName: selectedBot(),
+        ...(needsWake ? { ensureOpen: true } : {}),
+      });
+      wokenSessionIds.add(sessionId);
+      setBotChats((prev) => {
+        const now = Date.now();
+        const updated = prev.map((c) =>
+          c.id === sessionId
+            ? { ...c, lastActivityAt: now, lastAsked: text || "[Image]" }
+            : c,
+        );
+        updated.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+        return updated;
       });
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       localWaitActive = false;
-      setWorking(false);
+      pendingOptimisticMessage = null;
+      setWorkingWithTimer(false);
       setWorkingSource("idle");
       setTurnState("error");
       setError(msg);
@@ -772,6 +1169,7 @@ export function createOrcaController(
     if (!api || !sid) return;
     try {
       await api.openInOrca(selectedBot(), sid);
+      wokenSessionIds.add(sid);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -815,12 +1213,44 @@ export function createOrcaController(
     snapshot: ActiveEditorSnapshot | null,
     diagnostics?: DiagnosticsSnapshotForChip | null,
   ) => {
-    const next = createChipsFromEditor(snapshot, diagnostics);
-    setChips(next);
+    lastEditorSnapshot = snapshot;
+    dismissedAutoSelectionSig = null;
+    const incoming = createChipsFromEditor(snapshot, diagnostics);
+    setChips((prev) => {
+      const pinned = prev.filter((c) => c.pinned);
+      const pinnedIds = new Set(pinned.map((c) => c.id));
+      const fresh = incoming.filter((c) => !pinnedIds.has(c.id));
+      return [...pinned, ...fresh];
+    });
     setFocusInputTick((n) => n + 1);
   };
 
+  const togglePinChip = (chipId: string) => {
+    setChips((prev) =>
+      prev.map((chip) => {
+        if (chip.id !== chipId) return chip;
+        const nextPinned = !chip.pinned;
+        if (chip.kind === "selection" || chip.kind === "file") {
+          return {
+            ...chip,
+            pinned: nextPinned,
+            autoSynced: nextPinned ? false : chip.autoSynced,
+          };
+        }
+        return { ...chip, pinned: nextPinned };
+      }),
+    );
+  };
+
   const removeChip = (chipId: string) => {
+    const target = chips().find((c) => c.id === chipId);
+    if (target) {
+      if (target.kind === "selection" && target.autoSynced) {
+        dismissedAutoSelectionSig = target.selectionSignature ?? null;
+      } else if (target.kind === "file" && target.autoSynced) {
+        setFollowActiveFileSignal(false);
+      }
+    }
     setChips((prev) => prev.filter((c) => c.id !== chipId));
   };
 
@@ -838,7 +1268,10 @@ export function createOrcaController(
       await refreshStatus();
       return;
     }
-    await syncActiveSession({ silent: false });
+    await Promise.all([
+      syncActiveSession({ silent: false }),
+      refreshBotChats().catch(() => []),
+    ]);
   };
 
   const dispose = () => {
@@ -859,12 +1292,17 @@ export function createOrcaController(
     dismissMcpNotice,
     vaultRoot,
     sessions,
+    botChats,
+    loadingChats,
+    lastSelectedSessionId,
     activeSessionId,
     messages,
     loadingMessages,
     refreshing,
     activeTools,
+    stageSummary,
     working,
+    workingStartedAt,
     workingSource,
     turnState,
     error,
@@ -872,9 +1310,15 @@ export function createOrcaController(
     draft,
     setDraft,
     chips,
+    attachments,
+    followActiveFile,
+    setFollowActiveFile,
+    toggleFollowActiveFile,
+    isAutoFileChipDeduped,
     focusInputTick,
     ensureInitialized,
     refreshStatus,
+    refreshBotChats,
     setViewActive,
     setPageVisible,
     notifyWindowFocus,
@@ -888,8 +1332,14 @@ export function createOrcaController(
     registerMcpBridge,
     unregisterMcpBridge,
     attachFromEditor,
+    syncFromActiveEditor,
+    togglePinChip,
     removeChip,
     clearChips,
+    addImageAttachment,
+    pickImageAttachments,
+    removeAttachment,
+    clearAttachments,
     requestFocusInput,
     refreshActiveSession,
     syncActiveSession,

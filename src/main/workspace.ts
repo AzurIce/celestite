@@ -2068,6 +2068,27 @@ export function registerMediaProtocol(service: WorkspaceService): void {
           return new Response("Not found", { status: 404 });
         }
         absPath = assetPath;
+      } else if (url.hostname === "orca-attachment") {
+        if (
+          !relPath ||
+          relPath.includes("/") ||
+          relPath.includes("\\") ||
+          !/^[A-Za-z0-9._-]+\.(?:png|jpe?g|webp|gif)$/i.test(relPath)
+        ) {
+          return new Response("Forbidden", { status: 403 });
+        }
+        const attachmentsRoot = resolve(
+          app.getPath("userData"),
+          "orca-attachments",
+        );
+        const candidate = resolve(attachmentsRoot, relPath);
+        if (
+          candidate !== attachmentsRoot &&
+          !candidate.startsWith(`${attachmentsRoot}${sep}`)
+        ) {
+          return new Response("Forbidden", { status: 403 });
+        }
+        absPath = candidate;
       } else {
         return new Response("Forbidden", { status: 403 });
       }

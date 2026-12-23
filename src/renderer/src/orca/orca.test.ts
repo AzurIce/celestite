@@ -2,14 +2,22 @@ import { describe, expect, test } from "bun:test";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { OrcaTurnUpdateEvent } from "@shared/orca";
 import {
+  buildAttachedImagesBlock,
   buildPushContextHeader,
   composeOutgoingMessage,
+  consumeOneShotChipsAfterSend,
   createChipsFromEditor,
+  deriveAttachmentPreviewUrl,
   extractSourceReferences,
+  filterAndSortBotChats,
+  formatElapsedDuration,
   parseInlineCodePathReference,
+  parseUserMessagePayload,
+  resolvePushContextForSend,
   resolveVaultRelativeFromHref,
   resolveWorkspacePathCandidates,
   splitPushContextPrefix,
+  stripProtocolFromPreview,
   truncateSelectionText,
 } from "./contextBuilder";
 import {
@@ -26,6 +34,7 @@ import {
   extractSelectionRanges,
   updateActiveEditorSnapshot,
 } from "./editorSnapshot";
+import { parseMarkdownBlocks } from "./markdown";
 
 describe("Editor snapshot extraction", () => {
   test("extracts 1-based cursor and multi-selection ranges from CM6 EditorState", () => {
@@ -707,5 +716,406 @@ describe("Keep-alive OrcaController", () => {
     expect(
       isNearBottom({ scrollTop: 0, scrollHeight: 300, clientHeight: 500 }),
     ).toBe(true);
+  });
+
+  test("image attachment protocol, user bubble payload stripping, chat search, elapsed timer, and Markdown tables", () => {
+    const imgBlock = buildAttachedImagesBlock([
+      { path: "/home/user/.config/celestite/orca-attachments/1700-abcd.png" },
+      { path: "/tmp/external.jpg" },
+    ]);
+    expect(imgBlock).toContain("[Attached Images]");
+    expect(imgBlock).toContain("read_file");
+
+    const ctxHeader = buildPushContextHeader({
+      vaultRoot: "/vault",
+      chips: [
+        {
+          id: "file:a.md",
+          kind: "file",
+          label: "a.md",
+          relPath: "a.md",
+          language: "markdown",
+          dirty: false,
+        },
+      ],
+    });
+
+    const composed = composeOutgoingMessage(
+      "Look at this screenshot",
+      ctxHeader,
+      imgBlock,
+    );
+    const parsed = parseUserMessagePayload(composed);
+    expect(parsed.contextBadge).toBe("a.md");
+    expect(parsed.attachedImages).toHaveLength(2);
+    expect(parsed.attachedImages[0]).toEqual({
+      path: "/home/user/.config/celestite/orca-attachments/1700-abcd.png",
+      filename: "1700-abcd.png",
+      previewUrl: "celestite-file://orca-attachment/1700-abcd.png",
+    });
+    expect(parsed.attachedImages[1]?.previewUrl).toBeNull();
+    expect(parsed.body).toBe("Look at this screenshot");
+    expect(stripProtocolFromPreview(composed)).toBe("Look at this screenshot");
+
+    // Image-only message & single-line [Attached Image: ...] format
+    const imageOnly = parseUserMessagePayload(
+      "[Attached Image: /data/orca-attachments/99-beef.webp]\n",
+    );
+    expect(imageOnly.attachedImages).toHaveLength(1);
+    expect(imageOnly.attachedImages[0]?.previewUrl).toBe(
+      "celestite-file://orca-attachment/99-beef.webp",
+    );
+    expect(imageOnly.body).toBe("");
+    expect(
+      deriveAttachmentPreviewUrl("/opt/orca-attachments/123-abc.gif"),
+    ).toBe("celestite-file://orca-attachment/123-abc.gif");
+
+    // Chat search & sorting
+    const chats = [
+      {
+        id: "c1",
+        title: "Vault & notist",
+        lastActivityAt: 100,
+        lastSaid: "updated math renderer",
+        home: false,
+        closed: false,
+      },
+      {
+        id: "c2",
+        title: "Home Chat",
+        lastActivityAt: 300,
+        lastSaid: "welcome",
+        home: true,
+        closed: false,
+      },
+      {
+        id: "c3",
+        title: "Tomestone RL",
+        lastActivityAt: 200,
+        lastSaid: "recipe solver ready",
+        home: false,
+        closed: false,
+      },
+    ];
+    expect(filterAndSortBotChats(chats, "").map((c) => c.id)).toEqual([
+      "c2",
+      "c3",
+      "c1",
+    ]);
+    expect(filterAndSortBotChats(chats, "notist").map((c) => c.id)).toEqual([
+      "c1",
+    ]);
+    expect(filterAndSortBotChats(chats, "home").map((c) => c.id)).toEqual([
+      "c2",
+    ]);
+    expect(filterAndSortBotChats(chats, "solver").map((c) => c.id)).toEqual([
+      "c3",
+    ]);
+
+    // Elapsed duration formatting
+    expect(formatElapsedDuration(0)).toBe("0s");
+    expect(formatElapsedDuration(14_400)).toBe("14s");
+    expect(formatElapsedDuration(68_000)).toBe("1m 08s");
+    expect(formatElapsedDuration(3_900_000)).toBe("1h 05m");
+
+    // Markdown parser tables, quotes, hr, code
+    const blocks = parseMarkdownBlocks(
+      [
+        "## Summary",
+        "",
+        "| Name | Status |",
+        "| :--- | ---: |",
+        "| A | Done |",
+        "",
+        "> Quoted note",
+        "",
+        "---",
+        "",
+        "```ts",
+        "const x = 1;",
+        "```",
+      ].join("\n"),
+    );
+    expect(blocks.map((b) => b.kind)).toEqual([
+      "heading",
+      "table",
+      "blockquote",
+      "hr",
+      "code",
+    ]);
+    const tableBlock = blocks[1];
+    expect(tableBlock?.kind === "table" && tableBlock.alignments).toEqual([
+      "left",
+      "right",
+    ]);
+  });
+
+  test("smart context lifecycle: one-shot selection/images, Pin retention, same-session dedupe, and arbitrary bot chat selection", async () => {
+    const sentCalls: Array<{
+      sessionId: string;
+      text: string;
+      ensureOpen?: boolean;
+    }> = [];
+    const savedLastSelected: Array<{
+      botName: string;
+      vaultRoot: string;
+      sessionId: string | null;
+    }> = [];
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life", agent: "antigravity" }],
+        defaultBot: "Life",
+      }),
+      openApp: async () => ({ ok: true }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [],
+      listBotChats: async () => [
+        {
+          id: "existing-home",
+          title: "Home Chat",
+          lastActivityAt: 1000,
+          home: true,
+          closed: false,
+        },
+        {
+          id: "existing-vault",
+          title: "Vault & notist",
+          lastActivityAt: 2000,
+          home: false,
+          closed: false,
+        },
+      ],
+      getLastSelectedSession: async () => "existing-home",
+      setLastSelectedSession: async (botName, vaultRoot, sessionId) => {
+        savedLastSelected.push({ botName, vaultRoot, sessionId });
+      },
+      createSession: async () => {
+        throw new Error("should not auto-create when existing chat selected");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId, text, options) => {
+        sentCalls.push({ sessionId, text, ensureOpen: options?.ensureOpen });
+        return { sessionId, requestId: "req-smart", state: "working" };
+      },
+      openInOrca: async () => {},
+      saveAttachment: async (input) => ({
+        id: "att-1",
+        path: "/tmp/orca-attachments/1-abc.png",
+        filename: "1-abc.png",
+        mime: input.mime || "image/png",
+        size: input.bytes.byteLength,
+        previewUrl: "celestite-file://orca-attachment/1-abc.png",
+      }),
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "node bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "node bridge.mjs",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({ api: () => mockApi });
+    ctrl.setVaultRoot("/vault/main");
+    await ctrl.refreshStatus();
+
+    // Auto-selected remembered session from listBotChats
+    expect(ctrl.activeSessionId()).toBe("existing-home");
+    expect(ctrl.botChats()).toHaveLength(2);
+
+    // 1. Live editor selection auto-syncs WITHOUT stealing focus
+    const initialFocusTick = ctrl.focusInputTick();
+    const selSnapshot = {
+      docId: "d1",
+      relPath: "notes/arch.md",
+      language: "markdown",
+      dirty: false,
+      readOnly: false,
+      cursor: { line: 12, column: 1 },
+      selections: [
+        {
+          startLine: 10,
+          startColumn: 1,
+          endLine: 12,
+          endColumn: 5,
+          text: "selected block",
+          isEmpty: false,
+        },
+      ],
+      totalLines: 50,
+      updatedAt: 1,
+    };
+    ctrl.syncFromActiveEditor(selSnapshot);
+    expect(ctrl.focusInputTick()).toBe(initialFocusTick);
+    expect(ctrl.chips().some((c) => c.kind === "selection")).toBe(true);
+
+    // Attach an image too
+    const savedAtt = await ctrl.addImageAttachment({
+      mime: "image/png",
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+    expect(savedAtt?.filename).toBe("1-abc.png");
+    expect(ctrl.attachments()).toHaveLength(1);
+
+    // Send turn 1: wakes existing chat (ensureOpen: true), includes context + image, then consumes BOTH
+    ctrl.setDraft("Explain this block");
+    expect(await ctrl.sendMessage()).toBe(true);
+    expect(sentCalls[0]?.sessionId).toBe("existing-home");
+    expect(sentCalls[0]?.ensureOpen).toBe(true);
+    expect(sentCalls[0]?.text).toContain("[Celestite Context]");
+    expect(sentCalls[0]?.text).toContain("selected block");
+    expect(sentCalls[0]?.text).toContain("[Attached Images]");
+    expect(ctrl.attachments()).toHaveLength(0);
+    expect(ctrl.chips().some((c) => c.kind === "selection")).toBe(false);
+
+    // 2. Same-session dedupe: collapse selection -> auto-file chip for unchanged notes/arch.md
+    ctrl.syncFromActiveEditor({ ...selSnapshot, selections: [] });
+    expect(ctrl.chips()).toHaveLength(1);
+    expect(ctrl.chips()[0]?.kind).toBe("file");
+    expect(ctrl.isAutoFileChipDeduped()).toBe(true);
+
+    // Send turn 2 on same unchanged file -> skips [Celestite Context] header!
+    ctrl.setDraft("Follow up question");
+    expect(await ctrl.sendMessage()).toBe(true);
+    expect(sentCalls[1]?.ensureOpen).toBeUndefined();
+    expect(sentCalls[1]?.text).toBe("Follow up question");
+
+    // 3. Changing dirty state re-sends context
+    ctrl.syncFromActiveEditor({
+      ...selSnapshot,
+      dirty: true,
+      selections: [],
+    });
+    expect(ctrl.isAutoFileChipDeduped()).toBe(false);
+    ctrl.setDraft("Check unsaved edit");
+    expect(await ctrl.sendMessage()).toBe(true);
+    expect(sentCalls[2]?.text).toContain("dirty: true");
+
+    // 4. Pinning a chip retains it across sends and tab switches
+    const fileChipId = ctrl.chips()[0]!.id;
+    ctrl.togglePinChip(fileChipId);
+    expect(ctrl.chips()[0]?.pinned).toBe(true);
+    // Switching editor to another file does not remove pinned chip
+    ctrl.syncFromActiveEditor({
+      ...selSnapshot,
+      docId: "d2",
+      relPath: "notes/other.md",
+      selections: [],
+    });
+    expect(ctrl.chips().some((c) => c.id === fileChipId && c.pinned)).toBe(
+      true,
+    );
+    ctrl.setDraft("Still about arch.md");
+    expect(await ctrl.sendMessage()).toBe(true);
+    expect(sentCalls[3]?.text).toContain("active_file: notes/arch.md");
+    expect(ctrl.chips().some((c) => c.id === fileChipId && c.pinned)).toBe(
+      true,
+    );
+
+    // 5. Switching to another bot chat persists lastSelected and sends context fresh for new session
+    await ctrl.selectSession("existing-vault");
+    expect(savedLastSelected[0]?.sessionId).toBe("existing-vault");
+    ctrl.setDraft("Hello new chat");
+    expect(await ctrl.sendMessage()).toBe(true);
+    expect(sentCalls[4]?.sessionId).toBe("existing-vault");
+    expect(sentCalls[4]?.ensureOpen).toBe(true);
+
+    // Direct pure helper check for resolvePushContextForSend & consumeOneShotChipsAfterSend
+    const resDedup = resolvePushContextForSend({
+      vaultRoot: "/v",
+      activeScope: "",
+      chips: [
+        {
+          id: "auto-file:a.md",
+          kind: "file",
+          label: "a.md",
+          relPath: "a.md",
+          language: "markdown",
+          dirty: false,
+          autoSynced: true,
+        },
+      ],
+      lastSentFileContext: {
+        vaultRoot: "/v",
+        activeScope: "",
+        targetPath: "a.md",
+        dirty: false,
+      },
+    });
+    expect(resDedup.deduped).toBe(true);
+    expect(resDedup.header).toBe("");
+
+    const remaining = consumeOneShotChipsAfterSend([
+      {
+        id: "sel:1",
+        kind: "selection",
+        label: "a.md L1",
+        relPath: "a.md",
+        language: null,
+        dirty: false,
+        startLine: 1,
+        endLine: 1,
+        text: "x",
+        charCount: 1,
+      },
+      {
+        id: "sel:pinned",
+        kind: "selection",
+        label: "b.md L2",
+        relPath: "b.md",
+        language: null,
+        dirty: false,
+        startLine: 2,
+        endLine: 2,
+        text: "y",
+        charCount: 1,
+        pinned: true,
+      },
+      {
+        id: "auto-file:a.md",
+        kind: "file",
+        label: "a.md",
+        relPath: "a.md",
+        language: null,
+        dirty: false,
+        autoSynced: true,
+      },
+      {
+        id: "diag:active",
+        kind: "diagnostics",
+        label: "1 err",
+        errors: 1,
+        warnings: 0,
+      },
+    ]);
+    expect(remaining.map((c) => c.id)).toEqual([
+      "sel:pinned",
+      "auto-file:a.md",
+    ]);
+
+    ctrl.dispose();
   });
 });

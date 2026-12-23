@@ -7,20 +7,43 @@ import {
   Show,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { OrcaChatMessage } from "@shared/orca";
-import { ExternalLinkIcon, PlusIcon, ResetIcon } from "../components/Icons";
+import type {
+  ActiveEditorSnapshot,
+  OrcaBotChatSummary,
+  OrcaChatMessage,
+  OrcaToolActivity,
+} from "@shared/orca";
+import { ORCA_ATTACHMENT_MIME_TO_EXT } from "@shared/orca";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  ImageIcon,
+  PinIcon,
+  PlusIcon,
+  ResetIcon,
+  SearchIcon,
+} from "../components/Icons";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
 import {
   extractSourceReferences,
+  filterAndSortBotChats,
+  formatElapsedDuration,
+  formatRelativeTime,
   parseInlineCodePathReference,
+  parseUserMessagePayload,
   resolveVaultRelativeFromHref,
   resolveWorkspacePathCandidates,
-  splitPushContextPrefix,
+  stripProtocolFromPreview,
   type DiagnosticsSnapshotForChip,
+  type OrcaContextChip,
   type ParsedSourceReference,
 } from "../orca/contextBuilder";
 import { getOrcaController, isNearBottom } from "../orca/controller";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
+import { parseMarkdownBlocks } from "../orca/markdown";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import type { TabManager } from "../workbench/tabs";
 
@@ -29,96 +52,15 @@ interface OrcaBotViewProps {
   tabs: TabManager;
 }
 
-type MarkdownBlock =
-  | { kind: "code"; lang: string; text: string }
-  | { kind: "heading"; level: number; text: string }
-  | { kind: "list"; ordered: boolean; items: string[] }
-  | { kind: "paragraph"; text: string };
-
-function parseMarkdownBlocks(source: string): MarkdownBlock[] {
-  const lines = source.split(/\r?\n/);
-  const blocks: MarkdownBlock[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (!line.trim()) {
-      i += 1;
-      continue;
-    }
-
-    const fenceMatch = /^```([^\s`]*)\s*$/.exec(line.trimStart());
-    if (fenceMatch) {
-      const lang = fenceMatch[1] ?? "";
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i]!.trimStart().startsWith("```")) {
-        codeLines.push(lines[i]!);
-        i += 1;
-      }
-      if (i < lines.length) i += 1;
-      blocks.push({ kind: "code", lang, text: codeLines.join("\n") });
-      continue;
-    }
-
-    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (headingMatch) {
-      blocks.push({
-        kind: "heading",
-        level: headingMatch[1]!.length,
-        text: headingMatch[2]!.trim(),
-      });
-      i += 1;
-      continue;
-    }
-
-    const unorderedMatch = /^\s*[-*+]\s+(.+)$/.exec(line);
-    if (unorderedMatch) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = /^\s*[-*+]\s+(.+)$/.exec(lines[i]!);
-        if (!m) break;
-        items.push(m[1]!);
-        i += 1;
-      }
-      blocks.push({ kind: "list", ordered: false, items });
-      continue;
-    }
-
-    const orderedMatch = /^\s*\d+[.)]\s+(.+)$/.exec(line);
-    if (orderedMatch) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = /^\s*\d+[.)]\s+(.+)$/.exec(lines[i]!);
-        if (!m) break;
-        items.push(m[1]!);
-        i += 1;
-      }
-      blocks.push({ kind: "list", ordered: true, items });
-      continue;
-    }
-
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i]!.trim() &&
-      !/^```/.test(lines[i]!.trimStart()) &&
-      !/^#{1,6}\s+/.test(lines[i]!) &&
-      !/^\s*[-*+]\s+/.test(lines[i]!) &&
-      !/^\s*\d+[.)]\s+/.test(lines[i]!)
-    ) {
-      paraLines.push(lines[i]!);
-      i += 1;
-    }
-    blocks.push({ kind: "paragraph", text: paraLines.join("\n") });
-  }
-
-  return blocks;
-}
-
 interface InlineMarkdownOptions {
   vaultRoot: string | null;
   onOpenReference?: (ref: ParsedSourceReference) => void;
+}
+
+function isSupportedImageFile(file: File): boolean {
+  const mime = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mime && mime in ORCA_ATTACHMENT_MIME_TO_EXT) return true;
+  return /\.(?:png|jpe?g|webp|gif)$/i.test(file.name);
 }
 
 function renderInlineMarkdown(
@@ -126,7 +68,8 @@ function renderInlineMarkdown(
   options: InlineMarkdownOptions,
 ): JSX.Element[] {
   const nodes: JSX.Element[] = [];
-  const tokenRe = /(\[[^\]]+\]\([^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  const tokenRe =
+    /(\[[^\]]+\]\([^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)/g;
   let lastIndex = 0;
 
   for (const match of text.matchAll(tokenRe)) {
@@ -204,6 +147,8 @@ function renderInlineMarkdown(
       }
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(<strong>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("~~") && token.endsWith("~~")) {
+      nodes.push(<del>{token.slice(2, -2)}</del>);
     } else if (token.startsWith("*") && token.endsWith("*")) {
       nodes.push(<em>{token.slice(1, -1)}</em>);
     } else {
@@ -219,6 +164,54 @@ function renderInlineMarkdown(
   return nodes;
 }
 
+function CodeBlock(props: { lang: string; text: string }) {
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(props.text).then(() => {
+      setCopied(true);
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyTimer = null;
+        setCopied(false);
+      }, 1_600);
+    });
+  };
+
+  onSettled(() => () => {
+    if (copyTimer) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
+
+  return (
+    <div class="orca-md-code-block">
+      <div class="orca-md-code-header">
+        <span class="orca-md-pre-lang">{props.lang || "code"}</span>
+        <button
+          type="button"
+          class={{
+            "orca-md-copy-btn": true,
+            "is-copied": copied(),
+          }}
+          title="Copy code"
+          onClick={handleCopy}
+        >
+          <Show when={copied()} fallback={<CopyIcon size={11} />}>
+            <CheckIcon size={11} />
+          </Show>
+          <span>{copied() ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+      <pre class="orca-md-pre">
+        <code>{props.text}</code>
+      </pre>
+    </div>
+  );
+}
+
 function MessageMarkdown(props: {
   text: string;
   vaultRoot: string | null;
@@ -229,23 +222,77 @@ function MessageMarkdown(props: {
     vaultRoot: props.vaultRoot,
     onOpenReference: props.onOpenReference,
   });
+
   return (
     <For each={blocks()}>
       {(block) => {
         if (block.kind === "code") {
-          return (
-            <pre class="orca-md-pre">
-              <Show when={block.lang}>
-                <span class="orca-md-pre-lang">{block.lang}</span>
-              </Show>
-              <code>{block.text}</code>
-            </pre>
-          );
+          return <CodeBlock lang={block.lang} text={block.text} />;
         }
         if (block.kind === "heading") {
+          const level = Math.min(4, Math.max(1, block.level));
           return (
-            <div class="orca-md-h">
+            <div class={`orca-md-h is-h${level}`}>
               {renderInlineMarkdown(block.text, inlineOpts())}
+            </div>
+          );
+        }
+        if (block.kind === "hr") {
+          return <hr class="orca-md-hr" />;
+        }
+        if (block.kind === "blockquote") {
+          return (
+            <blockquote class="orca-md-quote">
+              <For each={block.lines}>
+                {(line) => (
+                  <p class="orca-md-p">
+                    {renderInlineMarkdown(line, inlineOpts())}
+                  </p>
+                )}
+              </For>
+            </blockquote>
+          );
+        }
+        if (block.kind === "table") {
+          return (
+            <div class="orca-md-table-wrap">
+              <table class="orca-md-table">
+                <thead>
+                  <tr>
+                    <For each={block.headers}>
+                      {(cell, idx) => (
+                        <th
+                          style={{
+                            "text-align": block.alignments[idx()] ?? undefined,
+                          }}
+                        >
+                          {renderInlineMarkdown(cell, inlineOpts())}
+                        </th>
+                      )}
+                    </For>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={block.rows}>
+                    {(row) => (
+                      <tr>
+                        <For each={row}>
+                          {(cell, idx) => (
+                            <td
+                              style={{
+                                "text-align":
+                                  block.alignments[idx()] ?? undefined,
+                              }}
+                            >
+                              {renderInlineMarkdown(cell, inlineOpts())}
+                            </td>
+                          )}
+                        </For>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
             </div>
           );
         }
@@ -279,13 +326,19 @@ function MessageRow(props: {
   botName: string;
   vaultRoot: string | null;
   onOpenReference: (ref: ParsedSourceReference) => void;
+  onPreviewImage: (src: string, alt: string) => void;
 }) {
   const [contextExpanded, setContextExpanded] = createSignal(false);
 
   const parsedUser = createMemo(() =>
     props.message.role === "user"
-      ? splitPushContextPrefix(props.message.text)
-      : { contextBlock: null, contextBadge: null, body: props.message.text },
+      ? parseUserMessagePayload(props.message.text)
+      : {
+          contextBlock: null,
+          contextBadge: null,
+          attachedImages: [],
+          body: props.message.text,
+        },
   );
 
   const refs = createMemo(() =>
@@ -330,15 +383,51 @@ function MessageRow(props: {
       </Show>
 
       <div class="orca-msg-bubble">
-        <MessageMarkdown
-          text={parsedUser().body}
-          vaultRoot={props.vaultRoot}
-          onOpenReference={
-            props.message.role === "assistant"
-              ? props.onOpenReference
-              : undefined
-          }
-        />
+        <Show when={parsedUser().attachedImages.length > 0}>
+          <div class="orca-msg-images">
+            <For each={parsedUser().attachedImages}>
+              {(img) => (
+                <Show
+                  when={img.previewUrl}
+                  fallback={
+                    <span class="orca-msg-image-fallback" title={img.path}>
+                      <ImageIcon size={12} />
+                      <span>{img.filename}</span>
+                    </span>
+                  }
+                >
+                  {(url) => (
+                    <button
+                      type="button"
+                      class="orca-msg-image-thumb-btn"
+                      title={img.filename}
+                      onClick={() => props.onPreviewImage(url(), img.filename)}
+                    >
+                      <img
+                        class="orca-msg-image-thumb"
+                        src={url()}
+                        alt={img.filename}
+                        loading="lazy"
+                      />
+                    </button>
+                  )}
+                </Show>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={parsedUser().body.trim().length > 0}>
+          <MessageMarkdown
+            text={parsedUser().body}
+            vaultRoot={props.vaultRoot}
+            onOpenReference={
+              props.message.role === "assistant"
+                ? props.onOpenReference
+                : undefined
+            }
+          />
+        </Show>
       </div>
 
       <Show when={refs().length > 0}>
@@ -358,6 +447,384 @@ function MessageRow(props: {
               </button>
             )}
           </For>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function WorkingStatusCard(props: {
+  botName: string;
+  workingSource: "idle" | "local" | "background";
+  startedAt: number | null;
+  tools: readonly OrcaToolActivity[];
+  stageSummary: string | null;
+  hasSession: boolean;
+  onOpenInOrca: () => void;
+}) {
+  const [stepsExpanded, setStepsExpanded] = createSignal(false);
+  const [nowMs, setNowMs] = createSignal(Date.now());
+
+  onSettled(() => {
+    setNowMs(Date.now());
+    const id = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(id);
+  });
+
+  const elapsedLabel = createMemo(() => {
+    const start = props.startedAt;
+    if (!start) return "0s";
+    return formatElapsedDuration(nowMs() - start);
+  });
+
+  const toolSummaryText = createMemo(() => {
+    const list = props.tools;
+    if (list.length === 0) return "";
+    const running = [...list]
+      .reverse()
+      .find((t) => t.state.toLowerCase() === "running");
+    const latest = running ?? list[list.length - 1]!;
+    const countLabel = `${list.length} ${list.length === 1 ? "step" : "steps"}`;
+    if (running) {
+      return `${countLabel} · running ${running.name}`;
+    }
+    return `${countLabel} · ${latest.name}`;
+  });
+
+  return (
+    <div class="orca-msg is-assistant orca-working-msg" role="status">
+      <div class="orca-working-card">
+        <div class="orca-working-header">
+          <span class="orca-working-main">
+            <span class="orca-breathing-dot" aria-hidden="true" />
+            <span class="orca-working-title">
+              {props.workingSource === "background"
+                ? `${props.botName} is working in background`
+                : `${props.botName} is working`}
+            </span>
+            <span class="orca-working-timer">{elapsedLabel()}</span>
+          </span>
+          <Show when={props.hasSession}>
+            <button
+              type="button"
+              class="orca-status-link"
+              onClick={props.onOpenInOrca}
+            >
+              Open in Orca
+            </button>
+          </Show>
+        </div>
+
+        <Show when={props.stageSummary}>
+          {(stage) => (
+            <div class="orca-working-stage" title={stage()}>
+              {stage()}
+            </div>
+          )}
+        </Show>
+
+        <Show when={props.tools.length > 0}>
+          <div class="orca-steps-box">
+            <button
+              type="button"
+              class="orca-steps-toggle"
+              aria-expanded={stepsExpanded() ? "true" : "false"}
+              onClick={() => setStepsExpanded((prev) => !prev)}
+            >
+              <Show
+                when={stepsExpanded()}
+                fallback={<ChevronRightIcon size={11} />}
+              >
+                <ChevronDownIcon size={11} />
+              </Show>
+              <span class="orca-steps-summary">{toolSummaryText()}</span>
+            </button>
+
+            <Show when={stepsExpanded()}>
+              <div class="orca-steps-list">
+                <For each={props.tools}>
+                  {(step) => {
+                    const isRunning = () =>
+                      step.state.toLowerCase() === "running";
+                    const isError = () =>
+                      step.state.toLowerCase() === "error" ||
+                      step.state.toLowerCase() === "failed";
+                    return (
+                      <div class="orca-step-row">
+                        <span
+                          class={{
+                            "orca-step-state": true,
+                            "is-running": isRunning(),
+                            "is-error": isError(),
+                            "is-done": !isRunning() && !isError(),
+                          }}
+                          title={step.state}
+                        />
+                        <span class="orca-step-name">{step.name}</span>
+                        <Show when={step.detail}>
+                          {(detail) => (
+                            <span class="orca-step-detail" title={detail()}>
+                              {detail()}
+                            </span>
+                          )}
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+function ChatPickerPopover(props: {
+  chats: readonly OrcaBotChatSummary[];
+  activeSessionId: string | null;
+  lastSelectedSessionId: string | null;
+  localSessionIds: ReadonlySet<string>;
+  loading: boolean;
+  disabled: boolean;
+  working: boolean;
+  canCreate: boolean;
+  onOpen: () => void;
+  onSelect: (sessionId: string) => void;
+  onCreateNew: () => void;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [highlightIdx, setHighlightIdx] = createSignal(0);
+  let rootEl: HTMLDivElement | undefined;
+  let searchEl: HTMLInputElement | undefined;
+
+  const activeChat = createMemo(() =>
+    props.chats.find((c) => c.id === props.activeSessionId),
+  );
+
+  const filteredChats = createMemo(() =>
+    filterAndSortBotChats(props.chats, query()),
+  );
+
+  const closePicker = () => {
+    setOpen(false);
+    setQuery("");
+    setHighlightIdx(0);
+  };
+
+  const togglePicker = () => {
+    if (props.disabled) return;
+    if (open()) {
+      closePicker();
+      return;
+    }
+    setOpen(true);
+    setHighlightIdx(0);
+    props.onOpen();
+    queueMicrotask(() => {
+      searchEl?.focus();
+    });
+  };
+
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (!isOpen) return;
+      const handlePointerDown = (e: MouseEvent) => {
+        if (rootEl && !rootEl.contains(e.target as Node)) {
+          closePicker();
+        }
+      };
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closePicker();
+        }
+      };
+      document.addEventListener("mousedown", handlePointerDown);
+      document.addEventListener("keydown", handleKeyDown);
+      return () => {
+        document.removeEventListener("mousedown", handlePointerDown);
+        document.removeEventListener("keydown", handleKeyDown);
+      };
+    },
+  );
+
+  createEffect(
+    () => filteredChats().length,
+    (len) => {
+      if (highlightIdx() >= len) {
+        setHighlightIdx(Math.max(0, len - 1));
+      }
+    },
+  );
+
+  const handleSearchKeyDown = (e: KeyboardEvent) => {
+    const list = filteredChats();
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (list.length > 0) {
+        setHighlightIdx((idx) => (idx + 1) % list.length);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.length > 0) {
+        setHighlightIdx((idx) => (idx - 1 + list.length) % list.length);
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = list[highlightIdx()];
+      if (target) {
+        props.onSelect(target.id);
+        closePicker();
+      }
+    }
+  };
+
+  return (
+    <div
+      ref={(el) => {
+        rootEl = el;
+      }}
+      class="orca-chat-picker"
+    >
+      <button
+        type="button"
+        class={{
+          "orca-chat-trigger": true,
+          "is-open": open(),
+        }}
+        disabled={props.disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open() ? "true" : "false"}
+        title={activeChat()?.title ?? "Select conversation"}
+        onClick={togglePicker}
+      >
+        <Show when={props.working}>
+          <span class="orca-toolbar-pulse" aria-hidden="true" />
+        </Show>
+        <span class="orca-chat-trigger-title">
+          {activeChat()?.title ?? "New conversation"}
+        </span>
+        <Show when={activeChat()?.home}>
+          <span class="orca-chat-pill">Home</span>
+        </Show>
+        <ChevronDownIcon size={11} />
+      </button>
+
+      <Show when={open()}>
+        <div class="orca-chat-popover" role="listbox">
+          <div class="orca-chat-search-row">
+            <SearchIcon size={12} />
+            <input
+              ref={(el) => {
+                searchEl = el;
+              }}
+              type="text"
+              class="orca-chat-search-input"
+              placeholder="Filter conversations…"
+              value={query()}
+              onInput={(e) => {
+                setQuery(e.currentTarget.value);
+                setHighlightIdx(0);
+              }}
+              onKeyDown={handleSearchKeyDown}
+            />
+          </div>
+
+          <Show when={props.canCreate}>
+            <button
+              type="button"
+              class="orca-chat-new-row"
+              onClick={() => {
+                closePicker();
+                props.onCreateNew();
+              }}
+            >
+              <PlusIcon size={12} />
+              <span>New conversation</span>
+            </button>
+          </Show>
+
+          <div class="orca-chat-list">
+            <Show
+              when={filteredChats().length > 0}
+              fallback={
+                <div class="orca-chat-empty">
+                  {props.loading
+                    ? "Loading conversations…"
+                    : query().trim()
+                      ? "No matching conversations"
+                      : "No active conversations yet"}
+                </div>
+              }
+            >
+              <For each={filteredChats()}>
+                {(chat, idx) => {
+                  const isActive = () => chat.id === props.activeSessionId;
+                  const isLast = () =>
+                    chat.id === props.lastSelectedSessionId && !isActive();
+                  const isLocal = () => props.localSessionIds.has(chat.id);
+                  const preview = createMemo(() =>
+                    stripProtocolFromPreview(chat.lastSaid || chat.lastAsked),
+                  );
+                  const timeLabel = createMemo(() =>
+                    formatRelativeTime(chat.lastActivityAt),
+                  );
+
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isActive() ? "true" : "false"}
+                      class={{
+                        "orca-chat-option": true,
+                        "is-selected": isActive(),
+                        "is-highlighted": idx() === highlightIdx(),
+                      }}
+                      onMouseEnter={() => setHighlightIdx(idx())}
+                      onClick={() => {
+                        props.onSelect(chat.id);
+                        closePicker();
+                      }}
+                    >
+                      <div class="orca-chat-option-top">
+                        <span class="orca-chat-option-title" title={chat.title}>
+                          {chat.title}
+                        </span>
+                        <span class="orca-chat-option-meta">
+                          <Show when={chat.home}>
+                            <span class="orca-chat-pill">Home</span>
+                          </Show>
+                          <Show when={isLast()}>
+                            <span class="orca-chat-pill">Last</span>
+                          </Show>
+                          <Show when={isLocal() && !chat.home && !isLast()}>
+                            <span class="orca-chat-pill">Vault</span>
+                          </Show>
+                          <Show when={timeLabel()}>
+                            {(t) => <span class="orca-chat-time">{t()}</span>}
+                          </Show>
+                          <Show when={isActive()}>
+                            <CheckIcon size={11} />
+                          </Show>
+                        </span>
+                      </div>
+                      <Show when={preview()}>
+                        {(p) => (
+                          <div class="orca-chat-option-preview">{p()}</div>
+                        )}
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
         </div>
       </Show>
     </div>
@@ -402,6 +869,12 @@ export function buildDiagnosticsChipForActiveDoc(
 
 export function OrcaBotView(props: OrcaBotViewProps) {
   const controller = getOrcaController();
+  const [dragOverComposer, setDragOverComposer] = createSignal(false);
+  const [lightboxImage, setLightboxImage] = createSignal<{
+    src: string;
+    alt: string;
+  } | null>(null);
+  let dragDepth = 0;
   let messagesEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
   let stickToBottom = true;
@@ -426,13 +899,20 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     const handleVisibilityChange = () => {
       controller.setPageVisible(document.visibilityState !== "hidden");
     };
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && lightboxImage()) {
+        setLightboxImage(null);
+      }
+    };
 
     window.addEventListener("focus", handleWindowFocus);
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("keydown", handleGlobalKeyDown);
 
     return () => {
       window.removeEventListener("focus", handleWindowFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener("keydown", handleGlobalKeyDown);
       controller.setViewActive(false);
     };
   });
@@ -443,6 +923,32 @@ export function OrcaBotView(props: OrcaBotViewProps) {
       controller.setVaultRoot(root);
     },
     { defer: true },
+  );
+
+  // Non-focus-stealing live sync of active editor file and selection
+  createEffect(
+    () => {
+      const snap = activeEditorSnapshot();
+      if (snap && snap.relPath) return snap;
+      const activeDoc = props.tabs.activeDoc();
+      if (!activeDoc) return null;
+      const fallbackSnap: ActiveEditorSnapshot = {
+        docId: activeDoc.id,
+        relPath: getDocPath(activeDoc),
+        virtualUri: activeDoc.virtualUri ?? null,
+        language: null,
+        dirty: activeDoc.loaded && activeDoc.content !== activeDoc.savedContent,
+        readOnly: Boolean(activeDoc.readOnly || activeDoc.virtualUri),
+        cursor: null,
+        selections: [],
+        totalLines: 0,
+        updatedAt: 0,
+      };
+      return fallbackSnap;
+    },
+    (snap) => {
+      controller.syncFromActiveEditor(snap);
+    },
   );
 
   createEffect(
@@ -472,6 +978,8 @@ export function OrcaBotView(props: OrcaBotViewProps) {
         count: msgs.length,
         lastKey: last ? `${last.id}:${last.text.length}` : "",
         working: controller.working(),
+        toolsCount: controller.activeTools().length,
+        stage: controller.stageSummary() ?? "",
       };
     },
     () => {
@@ -487,15 +995,18 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     return [{ name: controller.selectedBot() }];
   });
 
+  const localSessionIds = createMemo(
+    () => new Set(controller.sessions().map((s) => s.sessionId)),
+  );
+
   const isRunning = () => Boolean(controller.status()?.running);
 
-  const activeToolSummary = createMemo(() => {
-    const tools = controller.activeTools();
-    if (tools.length === 0) return null;
-    const running = [...tools].reverse().find((t) => t.state === "running");
-    const chosen = running ?? tools[tools.length - 1]!;
-    return chosen.name;
-  });
+  const canSend = () =>
+    Boolean(controller.draft().trim()) || controller.attachments().length > 0;
+
+  const autoFileDeduped = createMemo(() =>
+    controller.isAutoFileChipDeduped(props.workspace.activeScopePath()),
+  );
 
   const handleOpenReference = (ref: ParsedSourceReference) => {
     const lineZero = Math.max(0, ref.line - 1);
@@ -567,6 +1078,83 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     }
   };
 
+  const ingestImageFiles = async (files: readonly File[]) => {
+    for (const file of files) {
+      if (!isSupportedImageFile(file)) continue;
+      const buf = await file.arrayBuffer();
+      await controller.addImageAttachment({
+        mime: file.type,
+        name: file.name,
+        bytes: new Uint8Array(buf),
+      });
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+    const imageFiles: File[] = [];
+    if (clipboard.items) {
+      for (const item of Array.from(clipboard.items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const f = item.getAsFile();
+          if (f && isSupportedImageFile(f)) {
+            imageFiles.push(f);
+          }
+        }
+      }
+    }
+    if (imageFiles.length === 0 && clipboard.files) {
+      for (const f of Array.from(clipboard.files)) {
+        if (isSupportedImageFile(f)) {
+          imageFiles.push(f);
+        }
+      }
+    }
+    if (imageFiles.length === 0) return;
+
+    const plainText = clipboard.getData("text/plain");
+    if (!plainText) {
+      e.preventDefault();
+    }
+    void ingestImageFiles(imageFiles);
+  };
+
+  const handleComposerDragEnter = (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepth += 1;
+    setDragOverComposer(true);
+  };
+
+  const handleComposerDragOver = (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleComposerDragLeave = (e: DragEvent) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      setDragOverComposer(false);
+    }
+  };
+
+  const handleComposerDrop = (e: DragEvent) => {
+    if (!e.dataTransfer?.files || e.dataTransfer.files.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepth = 0;
+    setDragOverComposer(false);
+    const imageFiles = Array.from(e.dataTransfer.files).filter(
+      isSupportedImageFile,
+    );
+    if (imageFiles.length > 0) {
+      void ingestImageFiles(imageFiles);
+    }
+  };
+
   const handleMcpToggle = () => {
     const res = controller.botResolution();
     if (res?.mcpRegistered && res.mcpMatchesCurrentBridge) {
@@ -577,6 +1165,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   };
 
   const handleSend = (now = false) => {
+    if (!canSend()) return;
     stickToBottom = true;
     void controller.sendMessage({
       now,
@@ -611,6 +1200,21 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     return `Connect Celestite MCP bridge to ${res.botName} (enables unsaved buffer, LSP & Notist inspection)`;
   };
 
+  const chipTooltip = (chip: OrcaContextChip): string => {
+    if (chip.pinned) {
+      return `${chip.label} (pinned across turns)`;
+    }
+    if (chip.kind === "file" && chip.autoSynced) {
+      return autoFileDeduped()
+        ? `${chip.label} (already shared in this chat — won't repeat unless changed)`
+        : `${chip.label} (following active editor file)`;
+    }
+    if (chip.kind === "selection") {
+      return `${chip.label} (one-shot — clears automatically after send)`;
+    }
+    return `${chip.label} (clears after send unless pinned)`;
+  };
+
   return (
     <div class="orca-view">
       <div class="orca-toolbar">
@@ -626,26 +1230,19 @@ export function OrcaBotView(props: OrcaBotViewProps) {
           </For>
         </select>
 
-        <select
-          class="orca-select orca-session-select"
-          aria-label="Select conversation"
-          value={controller.activeSessionId() ?? ""}
-          disabled={!isRunning() || controller.sessions().length === 0}
-          onChange={(e) => {
-            if (e.currentTarget.value) {
-              void controller.selectSession(e.currentTarget.value);
-            }
-          }}
-        >
-          <Show
-            when={controller.sessions().length > 0}
-            fallback={<option value="">New conversation</option>}
-          >
-            <For each={controller.sessions()}>
-              {(sess) => <option value={sess.sessionId}>{sess.title}</option>}
-            </For>
-          </Show>
-        </select>
+        <ChatPickerPopover
+          chats={controller.botChats()}
+          activeSessionId={controller.activeSessionId()}
+          lastSelectedSessionId={controller.lastSelectedSessionId()}
+          localSessionIds={localSessionIds()}
+          loading={controller.loadingChats()}
+          disabled={!isRunning()}
+          working={controller.working()}
+          canCreate={Boolean(props.workspace.rootPath())}
+          onOpen={() => void controller.refreshBotChats()}
+          onSelect={(sid) => void controller.selectSession(sid)}
+          onCreateNew={() => void controller.createNewSession()}
+        />
 
         <button
           type="button"
@@ -786,7 +1383,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
           }}
         >
           <Show
-            when={controller.messages().length > 0}
+            when={controller.messages().length > 0 || controller.working()}
             fallback={
               <div class="orca-empty">
                 <div class="orca-empty-title">
@@ -795,8 +1392,8 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                     : `Chat with ${controller.selectedBot()}`}
                 </div>
                 <div>
-                  Press Mod+Shift+L in any editor to attach your selection, or
-                  ask a question below.
+                  Select text in any editor to attach it automatically, paste a
+                  screenshot, or ask a question below.
                 </div>
               </div>
             }
@@ -808,58 +1405,146 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                   botName={controller.selectedBot()}
                   vaultRoot={props.workspace.rootPath()}
                   onOpenReference={handleOpenReference}
+                  onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
                 />
               )}
             </For>
+
+            <Show when={controller.working()}>
+              <WorkingStatusCard
+                botName={controller.selectedBot()}
+                workingSource={controller.workingSource()}
+                startedAt={controller.workingStartedAt()}
+                tools={controller.activeTools()}
+                stageSummary={controller.stageSummary()}
+                hasSession={Boolean(controller.activeSessionId())}
+                onOpenInOrca={() => void controller.openInOrca()}
+              />
+            </Show>
           </Show>
         </div>
 
-        <Show when={controller.working()}>
-          <div class="orca-status-strip" role="status">
-            <span class="orca-status-strip-main">
-              <span class="orca-status-dot" />
-              <span>
-                {controller.workingSource() === "background"
-                  ? `${controller.selectedBot()} is working in background…`
-                  : `${controller.selectedBot()} is working…`}
-                <Show when={activeToolSummary()}>
-                  {(tool) => <> · {tool()}</>}
-                </Show>
-              </span>
-            </span>
-            <Show when={controller.activeSessionId()}>
-              <button
-                type="button"
-                class="orca-status-link"
-                onClick={() => void controller.openInOrca()}
-              >
-                Open in Orca
-              </button>
-            </Show>
-          </div>
-        </Show>
+        <div
+          class={{
+            "orca-composer": true,
+            "is-drag-over": dragOverComposer(),
+          }}
+          onDragEnter={handleComposerDragEnter}
+          onDragOver={handleComposerDragOver}
+          onDragLeave={handleComposerDragLeave}
+          onDrop={handleComposerDrop}
+        >
+          <Show when={controller.attachments().length > 0}>
+            <div class="orca-attachments-row">
+              <For each={controller.attachments()}>
+                {(att) => (
+                  <div class="orca-attachment-chip" title={att.filename}>
+                    <button
+                      type="button"
+                      class="orca-attachment-thumb-btn"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: att.previewUrl,
+                          alt: att.filename,
+                        })
+                      }
+                    >
+                      <img
+                        class="orca-attachment-thumb"
+                        src={att.previewUrl}
+                        alt={att.filename}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      class="orca-attachment-remove"
+                      aria-label={`Remove ${att.filename}`}
+                      title="Remove image"
+                      onClick={() => controller.removeAttachment(att.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
 
-        <div class="orca-composer">
           <div class="orca-chips-row">
             <For each={controller.chips()}>
-              {(chip) => (
-                <span class="orca-chip" title={chip.label}>
-                  <span class="orca-chip-label">{chip.label}</span>
-                  <button
-                    type="button"
-                    class="orca-chip-remove"
-                    aria-label={`Remove ${chip.label}`}
-                    onClick={() => controller.removeChip(chip.id)}
+              {(chip) => {
+                const isAutoFile = () =>
+                  chip.kind === "file" &&
+                  Boolean(chip.autoSynced) &&
+                  !chip.pinned;
+                const isDeduped = () => isAutoFile() && autoFileDeduped();
+                return (
+                  <span
+                    class={{
+                      "orca-chip": true,
+                      "is-pinned": Boolean(chip.pinned),
+                      "is-selection": chip.kind === "selection",
+                      "is-auto-file": isAutoFile(),
+                      "is-deduped": isDeduped(),
+                    }}
+                    title={chipTooltip(chip)}
                   >
-                    ×
-                  </button>
-                </span>
-              )}
+                    <span class="orca-chip-label">{chip.label}</span>
+                    <button
+                      type="button"
+                      class={{
+                        "orca-chip-pin": true,
+                        "is-pinned": Boolean(chip.pinned),
+                      }}
+                      aria-label={
+                        chip.pinned
+                          ? `Unpin ${chip.label}`
+                          : `Pin ${chip.label} across turns`
+                      }
+                      title={
+                        chip.pinned
+                          ? "Unpin (return to automatic lifecycle)"
+                          : "Pin across turns"
+                      }
+                      onClick={() => controller.togglePinChip(chip.id)}
+                    >
+                      <PinIcon size={10} filled={Boolean(chip.pinned)} />
+                    </button>
+                    <button
+                      type="button"
+                      class="orca-chip-remove"
+                      aria-label={
+                        isAutoFile()
+                          ? `Stop following ${chip.label}`
+                          : `Remove ${chip.label}`
+                      }
+                      title={
+                        isAutoFile() ? "Stop following active file" : "Remove"
+                      }
+                      onClick={() => controller.removeChip(chip.id)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              }}
             </For>
+
+            <Show when={!controller.followActiveFile()}>
+              <button
+                type="button"
+                class="orca-chip-add"
+                title="Resume following the active editor file"
+                onClick={() => controller.setFollowActiveFile(true)}
+              >
+                Follow file
+              </button>
+            </Show>
+
             <button
               type="button"
               class="orca-chip-add"
-              title="Attach current editor file or selection"
+              title="Attach current editor file, selection, or diagnostics"
               onClick={handleAttachCurrentContext}
             >
               + Context
@@ -878,11 +1563,25 @@ export function OrcaBotView(props: OrcaBotViewProps) {
             }
             value={controller.draft()}
             onInput={(e) => controller.setDraft(e.currentTarget.value)}
+            onPaste={handlePaste}
             onKeyDown={handleKeyDown}
           />
 
           <div class="orca-composer-footer">
-            <span class="orca-composer-hint">Enter to send</span>
+            <div class="orca-composer-tools">
+              <button
+                type="button"
+                class="orca-icon-btn orca-attach-img-btn"
+                title="Attach image (or paste / drop)"
+                aria-label="Attach image"
+                onClick={() => void controller.pickImageAttachments()}
+              >
+                <ImageIcon size={14} />
+              </button>
+              <span class="orca-composer-hint">
+                Enter to send · Paste image
+              </span>
+            </div>
             <div class="orca-composer-actions">
               <Show
                 when={controller.working()}
@@ -890,7 +1589,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                   <button
                     type="button"
                     class="orca-btn is-primary"
-                    disabled={!controller.draft().trim()}
+                    disabled={!canSend()}
                     onClick={() => handleSend(false)}
                   >
                     Send
@@ -900,7 +1599,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 <button
                   type="button"
                   class="orca-btn"
-                  disabled={!controller.draft().trim()}
+                  disabled={!canSend()}
                   title="Queue after current turn"
                   onClick={() => handleSend(false)}
                 >
@@ -909,7 +1608,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 <button
                   type="button"
                   class="orca-btn is-primary"
-                  disabled={!controller.draft().trim()}
+                  disabled={!canSend()}
                   title="Send immediately with --now to steer current turn"
                   onClick={() => handleSend(true)}
                 >
@@ -919,6 +1618,24 @@ export function OrcaBotView(props: OrcaBotViewProps) {
             </div>
           </div>
         </div>
+      </Show>
+
+      <Show when={lightboxImage()}>
+        {(img) => (
+          <div
+            class="orca-lightbox"
+            role="dialog"
+            aria-label={img().alt}
+            onClick={() => setLightboxImage(null)}
+          >
+            <img
+              class="orca-lightbox-img"
+              src={img().src}
+              alt={img().alt}
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>
+        )}
       </Show>
     </div>
   );

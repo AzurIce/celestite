@@ -1,4 +1,8 @@
-import type { ActiveEditorSnapshot } from "@shared/orca";
+import type {
+  ActiveEditorSnapshot,
+  OrcaBotChatSummary,
+  OrcaSavedAttachment,
+} from "@shared/orca";
 
 export const MAX_SELECTION_LINES = 120;
 export const MAX_SELECTION_BYTES = 6 * 1024;
@@ -17,6 +21,9 @@ export interface SelectionContextChip {
   cursorColumn?: number;
   text: string;
   charCount: number;
+  pinned?: boolean;
+  autoSynced?: boolean;
+  selectionSignature?: string;
 }
 
 export interface FileContextChip {
@@ -29,6 +36,8 @@ export interface FileContextChip {
   dirty: boolean;
   cursorLine?: number;
   cursorColumn?: number;
+  pinned?: boolean;
+  autoSynced?: boolean;
 }
 
 export interface DiagnosticsContextChip {
@@ -38,10 +47,31 @@ export interface DiagnosticsContextChip {
   errors: number;
   warnings: number;
   nearestSummary?: string;
+  pinned?: boolean;
 }
 
 export type OrcaContextChip =
   SelectionContextChip | FileContextChip | DiagnosticsContextChip;
+
+export interface SentFileContextFingerprint {
+  vaultRoot: string;
+  activeScope: string;
+  targetPath: string;
+  dirty: boolean;
+}
+
+export interface ParsedAttachedImage {
+  path: string;
+  filename: string;
+  previewUrl: string | null;
+}
+
+export interface ParsedUserMessagePayload {
+  contextBlock: string | null;
+  contextBadge: string | null;
+  attachedImages: ParsedAttachedImage[];
+  body: string;
+}
 
 export interface DiagnosticsSnapshotForChip {
   errors: number;
@@ -99,8 +129,84 @@ export function truncateSelectionText(
 }
 
 function basenameOf(relPath: string): string {
-  const idx = relPath.lastIndexOf("/");
-  return idx === -1 ? relPath : relPath.slice(idx + 1);
+  const normalized = relPath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx === -1 ? normalized : normalized.slice(idx + 1);
+}
+
+export function computeSelectionSignature(
+  snapshot: ActiveEditorSnapshot | null,
+): string | null {
+  if (!snapshot || !snapshot.relPath) return null;
+  const nonEmpty = snapshot.selections.filter(
+    (s) => !s.isEmpty && s.text.length > 0,
+  );
+  if (nonEmpty.length === 0) return null;
+  const target = snapshot.virtualUri || snapshot.relPath;
+  const parts = nonEmpty.map(
+    (s) =>
+      `${s.startLine}:${s.startColumn}-${s.endLine}:${s.endColumn}:${s.text.length}:${s.text.slice(0, 24)}`,
+  );
+  return `${target}|${parts.join("|")}`;
+}
+
+export function createAutoFileChipFromEditor(
+  snapshot: ActiveEditorSnapshot | null,
+): FileContextChip | null {
+  if (!snapshot || !snapshot.relPath) return null;
+  const fileName = basenameOf(snapshot.relPath);
+  const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
+  return {
+    id: `auto-file:${snapshot.virtualUri || snapshot.relPath}`,
+    kind: "file",
+    label: `${fileName}${dirtySuffix}`,
+    relPath: snapshot.relPath,
+    virtualUri: snapshot.virtualUri,
+    language: snapshot.language,
+    dirty: snapshot.dirty,
+    cursorLine: snapshot.cursor?.line,
+    cursorColumn: snapshot.cursor?.column,
+    autoSynced: true,
+    pinned: false,
+  };
+}
+
+export function createAutoSelectionChipFromEditor(
+  snapshot: ActiveEditorSnapshot | null,
+): SelectionContextChip | null {
+  if (!snapshot || !snapshot.relPath) return null;
+  const nonEmpty = snapshot.selections.filter(
+    (s) => !s.isEmpty && s.text.length > 0,
+  );
+  if (nonEmpty.length === 0) return null;
+  const first = nonEmpty[0]!;
+  const last = nonEmpty[nonEmpty.length - 1]!;
+  const combinedText = nonEmpty.map((s) => s.text).join("\n---\n");
+  const fileName = basenameOf(snapshot.relPath);
+  const rangeLabel =
+    first.startLine === last.endLine
+      ? `L${first.startLine}`
+      : `L${first.startLine}-${last.endLine}`;
+  const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
+  const sig = computeSelectionSignature(snapshot) ?? undefined;
+  return {
+    id: `auto-sel:${snapshot.relPath}:${first.startLine}:${last.endLine}`,
+    kind: "selection",
+    label: `${fileName} ${rangeLabel}${dirtySuffix}`,
+    relPath: snapshot.relPath,
+    virtualUri: snapshot.virtualUri,
+    language: snapshot.language,
+    dirty: snapshot.dirty,
+    startLine: first.startLine,
+    endLine: last.endLine,
+    cursorLine: snapshot.cursor?.line,
+    cursorColumn: snapshot.cursor?.column,
+    text: combinedText,
+    charCount: combinedText.length,
+    autoSynced: true,
+    pinned: false,
+    selectionSignature: sig,
+  };
 }
 
 export function createChipsFromEditor(
@@ -186,6 +292,113 @@ export interface BuildPushContextOptions {
 
 const CONTEXT_FOOTER_LINE =
   "(Use `celestite_*` MCP tools to inspect unsaved buffers, LSP symbols/references, or Notist AST/IR.)";
+
+export const ATTACHED_IMAGES_HEADER = "[Attached Images]";
+export const ATTACHED_IMAGES_FOOTER =
+  "(Please inspect attached image file(s) with read_file.)";
+
+export function buildAttachedImagesBlock(
+  attachments: readonly Pick<OrcaSavedAttachment, "path">[],
+): string {
+  if (attachments.length === 0) return "";
+  const lines = [
+    ATTACHED_IMAGES_HEADER,
+    ...attachments.map((att) => `- ${att.path}`),
+    ATTACHED_IMAGES_FOOTER,
+  ];
+  return lines.join("\n");
+}
+
+export interface ResolvePushContextOptions extends BuildPushContextOptions {
+  lastSentFileContext?: SentFileContextFingerprint | null;
+}
+
+export interface ResolvePushContextResult {
+  header: string;
+  deduped: boolean;
+  nextFingerprint: SentFileContextFingerprint | null;
+}
+
+export function isSameFileContextFingerprint(
+  a: SentFileContextFingerprint | null | undefined,
+  b: SentFileContextFingerprint | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.vaultRoot === b.vaultRoot &&
+    a.activeScope === b.activeScope &&
+    a.targetPath === b.targetPath &&
+    a.dirty === b.dirty
+  );
+}
+
+export function resolvePushContextForSend(
+  options: ResolvePushContextOptions,
+): ResolvePushContextResult {
+  if (options.chips.length === 0) {
+    return {
+      header: "",
+      deduped: false,
+      nextFingerprint: options.lastSentFileContext ?? null,
+    };
+  }
+
+  const selChip = options.chips.find(
+    (c): c is SelectionContextChip => c.kind === "selection",
+  );
+  const fileChip = options.chips.find(
+    (c): c is FileContextChip => c.kind === "file",
+  );
+  const diagChip = options.chips.find(
+    (c): c is DiagnosticsContextChip => c.kind === "diagnostics",
+  );
+
+  const primary = selChip ?? fileChip;
+  const currentFingerprint: SentFileContextFingerprint | null = primary
+    ? {
+        vaultRoot: options.vaultRoot ?? "",
+        activeScope: options.activeScope ?? "",
+        targetPath: primary.virtualUri || primary.relPath,
+        dirty: primary.dirty,
+      }
+    : null;
+
+  // Deduplicate same-session unchanged file-only context (unless explicitly pinned)
+  if (
+    !selChip &&
+    !diagChip &&
+    fileChip &&
+    !fileChip.pinned &&
+    currentFingerprint &&
+    isSameFileContextFingerprint(
+      options.lastSentFileContext,
+      currentFingerprint,
+    )
+  ) {
+    return {
+      header: "",
+      deduped: true,
+      nextFingerprint: currentFingerprint,
+    };
+  }
+
+  const header = buildPushContextHeader(options);
+  return {
+    header,
+    deduped: false,
+    nextFingerprint: currentFingerprint ?? options.lastSentFileContext ?? null,
+  };
+}
+
+export function consumeOneShotChipsAfterSend(
+  chips: readonly OrcaContextChip[],
+): OrcaContextChip[] {
+  return chips.filter((chip) => {
+    if (chip.pinned) return true;
+    if (chip.kind === "file" && chip.autoSynced) return true;
+    return false;
+  });
+}
 
 export function buildPushContextHeader(
   options: BuildPushContextOptions,
@@ -273,10 +486,96 @@ export function buildPushContextHeader(
 export function composeOutgoingMessage(
   userText: string,
   pushHeader: string,
+  attachmentsBlock = "",
 ): string {
-  const trimmed = userText.trim();
-  if (!pushHeader.trim()) return trimmed;
-  return `${pushHeader.trim()}\n\n${trimmed}`;
+  const parts = [
+    pushHeader.trim(),
+    attachmentsBlock.trim(),
+    userText.trim(),
+  ].filter(Boolean);
+  return parts.join("\n\n");
+}
+
+const ORCA_ATTACHMENT_PATH_RE =
+  /(?:^|[\\/])orca-attachments[\\/]([A-Za-z0-9._-]+\.(?:png|jpe?g|webp|gif))$/i;
+
+export function deriveAttachmentPreviewUrl(absPath: string): string | null {
+  const trimmed = absPath.trim();
+  const match = ORCA_ATTACHMENT_PATH_RE.exec(trimmed);
+  if (!match) return null;
+  return `celestite-file://orca-attachment/${encodeURIComponent(match[1]!)}`;
+}
+
+export function parseUserMessagePayload(
+  rawText: string,
+): ParsedUserMessagePayload {
+  let remaining = rawText;
+  let contextBlock: string | null = null;
+  let contextBadge: string | null = null;
+
+  if (remaining.startsWith("[Celestite Context]\n")) {
+    const footerIdx = remaining.indexOf(CONTEXT_FOOTER_LINE);
+    if (footerIdx !== -1) {
+      const blockEnd = footerIdx + CONTEXT_FOOTER_LINE.length;
+      contextBlock = remaining.slice(0, blockEnd);
+      remaining = remaining.slice(blockEnd).replace(/^\s+/, "");
+
+      const fileMatch = /^active_file:\s+([^\s(]+)/m.exec(contextBlock);
+      const selMatch = /^selection\s+\(([^,)]+)/m.exec(contextBlock);
+      let badge = "Context";
+      if (fileMatch) {
+        const base = basenameOf(fileMatch[1]!);
+        badge = selMatch ? `${base} ${selMatch[1]}` : base;
+      }
+      contextBadge = badge;
+    }
+  }
+
+  const attachedImages: ParsedAttachedImage[] = [];
+  const pushImagePath = (rawPath: string) => {
+    const clean = rawPath.trim();
+    if (!clean) return;
+    attachedImages.push({
+      path: clean,
+      filename: basenameOf(clean),
+      previewUrl: deriveAttachmentPreviewUrl(clean),
+    });
+  };
+
+  if (remaining.startsWith(`${ATTACHED_IMAGES_HEADER}\n`)) {
+    const footerIdx = remaining.indexOf(ATTACHED_IMAGES_FOOTER);
+    if (footerIdx !== -1) {
+      const blockEnd = footerIdx + ATTACHED_IMAGES_FOOTER.length;
+      const imageBlock = remaining.slice(0, blockEnd);
+      for (const line of imageBlock.split(/\r?\n/)) {
+        const itemMatch = /^-\s+(.+)$/.exec(line.trim());
+        if (itemMatch) {
+          pushImagePath(itemMatch[1]!);
+        }
+      }
+      remaining = remaining.slice(blockEnd).replace(/^\s+/, "");
+    }
+  }
+
+  // Also support single-line `[Attached Image: /path/to/file.png]` headers
+  while (remaining.startsWith("[Attached Image:")) {
+    const lineEnd = remaining.indexOf("\n");
+    const firstLine = lineEnd === -1 ? remaining : remaining.slice(0, lineEnd);
+    const singleMatch = /^\[Attached Image:\s*(.+?)\]\s*$/.exec(
+      firstLine.trim(),
+    );
+    if (!singleMatch) break;
+    pushImagePath(singleMatch[1]!);
+    remaining =
+      lineEnd === -1 ? "" : remaining.slice(lineEnd + 1).replace(/^\s+/, "");
+  }
+
+  return {
+    contextBlock,
+    contextBadge,
+    attachedImages,
+    body: remaining,
+  };
 }
 
 export function splitPushContextPrefix(rawText: string): {
@@ -284,30 +583,90 @@ export function splitPushContextPrefix(rawText: string): {
   contextBadge: string | null;
   body: string;
 } {
-  if (!rawText.startsWith("[Celestite Context]\n")) {
-    return { contextBlock: null, contextBadge: null, body: rawText };
-  }
-  const footerIdx = rawText.indexOf(CONTEXT_FOOTER_LINE);
-  if (footerIdx === -1) {
-    return { contextBlock: null, contextBadge: null, body: rawText };
-  }
-  const blockEnd = footerIdx + CONTEXT_FOOTER_LINE.length;
-  const contextBlock = rawText.slice(0, blockEnd);
-  const body = rawText.slice(blockEnd).replace(/^\s+/, "");
-
-  const fileMatch = /^active_file:\s+([^\s(]+)/m.exec(contextBlock);
-  const selMatch = /^selection\s+\(([^,)]+)/m.exec(contextBlock);
-  let badge = "Context";
-  if (fileMatch) {
-    const base = basenameOf(fileMatch[1]!);
-    badge = selMatch ? `${base} ${selMatch[1]}` : base;
-  }
-
+  const parsed = parseUserMessagePayload(rawText);
   return {
-    contextBlock,
-    contextBadge: badge,
-    body: body || rawText,
+    contextBlock: parsed.contextBlock,
+    contextBadge: parsed.contextBadge,
+    body: parsed.body || (parsed.attachedImages.length > 0 ? "" : rawText),
   };
+}
+
+export function stripProtocolFromPreview(
+  raw: string | null | undefined,
+): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^(?:─{3,}|-{3,})\s*From:\s/i.test(trimmed)) return "";
+  const parsed = parseUserMessagePayload(trimmed);
+  const text = parsed.body.replace(/\s+/g, " ").trim();
+  if (text) return text;
+  if (parsed.attachedImages.length > 0) {
+    return parsed.attachedImages.length === 1
+      ? "[Image]"
+      : `[${parsed.attachedImages.length} images]`;
+  }
+  return "";
+}
+
+export function filterAndSortBotChats(
+  chats: readonly OrcaBotChatSummary[],
+  query: string,
+): OrcaBotChatSummary[] {
+  const needle = query.trim().toLowerCase();
+  const filtered = needle
+    ? chats.filter((chat) => {
+        if (chat.title.toLowerCase().includes(needle)) return true;
+        if (chat.id.toLowerCase().includes(needle)) return true;
+        if (chat.home && "home".includes(needle)) return true;
+        const preview = stripProtocolFromPreview(
+          chat.lastSaid || chat.lastAsked,
+        ).toLowerCase();
+        return preview.includes(needle);
+      })
+    : [...chats];
+
+  filtered.sort((a, b) => {
+    if (b.lastActivityAt !== a.lastActivityAt) {
+      return b.lastActivityAt - a.lastActivityAt;
+    }
+    if (a.home !== b.home) return a.home ? -1 : 1;
+    return a.title.localeCompare(b.title);
+  });
+
+  return filtered;
+}
+
+export function formatElapsedDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const remSeconds = totalSeconds % 60;
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m ${String(remSeconds).padStart(2, "0")}s`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  return `${hours}h ${String(remMinutes).padStart(2, "0")}m`;
+}
+
+export function formatRelativeTime(
+  timestampMs: number,
+  nowMs = Date.now(),
+): string {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 60) return "now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 14) return `${diffDay}d`;
+  const date = new Date(timestampMs);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
 export interface ParsedSourceReference {

@@ -364,6 +364,78 @@ export function PlusIcon(props: IconProps) {
   );
 }
 
+export function ImageIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 14}
+      height={props.size ?? 14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="2.25" y="3" width="11.5" height="10" rx="1.6" />
+      <circle cx="5.75" cy="6.25" r="1" fill="currentColor" stroke="none" />
+      <path d="M3 11.25 6.25 8l2.5 2.5 2-2 2.5 2.75" />
+    </svg>
+  );
+}
+
+export function PinIcon(props: IconProps & { filled?: boolean }) {
+  return (
+    <svg
+      width={props.size ?? 12}
+      height={props.size ?? 12}
+      viewBox="0 0 16 16"
+      fill={props.filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M9.75 2.5 13.5 6.25l-1.25 1.25-.75-.25-2.25 2.25.25 1.5-1 1-2.25-2.25L3 13l3.25-3.25-2.25-2.25 1-1 1.5.25L8.75 4.5l-.25-.75L9.75 2.5Z" />
+    </svg>
+  );
+}
+
+export function CopyIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 12}
+      height={props.size ?? 12}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.3" />
+      <path d="M10.5 5.5V3.75a1.25 1.25 0 0 0-1.25-1.25h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5a1.25 1.25 0 0 0 1.25 1.25H5.5" />
+    </svg>
+  );
+}
+
+export function SearchIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 13}
+      height={props.size ?? 13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="7.25" cy="7.25" r="4.5" />
+      <path d="m10.75 10.75 2.75 2.75" />
+    </svg>
+  );
+}
+
 export function ScopeIcon(props: IconProps) {
   return (
     <svg

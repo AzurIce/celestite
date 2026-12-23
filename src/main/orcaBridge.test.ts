@@ -6,12 +6,14 @@ import type { OrcaTurnUpdateEvent } from "../shared/orca";
 
 mock.module("electron", () => ({
   app: { getPath: () => tmpdir() },
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+  dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
   ipcMain: { handle: () => {} },
 }));
 
 const {
   CELESTITE_MCP_TOOL_NAME,
+  extractBotChatsFromResponse,
   extractBotTargetFromToolsResponse,
   extractSessionIdFromLaunchResponse,
   isInternalOrcaMessage,
@@ -21,6 +23,7 @@ const {
   OrcaBridgeService,
   parseAgentReadResponse,
   parseOrcaCliJsonResponse,
+  resolveOrcaAttachmentExtension,
   resolveOrcaCliCommand,
 } = await import("./orcaBridge");
 
@@ -581,5 +584,302 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
     const removed = await service.unregisterMcpBridge("Life");
     expect(removed.registered).toBe(false);
     expect(calls.some((c) => c[2] === "rm")).toBe(true);
+  });
+
+  test("listBotChats parses, filters closed chats, sorts by lastActivityAt, and persists lastSelected per (bot, vault)", async () => {
+    const dir = await makeTempDir();
+    const calls: string[][] = [];
+
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      resolveCliCommand: async () => "/mock/orca-ide",
+      runCli: async (_cmd, args) => {
+        calls.push([...args]);
+        if (args[0] === "bot" && args[1] === "chats") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                bot: "Life",
+                chats: [
+                  {
+                    id: "chat:orca_session_id:older-1",
+                    title: "Older Chat",
+                    lastActivityAt: 1000,
+                    lastSaid: "earlier reply",
+                    home: false,
+                    closed: false,
+                  },
+                  {
+                    id: "closed-9",
+                    title: "Archived Chat",
+                    lastActivityAt: 9999,
+                    home: false,
+                    closed: true,
+                  },
+                  {
+                    id: "home-0",
+                    title: "Home Chat",
+                    lastActivityAt: 5000,
+                    lastAsked: "status?",
+                    lastSaid: "all good",
+                    home: true,
+                    closed: false,
+                  },
+                ],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`Unexpected call: ${args.join(" ")}`);
+      },
+    });
+
+    const chats = await service.listBotChats("Life");
+    expect(calls[0]).toEqual(["bot", "chats", "--bot", "Life", "--json"]);
+    expect(chats).toHaveLength(2);
+    expect(chats[0]?.id).toBe("home-0");
+    expect(chats[0]?.home).toBe(true);
+    expect(chats[1]?.id).toBe("older-1");
+
+    // Verify extractBotChatsFromResponse can include closed when explicitly requested
+    const withClosed = extractBotChatsFromResponse(
+      {
+        chats: [
+          { id: "c1", title: "Closed", lastActivityAt: 20, closed: true },
+        ],
+      },
+      { includeClosed: true },
+    );
+    expect(withClosed).toHaveLength(1);
+
+    // Verify lastSelected persistence per (botName, vaultRoot)
+    expect(
+      await service.getLastSelectedSession("Life", "/vault/one"),
+    ).toBeNull();
+    await service.setLastSelectedSession(
+      "Life",
+      "/vault/one",
+      "orca_session_id:home-0",
+    );
+    await service.setLastSelectedSession("Life", "/vault/two", "older-1");
+    expect(await service.getLastSelectedSession("Life", "/vault/one")).toBe(
+      "home-0",
+    );
+    expect(await service.getLastSelectedSession("Life", "/vault/two")).toBe(
+      "older-1",
+    );
+  });
+
+  test("sendMessage wakes dormant chats via bot chats open without --focus on ensureOpen or chat_unavailable retry", async () => {
+    const dir = await makeTempDir();
+    const calls: string[][] = [];
+    let sendAttempts = 0;
+
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      resolveCliCommand: async () => "/mock/orca-ide",
+      pollIntervalMs: 20,
+      waitTimeoutSecs: 2,
+      runCli: async (_cmd, args) => {
+        calls.push([...args]);
+        if (args[0] === "bot" && args[1] === "chats" && args[2] === "open") {
+          return {
+            stdout: JSON.stringify({ ok: true, result: {} }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "agent" && args[1] === "send") {
+          sendAttempts += 1;
+          if (args[2] === "orca_session_id:dormant-2" && sendAttempts === 2) {
+            return {
+              stdout: JSON.stringify({
+                ok: false,
+                error: { code: "chat_closed", message: "Chat not open" },
+              }),
+              stderr: "",
+              exitCode: 1,
+            };
+          }
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { requestId: `req-${sendAttempts}`, state: "working" },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "agent" && args[1] === "wait") {
+          return {
+            stdout: JSON.stringify({ ok: true, result: { status: "done" } }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "agent" && args[1] === "read") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { state: "done", entries: [] },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`Unexpected call: ${args.join(" ")}`);
+      },
+    });
+
+    // 1. Explicit ensureOpen wakes before sending, WITHOUT --focus
+    await service.sendMessage("dormant-1", "Hello dormant", {
+      botName: "Life",
+      ensureOpen: true,
+    });
+    const wake1 = calls.find(
+      (c) => c[0] === "bot" && c[1] === "chats" && c[2] === "open",
+    );
+    expect(wake1).toEqual([
+      "bot",
+      "chats",
+      "open",
+      "dormant-1",
+      "--bot",
+      "Life",
+      "--json",
+    ]);
+    expect(wake1?.includes("--focus")).toBe(false);
+
+    // 2. Fallback retry wakes on chat_unavailable without --focus and retries send
+    await service.sendMessage("dormant-2", "Retry wake", {
+      botName: "Life",
+    });
+    const wake2 = calls.find(
+      (c) =>
+        c[0] === "bot" &&
+        c[1] === "chats" &&
+        c[2] === "open" &&
+        c[3] === "dormant-2",
+    );
+    expect(wake2).toBeDefined();
+    expect(wake2?.includes("--focus")).toBe(false);
+    expect(sendAttempts).toBe(3);
+
+    service.dispose();
+  });
+
+  test("parseAgentReadResponse preserves full turn tool steps and extracts thinking stageSummary", () => {
+    const toolEntries = Array.from({ length: 12 }, (_, idx) => ({
+      kind: "tool",
+      name: `step_${idx + 1}`,
+      state: idx < 11 ? "completed" : "running",
+      detail: idx === 11 ? "src/main/orcaBridge.ts" : undefined,
+    }));
+
+    const parsed = parseAgentReadResponse("sess-steps", {
+      ok: true,
+      result: {
+        state: "working",
+        limited: false,
+        entries: [
+          { kind: "message", role: "user", text: "Audit all files" },
+          {
+            kind: "thinking",
+            text: "Inspecting bridge handlers and IPC routes\nSecond line ignored",
+          },
+          ...toolEntries,
+          {
+            kind: "message",
+            role: "assistant",
+            text: "Found 2 files to update so far.",
+          },
+        ],
+      },
+    });
+
+    expect(parsed.state).toBe("working");
+    expect(parsed.activeTools).toHaveLength(12);
+    expect(parsed.activeTools[11]).toEqual({
+      name: "step_12",
+      state: "running",
+      detail: "src/main/orcaBridge.ts",
+    });
+    expect(parsed.stageSummary).toBe(
+      "Inspecting bridge handlers and IPC routes",
+    );
+    expect(parsed.messages).toHaveLength(2);
+    expect(parsed.messages[1]?.text).toBe("Found 2 files to update so far.");
+  });
+
+  test("saveAttachment & pickImageAttachments validate mime, size, and write safely under attachmentsDir", async () => {
+    const dir = await makeTempDir();
+    const attachDir = join(dir, "orca-attachments");
+    const sampleImgPath = join(dir, "screenshot.webp");
+    const sampleBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x01, 0x02]);
+    await (
+      await import("node:fs/promises")
+    ).writeFile(sampleImgPath, sampleBytes);
+
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      attachmentsDir: attachDir,
+      pickImagePaths: async () => [sampleImgPath],
+    });
+
+    // MIME & extension helper checks
+    expect(resolveOrcaAttachmentExtension("image/png")).toEqual({
+      mime: "image/png",
+      ext: "png",
+    });
+    expect(
+      resolveOrcaAttachmentExtension("image/jpeg; charset=binary"),
+    ).toEqual({ mime: "image/jpeg", ext: "jpg" });
+    expect(resolveOrcaAttachmentExtension("", "clip.gif")).toEqual({
+      mime: "image/gif",
+      ext: "gif",
+    });
+    expect(resolveOrcaAttachmentExtension("image/svg+xml", "a.svg")).toBeNull();
+    expect(resolveOrcaAttachmentExtension("text/plain", "a.txt")).toBeNull();
+
+    // Valid save
+    const saved = await service.saveAttachment({
+      mime: "image/png",
+      bytes: new Uint8Array([137, 80, 78, 71]),
+      name: "../../../evil.png",
+    });
+    expect(saved.path.startsWith(attachDir)).toBe(true);
+    expect(saved.filename).not.toContain("..");
+    expect(saved.filename.endsWith(".png")).toBe(true);
+    expect(saved.previewUrl).toBe(
+      `celestite-file://orca-attachment/${encodeURIComponent(saved.filename)}`,
+    );
+    expect(saved.size).toBe(4);
+
+    // Pick images copies into safe attachmentsDir
+    const picked = await service.pickImageAttachments();
+    expect(picked).toHaveLength(1);
+    expect(picked[0]?.path.startsWith(attachDir)).toBe(true);
+    expect(picked[0]?.mime).toBe("image/webp");
+
+    // Reject empty, unsupported, and oversized (>20MB)
+    await expect(
+      service.saveAttachment({ mime: "image/png", bytes: new Uint8Array(0) }),
+    ).rejects.toThrow(/empty/i);
+    await expect(
+      service.saveAttachment({
+        mime: "application/pdf",
+        bytes: new Uint8Array([1, 2, 3]),
+        name: "doc.pdf",
+      }),
+    ).rejects.toThrow(/unsupported image format/i);
+    await expect(
+      service.saveAttachment({
+        mime: "image/png",
+        bytes: new Uint8Array(20 * 1024 * 1024 + 1),
+      }),
+    ).rejects.toThrow(/20MB/i);
   });
 });
