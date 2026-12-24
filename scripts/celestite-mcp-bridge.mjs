@@ -1,8 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const PROTOCOL_VERSION = "2024-11-05";
@@ -485,7 +485,8 @@ function startStdioLoop() {
     void handleRpcMessage(parsed).then(writeResponse);
   };
 
-  process.stdin.on("data", (chunk) => {
+  process.stdin.on("data", (rawChunk) => {
+    const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
     buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
 
     while (buffer.length > 0) {
@@ -525,7 +526,7 @@ function startStdioLoop() {
 
 const isMainModule =
   typeof process.argv[1] === "string" &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
 if (isMainModule) {
   startStdioLoop();

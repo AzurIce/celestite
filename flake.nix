@@ -41,7 +41,6 @@
 
         headlessPackages = with pkgs; [
           bun
-          nodejs
           ripgrep
           notist.packages.${system}.notist
         ];

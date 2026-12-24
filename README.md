@@ -18,7 +18,7 @@ Notist、Markdown 和纯文本编辑器内置 Tree-sitter 高亮，离线打开�
 
 ```text
 celestite/
-├── flake.nix                  # NixOS 开发环境（Electron + Node + Bun + Rust toolchain）
+├── flake.nix                  # NixOS 开发环境（Electron + Bun + Rust toolchain）
 ├── .envrc                     # direnv 自动加载 flake 与 CARGO_TARGET_DIR
 ├── Cargo.toml                 # Cargo workspace（预留，成员放在 crates/）
 ├── crates/                    # 未来 Rust 模块（napi-rs 或 sidecar）

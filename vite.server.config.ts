@@ -4,9 +4,10 @@ import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import { forbidElectronPlugin } from "./scripts/rendererPlugins";
 
-const nodeExternals = new Set([
+const runtimeExternals = new Set([
   ...builtinModules,
   ...builtinModules.map((m) => `node:${m}`),
+  "bun",
 ]);
 
 function makeServerExecutablePlugin(outFile: string): Plugin {
@@ -34,11 +35,11 @@ export default defineConfig({
     outDir,
     emptyOutDir: true,
     ssr: resolve("src/server/cli.ts"),
-    target: "node22",
+    target: "es2022",
     sourcemap: false,
     minify: false,
     rollupOptions: {
-      external: (id) => nodeExternals.has(id),
+      external: (id) => runtimeExternals.has(id) || id.startsWith("bun:"),
       output: {
         format: "es",
         entryFileNames: "index.js",

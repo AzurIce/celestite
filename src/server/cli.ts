@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AuthMode } from "./auth";
@@ -31,6 +31,7 @@ export interface ParsedCliArgs {
 export function printServerUsage(): void {
   console.log(`Usage: celestite-server <vault-dir> [options]
        celestite serve <vault-dir> [options]
+       bun out/server/index.js <vault-dir> [options]
 
 Options:
   --host <addr>                    Bind address (default: 127.0.0.1)

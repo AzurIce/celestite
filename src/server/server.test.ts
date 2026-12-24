@@ -99,7 +99,14 @@ describe("Headless server — token auth, cookie exchange, read-only & sensitive
     // 1. Public health & unauthenticated checks
     const health = await fetch(`${srv.baseUrl}/api/health`);
     expect(health.status).toBe(200);
-    expect((await health.json()).ok).toBe(true);
+    const healthJson = (await health.json()) as {
+      ok: boolean;
+      runtime: string;
+      bun: string | null;
+    };
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson.runtime).toBe("bun");
+    expect(typeof healthJson.bun).toBe("string");
 
     const unauthApi = await fetch(`${srv.baseUrl}/api/workspace`);
     expect(unauthApi.status).toBe(401);

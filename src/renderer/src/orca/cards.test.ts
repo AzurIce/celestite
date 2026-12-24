@@ -330,13 +330,13 @@ describe("Layer-2 Notist render card association & restart replay", () => {
         ok: true,
         registered: true,
         toolName: "celestite",
-        command: "node bridge",
+        command: "bun bridge",
       }),
       unregisterMcpBridge: async () => ({
         ok: true,
         registered: false,
         toolName: "celestite",
-        command: "node bridge",
+        command: "bun bridge",
       }),
       onTurnUpdate: (cb) => {
         emitTurn = cb;

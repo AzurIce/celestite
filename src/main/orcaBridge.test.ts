@@ -16,6 +16,7 @@ const {
   extractBotChatsFromResponse,
   extractBotTargetFromToolsResponse,
   extractSessionIdFromLaunchResponse,
+  formatMcpBridgeCommand,
   isInternalOrcaMessage,
   isOrcaChatUnavailableError,
   normalizeOrcaSessionId,
@@ -170,7 +171,7 @@ describe("OrcaBridgeService parsing & CLI helpers", () => {
         own: [
           {
             name: "celestite",
-            detail: "node /opt/celestite-mcp-bridge.mjs",
+            detail: "bun /opt/celestite-mcp-bridge.mjs",
             remote: false,
           },
         ],
@@ -181,6 +182,12 @@ describe("OrcaBridgeService parsing & CLI helpers", () => {
     expect(parsed.workspace).toBe("folder:abc");
     expect(parsed.ownTools).toHaveLength(1);
     expect(parsed.ownTools[0]?.name).toBe("celestite");
+    expect(formatMcpBridgeCommand("/opt/celestite-mcp-bridge.mjs")).toBe(
+      "bun /opt/celestite-mcp-bridge.mjs",
+    );
+    expect(formatMcpBridgeCommand("/opt/my dir/celestite-mcp-bridge.mjs")).toBe(
+      'bun "/opt/my dir/celestite-mcp-bridge.mjs"',
+    );
 
     const read = parseAgentReadResponse("sess-1", {
       ok: true,
@@ -315,7 +322,7 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
     const service = new OrcaBridgeService({
       sessionsFilePath: join(dir, "sessions.json"),
       resolveCliCommand: async () => "/mock/orca-ide",
-      bridgeCommand: "node /mock/celestite-mcp-bridge.mjs",
+      bridgeCommand: "bun /mock/celestite-mcp-bridge.mjs",
       runCli: async (_cmd, args) => {
         calls.push([...args]);
         if (args[0] === "status") {
@@ -393,7 +400,7 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
     const service = new OrcaBridgeService({
       sessionsFilePath: join(dir, "sessions.json"),
       resolveCliCommand: async () => "/mock/orca-ide",
-      bridgeCommand: "node /mock/celestite-mcp-bridge.mjs",
+      bridgeCommand: "bun /mock/celestite-mcp-bridge.mjs",
       pollIntervalMs: 15,
       waitTimeoutSecs: 5,
       onTurnUpdate: (ev) => events.push(ev),
@@ -527,7 +534,7 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
     const service = new OrcaBridgeService({
       sessionsFilePath: join(dir, "sessions.json"),
       resolveCliCommand: async () => "/mock/orca-ide",
-      bridgeCommand: "node /mock/celestite-mcp-bridge.mjs",
+      bridgeCommand: "bun /mock/celestite-mcp-bridge.mjs",
       runCli: async (_cmd, args) => {
         calls.push([...args]);
         if (args[0] === "bot" && args[1] === "tools" && args[2] === "--bot") {
@@ -580,6 +587,16 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
     const second = await service.registerMcpBridge("Life");
     expect(second.registered).toBe(true);
     expect(calls.slice(prevCount).some((c) => c[2] === "add")).toBe(false);
+
+    // Legacy node registration should not match the current bun bridge and gets upgraded cleanly
+    registeredDetail = "node /mock/celestite-mcp-bridge.mjs";
+    const upgradeStart = calls.length;
+    const upgraded = await service.registerMcpBridge("Life");
+    expect(upgraded.registered).toBe(true);
+    expect(upgraded.command).toBe("bun /mock/celestite-mcp-bridge.mjs");
+    expect(calls.slice(upgradeStart).some((c) => c[2] === "rm")).toBe(true);
+    expect(calls.slice(upgradeStart).some((c) => c[2] === "add")).toBe(true);
+    expect(registeredDetail).toBe("bun /mock/celestite-mcp-bridge.mjs");
 
     const removed = await service.unregisterMcpBridge("Life");
     expect(removed.registered).toBe(false);

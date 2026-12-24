@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -207,6 +207,8 @@ describe("celestite-mcp-bridge stdio shim", () => {
       process.cwd(),
       "scripts/celestite-mcp-bridge.mjs",
     );
+    const scriptSource = await readFile(scriptPath, "utf8");
+    expect(scriptSource.startsWith("#!/usr/bin/env bun\n")).toBe(true);
     const child = spawn(process.execPath, [scriptPath], {
       env: { ...process.env, CELESTITE_MCP_REGISTRY_PATH: regPath },
       stdio: ["pipe", "pipe", "pipe"],
@@ -238,14 +240,17 @@ describe("celestite-mcp-bridge stdio shim", () => {
         child.stdout.on("data", onData);
       });
 
-    const donePromise = waitForCount(2);
+    const donePromise = waitForCount(3);
     child.stdin.write(
       `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" })}\n`,
     );
     child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`,
+    );
+    child.stdin.write(
       `${JSON.stringify({
         jsonrpc: "2.0",
-        id: 2,
+        id: 3,
         method: "tools/call",
         params: { name: "celestite_get_context", arguments: {} },
       })}\n`,
@@ -254,8 +259,13 @@ describe("celestite-mcp-bridge stdio shim", () => {
     await donePromise;
     child.kill("SIGTERM");
 
-    expect(responses).toHaveLength(2);
-    const callResp = responses.find((r) => r.id === 2)!;
+    expect(responses).toHaveLength(3);
+    const listResp = responses.find((r) => r.id === 2)!;
+    const listedTools = (listResp.result as { tools: Array<{ name: string }> })
+      .tools;
+    expect(listedTools).toHaveLength(6);
+
+    const callResp = responses.find((r) => r.id === 3)!;
     const text = (callResp.result as { content: Array<{ text: string }> })
       .content[0]!.text;
     const parsed = JSON.parse(text) as {

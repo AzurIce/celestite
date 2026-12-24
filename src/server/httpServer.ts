@@ -619,7 +619,8 @@ export async function startCelestiteServer(
         mode: "headless",
         readOnly,
         authMode: auth.mode,
-        node: process.versions.node,
+        runtime: "bun",
+        bun: process.versions.bun ?? null,
         platform: process.platform,
       });
       return;

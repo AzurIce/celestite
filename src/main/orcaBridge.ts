@@ -938,7 +938,7 @@ export function resolveMcpBridgeScriptPath(): string {
 
 export function formatMcpBridgeCommand(scriptPath: string): string {
   const quoted = /\s/.test(scriptPath) ? `"${scriptPath}"` : scriptPath;
-  return `node ${quoted}`;
+  return `bun ${quoted}`;
 }
 
 export function defaultRunCli(
@@ -1241,7 +1241,8 @@ export class OrcaBridgeService {
       existingTool &&
       existingTool.detail &&
       (existingTool.detail === expectedCmd ||
-        existingTool.detail.includes("celestite-mcp-bridge.mjs")),
+        (existingTool.detail.includes("celestite-mcp-bridge.mjs") &&
+          /\bbun\b/.test(existingTool.detail))),
     );
 
     return {
