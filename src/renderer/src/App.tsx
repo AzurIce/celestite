@@ -1,4 +1,7 @@
 import { createEffect, createSignal, flush, onSettled, Show } from "solid-js";
+import "./styles/terminal.css";
+import "./styles/orca.css";
+import "./styles/notist-document.css";
 import type {
   ActiveEditorSnapshot,
   McpOpenTabSummary,

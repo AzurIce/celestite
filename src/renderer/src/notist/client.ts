@@ -568,9 +568,31 @@ export class NotistClient {
   }
 
   /**
-   * Renders a full Notist document via `notist/renderDocument`, awaits Web
-   * Component registration/hot-reload, and rewrites versioned custom element
-   * tags in the rendered HTML.
+   * Registers any required Web Components for a `RenderDocumentResponse` and
+   * rewrites custom element tags in `res.html` when versioned hot-reload tags
+   * are active.
+   */
+  async prepareRenderedDocument(
+    res: RenderDocumentResponse | null,
+  ): Promise<RenderDocumentResponse | null> {
+    if (!res) return null;
+    if (res.components?.length > 0) {
+      const tagMap = await this.ensureComponentsRegistered(res.components);
+      if (tagMap.size > 0 && res.html) {
+        return {
+          ...res,
+          html: rewriteCustomElementTags(res.html, tagMap),
+        };
+      }
+    }
+    return res;
+  }
+
+  /**
+   * Renders a full Notist document via `notist/renderDocument` (or directly
+   * via `transport.renderNotistDocument` in HTTP mode), awaits Web Component
+   * registration/hot-reload, and rewrites versioned custom element tags in
+   * the rendered HTML.
    */
   async renderDocument(
     rootPath: string,
@@ -578,6 +600,15 @@ export class NotistClient {
     options: RenderDocumentOptions = {},
   ): Promise<RenderDocumentResponse | null> {
     if (!rootPath || !relPath || typeof window === "undefined") return null;
+    const transport = getTransport();
+    if (transport.renderNotistDocument) {
+      try {
+        const res = await transport.renderNotistDocument(relPath, options);
+        return await this.prepareRenderedDocument(res);
+      } catch {
+        return null;
+      }
+    }
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
     const caps = extractNotistLivePreviewCaps(status);
     if (!caps?.renderDocument) return null;
@@ -587,7 +618,7 @@ export class NotistClient {
       if (options.text === undefined) {
         await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
       }
-      const res = (await getTransport().lsp.request(
+      const res = (await transport.lsp.request(
         NOTIST_SERVER_ID,
         "notist/renderDocument",
         {
@@ -600,19 +631,7 @@ export class NotistClient {
           ...(options.sourceMap ? { sourceMap: true } : {}),
         },
       )) as RenderDocumentResponse | null;
-      if (!res) return null;
-
-      if (res.components?.length > 0) {
-        const tagMap = await this.ensureComponentsRegistered(res.components);
-        if (tagMap.size > 0 && res.html) {
-          return {
-            ...res,
-            html: rewriteCustomElementTags(res.html, tagMap),
-          };
-        }
-      }
-
-      return res;
+      return await this.prepareRenderedDocument(res);
     } catch {
       return null;
     }

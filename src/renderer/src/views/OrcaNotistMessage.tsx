@@ -14,14 +14,9 @@ import {
   CopyIcon,
 } from "../components/Icons";
 import { getNotistClient, type NotistClient } from "../notist/client";
+import { NotistDocumentHost } from "../notist/NotistDocumentHost";
+import { type ParsedSourceReference } from "../orca/contextBuilder";
 import {
-  parseInlineCodePathReference,
-  type ParsedSourceReference,
-} from "../orca/contextBuilder";
-import {
-  activateOrcaNotistLink,
-  enhanceNotistChatDom,
-  findActivatedNotistTarget,
   getSharedOrcaNotistRenderCache,
   renderChatMarkdownWithNotist,
   type OrcaNotistRenderCache,
@@ -45,83 +40,6 @@ interface AsyncRenderSnapshot {
   text: string;
   key: string;
   html: string | null;
-}
-
-function NotistProseHost(props: {
-  html: string;
-  vaultRoot: string | null;
-  onOpenReference: (ref: ParsedSourceReference) => void;
-  onOpenEditorLink: (target: string) => Promise<boolean> | boolean;
-  onOpenExternalUrl?: (href: string) => void;
-}) {
-  let hostEl: HTMLDivElement | undefined;
-
-  createEffect(
-    () => ({ html: props.html, vaultRoot: props.vaultRoot }),
-    ({ html, vaultRoot }) => {
-      const container = hostEl;
-      if (!container) return;
-      container.innerHTML = html;
-      if (
-        typeof customElements !== "undefined" &&
-        typeof customElements.upgrade === "function"
-      ) {
-        customElements.upgrade(container);
-      }
-      return enhanceNotistChatDom(container, { vaultRoot });
-    },
-  );
-
-  const handleActivation = (event: Event) => {
-    const container = hostEl;
-    if (!container) return;
-    const hit = findActivatedNotistTarget(event, container);
-    if (!hit) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (hit.kind === "code-ref") {
-      const ref = parseInlineCodePathReference(hit.codeText, props.vaultRoot);
-      if (ref) {
-        props.onOpenReference(ref);
-      }
-      return;
-    }
-
-    void activateOrcaNotistLink(hit.target, {
-      vaultRoot: props.vaultRoot,
-      onOpenReference: props.onOpenReference,
-      onOpenEditorLink: props.onOpenEditorLink,
-      onOpenExternalUrl: props.onOpenExternalUrl,
-      onScrollToHash: (id) => {
-        const escaped =
-          typeof CSS !== "undefined" && typeof CSS.escape === "function"
-            ? CSS.escape(id)
-            : id.replace(/"/g, '\\"');
-        const targetEl =
-          container.querySelector(`[id="${escaped}"]`) ??
-          document.getElementById(id);
-        targetEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      },
-    });
-  };
-
-  const handleKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    handleActivation(event);
-  };
-
-  return (
-    <div
-      ref={(el) => {
-        hostEl = el;
-      }}
-      class="orca-notist-prose"
-      onClick={handleActivation}
-      onKeyDown={handleKeyDown}
-    />
-  );
 }
 
 export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
@@ -235,7 +153,9 @@ export function OrcaNotistMessage(props: OrcaNotistMessageProps) {
   return (
     <Show when={renderedHtml()} fallback={props.fallback()}>
       {(html) => (
-        <NotistProseHost
+        <NotistDocumentHost
+          variant="chat"
+          enableCodePathRefs={true}
           html={html()}
           vaultRoot={props.vaultRoot}
           onOpenReference={props.onOpenReference}

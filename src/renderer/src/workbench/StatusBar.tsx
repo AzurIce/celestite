@@ -1,10 +1,12 @@
 import { createMemo, For, Show } from "solid-js";
 import { getLspClient } from "../lsp/client";
+import { buildReaderUrl, buildShellModeUrl } from "../mobile/mode";
 import {
   getDocPath,
   isDocDirty,
   type WorkspaceState,
 } from "../store/workspace";
+import { getTransport } from "../transport";
 import { withShortcutHint } from "./shortcuts";
 import {
   formatStatusBarLspLabel,
@@ -296,6 +298,27 @@ export function StatusBar(props: StatusBarProps) {
                 {` (${props.terminalCount})`}
               </Show>
             </span>
+          </button>
+        </Show>
+
+        <Show when={getTransport().capabilities.mode === "web"}>
+          <button
+            type="button"
+            class="status-btn"
+            title="Switch to Mobile / Single-Column Reader mode"
+            onClick={() => {
+              const withMode = buildShellModeUrl(
+                window.location.href,
+                "reader",
+              );
+              const nextUrl = buildReaderUrl(
+                new URL(withMode, window.location.origin).href,
+                activeRelPath(),
+              );
+              window.location.assign(nextUrl);
+            }}
+          >
+            Reader
           </button>
         </Show>
 

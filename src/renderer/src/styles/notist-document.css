@@ -1,0 +1,403 @@
+/* ── Shared Notist Document Host Styles (Article + Shared Enhancements) ── */
+
+.notist-doc-prose {
+  --notist-scroll-margin: 68px;
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-editor, var(--font-ui));
+  font-size: var(--reader-font-size, 15.5px);
+  line-height: 1.72;
+  color: var(--text-primary);
+  word-break: break-word;
+  overflow-wrap: break-word;
+  -webkit-text-size-adjust: 100%;
+}
+
+.notist-doc-prose section {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.notist-doc-prose > :first-child,
+.notist-doc-prose > section:first-child > :first-child {
+  margin-top: 0;
+}
+
+.notist-doc-prose > :last-child,
+.notist-doc-prose > section:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.notist-doc-prose p {
+  margin: 0 0 0.95em;
+}
+
+.notist-doc-prose h1,
+.notist-doc-prose h2,
+.notist-doc-prose h3,
+.notist-doc-prose h4,
+.notist-doc-prose h5,
+.notist-doc-prose h6 {
+  scroll-margin-top: var(--notist-scroll-margin);
+  margin: 1.55em 0 0.55em;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.32;
+  color: var(--text-primary);
+}
+
+.notist-doc-prose [id] {
+  scroll-margin-top: var(--notist-scroll-margin);
+}
+
+.notist-doc-prose h1 {
+  font-size: 1.55em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.notist-doc-prose h2 {
+  font-size: 1.3em;
+  padding-bottom: 0.22em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.notist-doc-prose h3 {
+  font-size: 1.12em;
+}
+
+.notist-doc-prose h4,
+.notist-doc-prose h5,
+.notist-doc-prose h6 {
+  font-size: 1em;
+}
+
+.notist-doc-prose ul,
+.notist-doc-prose ol {
+  margin: 0.4em 0 0.95em;
+  padding-left: 1.5em;
+}
+
+.notist-doc-prose ul ul,
+.notist-doc-prose ul ol,
+.notist-doc-prose ol ul,
+.notist-doc-prose ol ol {
+  margin: 0.25em 0;
+}
+
+.notist-doc-prose li {
+  margin-bottom: 0.32em;
+}
+
+.notist-doc-prose li:last-child {
+  margin-bottom: 0;
+}
+
+.notist-doc-prose li > p {
+  margin-bottom: 0.45em;
+}
+
+.notist-doc-prose li > p:last-child {
+  margin-bottom: 0;
+}
+
+.notist-doc-prose blockquote,
+.notist-doc-prose aside.callout {
+  margin: 1em 0;
+  padding: 0.45em 0.9em;
+  border-left: 2.5px solid var(--border-strong);
+  background: var(--bg-code-surface);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-secondary);
+}
+
+.notist-doc-prose blockquote > :last-child,
+.notist-doc-prose aside.callout > :last-child {
+  margin-bottom: 0;
+}
+
+.notist-doc-prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.4em 0;
+}
+
+.notist-doc-prose a {
+  color: var(--indicator);
+  text-decoration: underline;
+  text-underline-offset: 2.5px;
+  text-decoration-color: var(--border-strong);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    text-decoration-color var(--dur-fast) var(--ease);
+}
+
+.notist-doc-prose a:hover {
+  text-decoration-color: currentColor;
+}
+
+.notist-doc-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 0.12em 0.36em;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code-surface);
+  border: 1px solid var(--border-subtle);
+  word-break: break-word;
+}
+
+.notist-doc-prose img,
+.notist-doc-prose video,
+.notist-doc-prose figure {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  margin: 1em 0;
+}
+
+.notist-doc-prose figcaption {
+  margin-top: 0.4em;
+  font-size: 0.85em;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* ── Tables (strictly bounded horizontal scroll) ────────────────────── */
+
+.notist-doc-table-wrap {
+  margin: 1em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+}
+
+.notist-doc-prose table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88em;
+  line-height: 1.5;
+}
+
+.notist-doc-prose th,
+.notist-doc-prose td {
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.notist-doc-prose th {
+  background: var(--bg-code-surface);
+  font-weight: 600;
+  color: var(--text-primary);
+  border-bottom-color: var(--border);
+  white-space: nowrap;
+}
+
+.notist-doc-prose tr:last-child td {
+  border-bottom: none;
+}
+
+/* ── Code Blocks & Syntect Tokens ───────────────────────────────────── */
+
+.notist-doc-code-block {
+  margin: 1em 0;
+  max-width: 100%;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-code-surface);
+  overflow: hidden;
+}
+
+.notist-doc-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  user-select: none;
+}
+
+.notist-doc-pre-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.notist-doc-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.notist-doc-copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.notist-doc-copy-btn.is-copied {
+  color: var(--git-added);
+}
+
+.notist-doc-code-block pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.55;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.notist-doc-code-block pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.notist-doc-prose pre code .z-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.notist-doc-prose pre code .z-keyword,
+.notist-doc-prose pre code .z-storage {
+  color: var(--syn-keyword);
+}
+
+.notist-doc-prose pre code .z-keyword.z-operator {
+  color: var(--syn-operator);
+}
+
+.notist-doc-prose pre code .z-string {
+  color: var(--syn-string);
+}
+
+.notist-doc-prose pre code .z-constant.z-numeric,
+.notist-doc-prose pre code .z-constant.z-language {
+  color: var(--syn-number);
+}
+
+.notist-doc-prose pre code .z-entity.z-name.z-function,
+.notist-doc-prose pre code .z-support.z-function {
+  color: var(--syn-function);
+}
+
+.notist-doc-prose pre code .z-entity.z-name.z-type,
+.notist-doc-prose pre code .z-entity.z-name.z-class,
+.notist-doc-prose pre code .z-support.z-type {
+  color: var(--syn-type);
+}
+
+.notist-doc-prose pre code .z-variable.z-parameter {
+  color: var(--syn-parameter);
+}
+
+/* ── Mermaid Cards ──────────────────────────────────────────────────── */
+
+.notist-doc-mermaid {
+  margin: 1em 0;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.notist-doc-mermaid-body {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 12px 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.notist-doc-mermaid-body svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+/* ── Notist Typst SVG & Custom Elements (zero overflow + dark inversion) */
+
+.notist-doc-prose [notist-content="block"] {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  margin: 1em 0;
+  padding: 6px 2px;
+  text-align: center;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.notist-doc-prose [notist-content="block"] svg {
+  max-width: none;
+  height: auto;
+  vertical-align: middle;
+}
+
+.notist-doc-prose [notist-content="inline"] {
+  max-width: 100%;
+  vertical-align: baseline;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+[data-theme="dark"] .notist-doc-prose [notist-content][notist-text],
+[data-theme="dark"] .notist-doc-prose [notist-content] svg {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+/* Ensure custom elements rendered by Notist never break 390px viewport */
+.notist-doc-prose :not(svg):not(math) {
+  max-width: 100%;
+}
+
+.notist-doc-prose .katex-display {
+  margin: 1em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 4px 0;
+}
+
+.notist-doc-prose .katex {
+  font-size: 1.04em;
+}

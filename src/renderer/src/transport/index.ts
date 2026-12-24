@@ -25,6 +25,8 @@ export {
 export { createElectronTransport } from "./electronTransport";
 export {
   createHttpTransport,
+  HttpStatusError,
+  isAuthStatusError,
   type HttpTransportOptions,
 } from "./httpTransport";
 

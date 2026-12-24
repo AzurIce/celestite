@@ -7,6 +7,7 @@ import {
   Show,
 } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
 import {
   CsvAddColIcon,
@@ -127,6 +128,10 @@ export function CsvEditor(props: CsvEditorProps) {
     const d = props.ctx.doc();
     return d && d.loaded ? d : undefined;
   });
+
+  const isReadOnly = createMemo(() =>
+    Boolean(loadedDoc()?.readOnly || getTransport().capabilities.readOnly),
+  );
 
   const csvDoc = createMemo<CsvDocument>(() => {
     const doc = loadedDoc();
@@ -259,7 +264,7 @@ export function CsvEditor(props: CsvEditorProps) {
 
   const applyDocMutation = (mutate: (current: CsvDocument) => CsvDocument) => {
     const doc = loadedDoc();
-    if (!doc) return;
+    if (!doc || isReadOnly()) return;
     const currentCsv = csvDoc();
     const nextCsv = mutate(currentCsv);
     const nextText = serializeCsv(nextCsv);
@@ -277,7 +282,7 @@ export function CsvEditor(props: CsvEditorProps) {
 
   const handleUndo = () => {
     const doc = loadedDoc();
-    if (!doc || undoStack.length === 0) return;
+    if (!doc || isReadOnly() || undoStack.length === 0) return;
     const prev = undoStack.pop()!;
     redoStack.push(doc.content);
     setEditingCell(null);
@@ -288,7 +293,7 @@ export function CsvEditor(props: CsvEditorProps) {
 
   const handleRedo = () => {
     const doc = loadedDoc();
-    if (!doc || redoStack.length === 0) return;
+    if (!doc || isReadOnly() || redoStack.length === 0) return;
     const next = redoStack.pop()!;
     undoStack.push(doc.content);
     setEditingCell(null);
@@ -298,6 +303,7 @@ export function CsvEditor(props: CsvEditorProps) {
   };
 
   const startEditing = (row: number, col: number) => {
+    if (isReadOnly()) return;
     const doc = csvDoc();
     const currentVal = doc.rows[row]?.[col] ?? "";
     setSelectedCell({ row, col });
@@ -1026,27 +1032,29 @@ export function CsvEditor(props: CsvEditorProps) {
             <CsvWrapIcon />
           </button>
 
-          <span class="csv-toolbar-sep" />
+          <Show when={!isReadOnly()}>
+            <span class="csv-toolbar-sep" />
 
-          <button
-            type="button"
-            class="csv-tool-btn"
-            title="Append row"
-            disabled={!loadedDoc()}
-            onClick={handleAppendRow}
-          >
-            <CsvAddRowIcon />
-          </button>
+            <button
+              type="button"
+              class="csv-tool-btn"
+              title="Append row"
+              disabled={!loadedDoc()}
+              onClick={handleAppendRow}
+            >
+              <CsvAddRowIcon />
+            </button>
 
-          <button
-            type="button"
-            class="csv-tool-btn"
-            title="Append column"
-            disabled={!loadedDoc()}
-            onClick={handleAppendColumn}
-          >
-            <CsvAddColIcon />
-          </button>
+            <button
+              type="button"
+              class="csv-tool-btn"
+              title="Append column"
+              disabled={!loadedDoc()}
+              onClick={handleAppendColumn}
+            >
+              <CsvAddColIcon />
+            </button>
+          </Show>
         </div>
       </div>
 
@@ -1066,13 +1074,15 @@ export function CsvEditor(props: CsvEditorProps) {
               <p class="media-fallback-hint">
                 Add rows to start building a table, or switch to Plain text
               </p>
-              <button
-                type="button"
-                class="subtle-btn csv-empty-action"
-                onClick={handleAppendRow}
-              >
-                Create table
-              </button>
+              <Show when={!isReadOnly()}>
+                <button
+                  type="button"
+                  class="subtle-btn csv-empty-action"
+                  onClick={handleAppendRow}
+                >
+                  Create table
+                </button>
+              </Show>
             </div>
           }
         >

@@ -511,4 +511,54 @@ describe("SseHub multi-client watched dirs union & live SSE events", () => {
     controller.abort();
     reader.releaseLock();
   });
+
+  test("serves PWA manifest.webmanifest and sw.js with proper MIME types, no-cache, and strict SW exclusion rules", async () => {
+    const vault = await createTempVault();
+    const webDir = await mkdtemp(join(tmpdir(), "celestite-pwa-web-"));
+    tempDirs.push(webDir);
+    await writeFile(join(webDir, "index.html"), "<!doctype html><div id=root>");
+    const manifestSrc = await Bun.file(
+      join(process.cwd(), "src/renderer/public/manifest.webmanifest"),
+    ).text();
+    const swSrc = await Bun.file(
+      join(process.cwd(), "src/renderer/public/sw.js"),
+    ).text();
+    await writeFile(join(webDir, "manifest.webmanifest"), manifestSrc);
+    await writeFile(join(webDir, "sw.js"), swSrc);
+
+    const srv = await startCelestiteServer({
+      vaultPath: vault,
+      webRoot: webDir,
+      host: "127.0.0.1",
+      port: 0,
+      readOnly: true,
+      prewarmNotist: false,
+      auth: { mode: "none" },
+    });
+    activeServers.push(srv);
+
+    const manifestRes = await fetch(`${srv.baseUrl}/manifest.webmanifest`);
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get("content-type")).toContain(
+      "application/manifest+json",
+    );
+    expect(manifestRes.headers.get("cache-control")).toBe("no-cache");
+    const manifest = (await manifestRes.json()) as {
+      display: string;
+      icons: unknown[];
+    };
+    expect(manifest.display).toBe("standalone");
+    expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
+
+    const swRes = await fetch(`${srv.baseUrl}/sw.js`);
+    expect(swRes.status).toBe(200);
+    expect(swRes.headers.get("content-type")).toContain("text/javascript");
+    expect(swRes.headers.get("cache-control")).toBe("no-cache");
+    expect(swRes.headers.get("service-worker-allowed")).toBe("/");
+    const swText = await swRes.text();
+    expect(swText).toContain("/api/events");
+    expect(swText).toContain("/api/auth/");
+    expect(swText).toContain("CLEAR_CACHES");
+    expect(swText).toContain("X-Celestite-Offline-Cache");
+  });
 });

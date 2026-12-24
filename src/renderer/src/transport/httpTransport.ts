@@ -21,8 +21,30 @@ import type {
   LspNotificationEvent,
   LspServerStatus,
 } from "../../../shared/lsp";
+import type {
+  RenderDocumentOptions,
+  RenderDocumentResponse,
+} from "../notist/types";
 import { createHttpAssetUrlResolver } from "./assets";
-import type { CelestiteTransport } from "./types";
+import type {
+  AuthStatusInfo,
+  CelestiteTransport,
+  DocumentOutlineResponse,
+} from "./types";
+
+export class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpStatusError";
+    this.status = status;
+  }
+}
+
+export function isAuthStatusError(err: unknown): boolean {
+  return err instanceof HttpStatusError && err.status === 401;
+}
 
 export interface HttpTransportOptions {
   /** Base origin URL (e.g. "https://notes.example.ts.net"), or "" for same-origin */
@@ -102,6 +124,20 @@ export function createHttpTransport(
   const lspNotificationListeners = new Set<
     (event: LspNotificationEvent) => void
   >();
+  const authRequiredListeners = new Set<() => void>();
+  const offlineCacheListeners = new Set<(fromCache: boolean) => void>();
+
+  const notifyAuthRequired = () => {
+    for (const listener of authRequiredListeners) {
+      listener();
+    }
+  };
+
+  const notifyOfflineCache = (fromCache: boolean) => {
+    for (const listener of offlineCacheListeners) {
+      listener(fromCache);
+    }
+  };
 
   let eventSource: EventSource | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -229,6 +265,11 @@ export function createHttpTransport(
     return headers;
   };
 
+  const inspectResponseCacheHeader = (res: Response) => {
+    const offlineHdr = res.headers?.get?.("X-Celestite-Offline-Cache");
+    notifyOfflineCache(offlineHdr === "1");
+  };
+
   const requestJson = async <T>(
     path: string,
     init: RequestInit = {},
@@ -247,6 +288,9 @@ export function createHttpTransport(
       credentials: "include",
     });
     if (!res.ok) {
+      if (res.status === 401 && !path.startsWith("/api/auth/")) {
+        notifyAuthRequired();
+      }
       let detail = `${res.status} ${res.statusText}`;
       try {
         const body = (await res.json()) as { error?: string };
@@ -254,8 +298,9 @@ export function createHttpTransport(
       } catch {
         // ignore
       }
-      throw new Error(detail);
+      throw new HttpStatusError(res.status, detail);
     }
+    inspectResponseCacheHeader(res);
     if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   };
@@ -267,6 +312,9 @@ export function createHttpTransport(
       credentials: "include",
     });
     if (!res.ok) {
+      if (res.status === 401 && !path.startsWith("/api/auth/")) {
+        notifyAuthRequired();
+      }
       let detail = `${res.status} ${res.statusText}`;
       try {
         const body = (await res.json()) as { error?: string };
@@ -274,8 +322,9 @@ export function createHttpTransport(
       } catch {
         // ignore
       }
-      throw new Error(detail);
+      throw new HttpStatusError(res.status, detail);
     }
+    inspectResponseCacheHeader(res);
     return res.text();
   };
 
@@ -296,6 +345,72 @@ export function createHttpTransport(
     capabilities,
     assets,
     refreshCapabilities,
+    renderNotistDocument: async (
+      relPath: string,
+      renderOpts: RenderDocumentOptions = {},
+    ): Promise<RenderDocumentResponse | null> => {
+      try {
+        return await requestJson<RenderDocumentResponse>("/api/notist/render", {
+          method: "POST",
+          body: JSON.stringify({
+            relPath,
+            ...(renderOpts.text !== undefined ? { text: renderOpts.text } : {}),
+            assetBaseUrl: assets.notistAssetBaseUrl(),
+            mathMode: renderOpts.mathMode ?? "raw",
+            ...(renderOpts.sourceMap ? { sourceMap: true } : {}),
+          }),
+        });
+      } catch (err) {
+        if (isAuthStatusError(err)) throw err;
+        return null;
+      }
+    },
+    getOutline: (relPath: string) =>
+      requestJson<DocumentOutlineResponse>(
+        `/api/outline?path=${encodeURIComponent(relPath)}`,
+      ),
+    onAuthRequired: (listener) => {
+      authRequiredListeners.add(listener);
+      return () => {
+        authRequiredListeners.delete(listener);
+      };
+    },
+    onOfflineCacheChange: (listener) => {
+      offlineCacheListeners.add(listener);
+      return () => {
+        offlineCacheListeners.delete(listener);
+      };
+    },
+    auth: {
+      getStatus: () => requestJson<AuthStatusInfo>("/api/auth/status"),
+      loginWithToken: async (token: string) => {
+        const res = await fetchFn(`${prefix}/api/auth/login`, {
+          method: "POST",
+          headers: buildHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
+          body: JSON.stringify({ token: token.trim() }),
+        });
+        if (res.ok) {
+          return { ok: true };
+        }
+        let error = "Invalid access token";
+        try {
+          const body = (await res.json()) as { error?: string };
+          if (body?.error) error = body.error;
+        } catch {
+          // ignore
+        }
+        return { ok: false, error };
+      },
+      logout: async () => {
+        await fetchFn(`${prefix}/api/auth/logout`, {
+          method: "POST",
+          headers: buildHeaders(),
+          credentials: "include",
+        }).catch(() => undefined);
+        closeEventSource();
+      },
+    },
     dispose: () => {
       disposed = true;
       closeEventSource();
@@ -303,6 +418,8 @@ export function createHttpTransport(
       gitChangeListeners.clear();
       lspStatusListeners.clear();
       lspNotificationListeners.clear();
+      authRequiredListeners.clear();
+      offlineCacheListeners.clear();
     },
 
     ping: async (message: string) => {

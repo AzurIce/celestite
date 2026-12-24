@@ -143,6 +143,7 @@ export const MEDIA_MIME_TYPES: Record<string, string> = {
   ".cjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".wasm": "application/wasm",
   ".bcmap": "application/octet-stream",
   ".pfb": "application/octet-stream",

@@ -652,64 +652,84 @@ export function renderLoginPageHtml(options: {
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Celestite — Sign in</title>
     <style>
       :root { color-scheme: light dark; }
       body {
         margin: 0;
-        min-height: 100vh;
+        min-height: 100dvh;
         display: grid;
         place-items: center;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: #f6f6f7;
+        padding: 20px 16px;
+        box-sizing: border-box;
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+        background: #f7f7f6;
         color: #18181b;
       }
       @media (prefers-color-scheme: dark) {
-        body { background: #141416; color: #f4f4f5; }
-        .card { background: #1c1c1f; border-color: #2e2e34; }
-        input { background: #121214; color: #f4f4f5; border-color: #34343c; }
+        body { background: #121213; color: #ececee; }
+        .card { background: #161617; border-color: rgba(255, 255, 255, 0.09); }
+        .mark { background: #1c1c1e; border-color: rgba(255, 255, 255, 0.16); color: #ececee; }
+        input { background: #121213; color: #ececee; border-color: rgba(255, 255, 255, 0.16); }
+        button { background: #ececee; color: #161617; }
       }
       .card {
-        width: min(380px, calc(100vw - 32px));
+        width: min(360px, 100%);
         background: #ffffff;
-        border: 1px solid #e4e4e7;
-        border-radius: 12px;
-        padding: 24px;
+        border: 1px solid rgba(24, 24, 27, 0.09);
+        border-radius: 10px;
+        padding: 24px 22px;
         box-sizing: border-box;
       }
-      h1 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
-      p.sub { margin: 0 0 18px; font-size: 13px; opacity: 0.72; }
-      form { display: flex; flex-direction: column; gap: 12px; }
+      .mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 6px;
+        border: 1px solid rgba(24, 24, 27, 0.14);
+        background: #f7f7f6;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 15px;
+        font-weight: 650;
+        margin-bottom: 10px;
+      }
+      h1 { margin: 0 0 6px; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
+      p.sub { margin: 0 0 18px; font-size: 13.5px; opacity: 0.72; }
+      form { display: flex; flex-direction: column; gap: 10px; }
       input {
         width: 100%;
+        height: 44px;
         box-sizing: border-box;
-        padding: 10px 12px;
-        border-radius: 8px;
-        border: 1px solid #d4d4d8;
-        font-size: 14px;
+        padding: 0 12px;
+        border-radius: 6px;
+        border: 1px solid rgba(24, 24, 27, 0.16);
+        font-size: 15px;
       }
       button {
-        padding: 10px 14px;
+        height: 44px;
+        padding: 0 14px;
         border: 0;
-        border-radius: 8px;
-        background: #2563eb;
+        border-radius: 6px;
+        background: #18181b;
         color: #ffffff;
-        font-size: 14px;
-        font-weight: 500;
+        font-size: 14.5px;
+        font-weight: 550;
         cursor: pointer;
       }
-      button:disabled { opacity: 0.6; cursor: default; }
-      .err { color: #dc2626; font-size: 13px; min-height: 18px; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      .err { color: #b83737; font-size: 13px; min-height: 18px; }
       .hint { margin-top: 14px; font-size: 13px; }
     </style>
   </head>
   <body>
     <main class="card">
+      <div class="mark" aria-hidden="true">C</div>
       <h1>Celestite</h1>
       <p class="sub">Sign in to access this vault.</p>
       <form id="login-form">
-        <input id="token-input" type="password" autocomplete="current-password" placeholder="${placeholder}" required />
+        <input id="token-input" type="password" autocomplete="current-password" placeholder="${placeholder}" required autofocus />
         <button id="submit-btn" type="submit">Continue</button>
         <div id="err" class="err">${escapedError}</div>
       </form>

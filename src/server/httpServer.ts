@@ -86,7 +86,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 const WEB_CSP_HEADER =
-  "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: data: blob:; worker-src 'self' blob:; frame-src 'self' blob:";
+  "default-src 'self'; script-src 'self' https: 'unsafe-eval' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' https: 'unsafe-inline'; font-src 'self' https: data:; img-src 'self' https: http: data: blob:; media-src 'self' https: blob:; connect-src 'self' http: https: ws: wss: data: blob:; worker-src 'self' blob:; frame-src 'self' blob:";
 
 function setSecurityHeaders(res: ServerResponse, isHtml = false): void {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
@@ -564,19 +564,28 @@ export async function startCelestiteServer(
     const contentType = getMimeType(candidate);
     const isHtml = contentType.startsWith("text/html");
     setSecurityHeaders(res, isHtml);
-    const cacheControl =
-      cleanPath.startsWith("assets/") ||
-      cleanPath.startsWith("pdfjs/") ||
-      cleanPath.startsWith("ooxml/") ||
-      cleanPath.startsWith("grammars/")
+    const isServiceWorker = cleanPath === "sw.js";
+    const cacheControl = isServiceWorker
+      ? "no-cache"
+      : cleanPath.startsWith("assets/") ||
+          cleanPath.startsWith("pdfjs/") ||
+          cleanPath.startsWith("ooxml/") ||
+          cleanPath.startsWith("grammars/")
         ? "public, max-age=31536000, immutable"
-        : "no-cache";
+        : cleanPath.startsWith("icons/")
+          ? "public, max-age=86400"
+          : "no-cache";
+
+    const extraHeaders: Record<string, string> = isServiceWorker
+      ? { "Service-Worker-Allowed": "/" }
+      : {};
 
     if (req.method?.toUpperCase() === "HEAD") {
       res.writeHead(200, {
         "Content-Type": contentType,
         "Content-Length": String(fileStat.size),
         "Cache-Control": cacheControl,
+        ...extraHeaders,
       });
       res.end();
       return;
@@ -587,6 +596,7 @@ export async function startCelestiteServer(
       "Content-Type": contentType,
       "Content-Length": String(bytes.length),
       "Cache-Control": cacheControl,
+      ...extraHeaders,
     });
     res.end(bytes);
   };
