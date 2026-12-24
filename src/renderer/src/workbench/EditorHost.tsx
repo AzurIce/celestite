@@ -132,8 +132,22 @@ export function EditorHost(props: EditorHostProps) {
             setViewState: <T,>(state: T) => {
               props.tabs.setTabViewState(mount.tab.id, state);
             },
-            openLocation: (relPath, line, character) => {
-              props.tabs.openLocation(relPath, line, character, props.paneId);
+            openLocation: (relPath, line, character, options) => {
+              props.tabs.openLocation(
+                relPath,
+                line,
+                character,
+                options
+                  ? {
+                      ...options,
+                      paneId:
+                        options.paneId ??
+                        (options.preferTextEditorPane
+                          ? undefined
+                          : props.paneId),
+                    }
+                  : props.paneId,
+              );
             },
             openVirtualLocation: (uri, line, character) => {
               props.tabs.openVirtualLocation(

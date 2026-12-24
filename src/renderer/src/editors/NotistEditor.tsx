@@ -227,6 +227,11 @@ export function NotistEditor(props: NotistEditorProps) {
     return {
       line: pending.line,
       character: pending.character,
+      ...(pending.endLine !== undefined ? { endLine: pending.endLine } : {}),
+      ...(pending.endCharacter !== undefined
+        ? { endCharacter: pending.endCharacter }
+        : {}),
+      ...(pending.highlightFlash ? { highlightFlash: true } : {}),
       seq: pending.seq,
     };
   };

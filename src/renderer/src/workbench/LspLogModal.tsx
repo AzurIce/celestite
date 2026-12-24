@@ -40,6 +40,7 @@ const EXPECTED_NOTIST_CAPABILITIES: readonly {
     | "editorDecor"
     | "evalWidgets"
     | "renderDocument"
+    | "inspectDocument"
     | "readPackageAsset"
     | "readVirtualDocument";
   label: string;
@@ -61,6 +62,11 @@ const EXPECTED_NOTIST_CAPABILITIES: readonly {
     label: "notist/renderDocument",
     purpose:
       "Full-document HTML preview, headings, and component asset planning",
+  },
+  {
+    key: "inspectDocument",
+    label: "notist/inspectDocument",
+    purpose: "On-demand AST, lowered IR, and evaluated Content IR inspection",
   },
   {
     key: "readPackageAsset",

@@ -728,6 +728,13 @@ export class LspClient {
   }
 
   /**
+   * Returns true if `(serverId, uri)` is currently tracked as an open LSP document.
+   */
+  isDocumentOpen(serverId: string, uri: string): boolean {
+    return this.openDocs.has(this.docKey(serverId, uri));
+  }
+
+  /**
    * Waits until `textDocument/didOpen` (and any in-flight `didChange`) has been
    * dispatched to the main-process LSP stdio stream for `(serverId, uri)`.
    */

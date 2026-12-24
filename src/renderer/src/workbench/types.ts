@@ -55,6 +55,18 @@ export interface TabInstance {
   preview: boolean;
 }
 
+export interface OpenLocationOptions {
+  paneId?: string;
+  /** Optional 0-based end line for range highlight */
+  endLine?: number;
+  /** Optional 0-based UTF-16 end character offset for range highlight */
+  endCharacter?: number;
+  /** Flash a subtle fading highlight over the target range */
+  highlightFlash?: boolean;
+  /** Prefer jumping in an existing non-inspector text editor pane for this document */
+  preferTextEditorPane?: boolean;
+}
+
 export interface EditorLocationTarget {
   docId: string;
   /** Optional pane scope so split panes viewing the same document don't both jump. */
@@ -63,6 +75,12 @@ export interface EditorLocationTarget {
   line: number;
   /** 0-based UTF-16 character offset */
   character: number;
+  /** Optional 0-based end line for range highlight */
+  endLine?: number;
+  /** Optional 0-based UTF-16 end character offset for range highlight */
+  endCharacter?: number;
+  /** When true, flash a subtle range highlight that fades out automatically */
+  highlightFlash?: boolean;
   seq: number;
 }
 
@@ -78,7 +96,12 @@ export interface EditorContext {
   /** Optional custom save hook; defaults to workspace.saveDocument. */
   registerSaveHandler: (handler: (() => void) | null) => void;
   /** Open a file within the current Vault and navigate to a 0-based line/character. */
-  openLocation: (relPath: string, line: number, character: number) => void;
+  openLocation: (
+    relPath: string,
+    line: number,
+    character: number,
+    options?: OpenLocationOptions,
+  ) => void;
   /** Open a read-only LSP virtual document (`notist-builtin:///` or `notist-git:///`) at a 0-based line/character. */
   openVirtualLocation?: (uri: string, line: number, character: number) => void;
   /** Reveal the References / Backlinks dock view. */

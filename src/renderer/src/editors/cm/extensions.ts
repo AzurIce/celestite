@@ -55,6 +55,7 @@ import type { LanguageId } from "../../../../shared/languages";
 import { syntaxHighlighting, syntaxLanguage } from "../../highlighting/syntax";
 import { highlightTheme } from "../../highlighting/theme";
 import { embeddedSelectionField } from "./embeddedSelection";
+import { inspectHighlightField } from "./inspectHighlight";
 import { createMarkdownCommentSourceExtension } from "./markdownComments";
 import { celestiteBaseTheme } from "./theme";
 
@@ -181,6 +182,7 @@ export function createCoreTextExtensions(): Extension[] {
     highlightTheme,
     syntaxHighlighting,
     embeddedSelectionField,
+    inspectHighlightField,
     tooltips({ parent: document.body }),
     history(),
     drawSelection(),

@@ -19,6 +19,8 @@ import {
 } from "./protocol";
 import type {
   EditorDocument,
+  InspectDocumentOptions,
+  InspectDocumentResponse,
   NotistLspLivePreviewCaps,
   PreviewWidgetsOutput,
   ReadPackageAssetResponse,
@@ -458,6 +460,10 @@ export class NotistClient {
     return Boolean(this.getLivePreviewCaps()?.renderDocument);
   }
 
+  supportsInspectDocument(): boolean {
+    return Boolean(this.getLivePreviewCaps()?.inspectDocument);
+  }
+
   supportsVirtualDocuments(): boolean {
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
     return Boolean(extractNotistLivePreviewCaps(status)?.readVirtualDocument);
@@ -523,6 +529,7 @@ export class NotistClient {
   async evalWidgets(
     rootPath: string,
     relPath: string,
+    content?: string,
   ): Promise<PreviewWidgetsOutput | null> {
     if (!rootPath || !relPath || typeof window === "undefined") return null;
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
@@ -533,12 +540,15 @@ export class NotistClient {
     try {
       // Ensure `textDocument/didOpen` (and any pending `didChange`) has been
       // dispatched to `notist lsp` before requesting `notist/evalWidgets`.
-      await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
+      if (content === undefined) {
+        await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
+      }
       const res = (await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/evalWidgets",
         {
           uri,
+          ...(content !== undefined ? { text: content } : {}),
           render: {
             assetBaseUrl: getWorkspaceAssetBaseUrl(),
             mathMode: "raw",
@@ -632,6 +642,71 @@ export class NotistClient {
         },
       )) as RenderDocumentResponse | null;
       return await this.prepareRenderedDocument(res);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Inspects AST, lowered IR, and/or evaluated Content IR via `notist/inspectDocument`.
+   * - When `opts.text` is omitted and the document is open in `notist lsp`, awaits
+   *   pending LSP sync (`awaitDocumentSynced`) so Layer 2 reads the live unsaved buffer.
+   * - When `opts.text` is provided (e.g. unopened or transient buffer), passes it
+   *   directly to Layer 3 without mutating the shared project session.
+   */
+  async inspectDocument(
+    rootPath: string,
+    relPath: string,
+    opts: InspectDocumentOptions = {},
+  ): Promise<InspectDocumentResponse | null> {
+    if (!rootPath || !relPath || typeof window === "undefined") return null;
+    const lsp = getLspClient();
+    const status = lsp.getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+    if (!caps?.inspectDocument) return null;
+
+    const uri = relPathToFileUri(rootPath, relPath);
+    try {
+      if (
+        opts.text === undefined &&
+        lsp.isDocumentOpen(NOTIST_SERVER_ID, uri)
+      ) {
+        await lsp.awaitDocumentSynced(NOTIST_SERVER_ID, uri);
+      }
+      const params: Record<string, unknown> = { uri };
+      if (opts.text !== undefined) {
+        params.text = opts.text;
+      }
+      if (opts.stages && opts.stages.length > 0) {
+        params.stages = opts.stages;
+      }
+      if (
+        opts.lineRange &&
+        (opts.lineRange.startLine !== undefined ||
+          opts.lineRange.endLine !== undefined)
+      ) {
+        params.lineRange = {
+          ...(opts.lineRange.startLine !== undefined
+            ? { startLine: opts.lineRange.startLine }
+            : {}),
+          ...(opts.lineRange.endLine !== undefined
+            ? { endLine: opts.lineRange.endLine }
+            : {}),
+        };
+      }
+      if (opts.selector !== undefined && opts.selector.trim().length > 0) {
+        params.selector = opts.selector.trim();
+      }
+      if (opts.maxNodes !== undefined) {
+        params.maxNodes = opts.maxNodes;
+      }
+
+      const res = (await getTransport().lsp.request(
+        NOTIST_SERVER_ID,
+        "notist/inspectDocument",
+        params,
+      )) as InspectDocumentResponse | null;
+      return res ?? null;
     } catch {
       return null;
     }

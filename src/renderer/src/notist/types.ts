@@ -1,3 +1,5 @@
+import type { LspDiagnostic } from "../../../shared/lsp";
+
 export interface Utf16Range {
   from: number;
   to: number;
@@ -147,11 +149,47 @@ export interface ReadVirtualDocumentResponse {
   readOnly: boolean;
 }
 
+export type InspectStage = "ast" | "lowered" | "evaluated";
+
+export interface InspectLineRange {
+  /** 1-based inclusive start line */
+  startLine?: number;
+  /** 1-based inclusive end line */
+  endLine?: number;
+}
+
+export interface InspectDocumentOptions {
+  /** Transient source text (Layer 3); when omitted, uses Layer 2 open LSP buffer or disk */
+  text?: string;
+  stages?: InspectStage[];
+  lineRange?: InspectLineRange;
+  /** `notist::query` selector (`<id|tag|ctor|function|level>:<value>`) for evaluated stage */
+  selector?: string;
+  maxNodes?: number;
+}
+
+export interface InspectStages {
+  ast?: unknown;
+  lowered?: unknown;
+  evaluated?: unknown;
+}
+
+export interface InspectDocumentResponse {
+  version: number | null;
+  projectRoot: string;
+  stages: InspectStages;
+  diagnostics: LspDiagnostic[];
+  truncated: boolean;
+  missingImports?: string[];
+  missingData?: string[];
+}
+
 export interface NotistLspLivePreviewCaps {
   protocolVersion: number;
   editorDecor: boolean;
   evalWidgets: boolean;
   renderDocument: boolean;
+  inspectDocument: boolean;
   readPackageAsset: boolean;
   readVirtualDocument: boolean;
 }

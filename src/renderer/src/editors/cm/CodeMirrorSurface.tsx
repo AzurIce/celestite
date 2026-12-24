@@ -22,6 +22,11 @@ import type { ExternalReloadGuard } from "../../store/externalSync";
 import type { DocChangeBroadcast } from "../../store/workspace";
 import { hasEmbeddedSelectionEffect } from "./embeddedSelection";
 import {
+  inspectHoverHighlight,
+  setInspectFlashEffect,
+  setInspectHoverEffect,
+} from "./inspectHighlight";
+import {
   computeTextMetrics,
   createCoreTextExtensions,
   createExternalReloadTransactionSpec,
@@ -34,6 +39,9 @@ import {
 export interface SurfaceLocationTarget {
   line: number;
   character: number;
+  endLine?: number;
+  endCharacter?: number;
+  highlightFlash?: boolean;
   seq: number;
 }
 
@@ -103,6 +111,8 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
   let listenerCompartment = new Compartment();
   let appliedExtensions: Extension[] | undefined;
   let version = 1;
+  let flashTimer: number | null = null;
+  let hadHoverHighlight = false;
   const [contextMenu, setContextMenu] = createSignal<{
     x: number;
     y: number;
@@ -121,15 +131,48 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     target: SurfaceLocationTarget | null | undefined,
   ) => {
     if (!view || !target) return;
-    const lineNum = Math.max(
-      1,
-      Math.min(target.line + 1, view.state.doc.lines),
-    );
-    const line = view.state.doc.line(lineNum);
+    const doc = view.state.doc;
+    const lineNum = Math.max(1, Math.min(target.line + 1, doc.lines));
+    const line = doc.line(lineNum);
     const offset = Math.min(line.to, line.from + Math.max(0, target.character));
+
+    let endOffset = offset;
+    if (target.endLine !== undefined) {
+      const endLineNum = Math.max(1, Math.min(target.endLine + 1, doc.lines));
+      const endLineObj = doc.line(endLineNum);
+      endOffset =
+        target.endCharacter !== undefined
+          ? Math.min(
+              endLineObj.to,
+              endLineObj.from + Math.max(0, target.endCharacter),
+            )
+          : endLineObj.to;
+      if (endOffset < offset) endOffset = offset;
+    }
+
+    const effects: Array<
+      | ReturnType<typeof EditorView.scrollIntoView>
+      | ReturnType<typeof setInspectFlashEffect.of>
+    > = [EditorView.scrollIntoView(offset, { y: "center" })];
+
+    if (target.highlightFlash) {
+      if (flashTimer !== null) {
+        window.clearTimeout(flashTimer);
+        flashTimer = null;
+      }
+      effects.push(setInspectFlashEffect.of({ from: offset, to: endOffset }));
+      const targetView = view;
+      flashTimer = window.setTimeout(() => {
+        flashTimer = null;
+        if (view === targetView && view) {
+          view.dispatch({ effects: setInspectFlashEffect.of(null) });
+        }
+      }, 1200);
+    }
+
     view.dispatch({
       selection: { anchor: offset },
-      effects: EditorView.scrollIntoView(offset, { y: "center" }),
+      effects,
     });
     view.focus();
     props.onLocationConsumed?.(target.seq);
@@ -342,6 +385,10 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     });
 
     return () => {
+      if (flashTimer !== null) {
+        window.clearTimeout(flashTimer);
+        flashTimer = null;
+      }
       disconnectSlides?.();
       unregisterReloadGuard?.();
       unsubscribeRemote?.();
@@ -368,6 +415,28 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       applyLocationTarget(target);
     },
     { defer: true },
+  );
+
+  // Apply non-focus-stealing hover preview highlight from IR Inspector
+  createEffect(
+    () => inspectHoverHighlight(),
+    (hover) => {
+      if (!view) return;
+      if (hover && hover.docId === props.docId) {
+        hadHoverHighlight = true;
+        view.dispatch({
+          effects: setInspectHoverEffect.of({
+            from: hover.from,
+            to: hover.to,
+          }),
+        });
+      } else if (hadHoverHighlight) {
+        hadHoverHighlight = false;
+        view.dispatch({
+          effects: setInspectHoverEffect.of(null),
+        });
+      }
+    },
   );
 
   // Sync external document updates (e.g. disk refresh / discard) as isolated undoable reloads

@@ -136,6 +136,27 @@ export function OrcaBotRailIcon(props: IconProps) {
   );
 }
 
+export function IrInspectorRailIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? 17}
+      height={props.size ?? 17}
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="3" y="3" width="4.5" height="3.25" rx="0.9" />
+      <rect x="10.5" y="7.35" width="4.5" height="3.25" rx="0.9" />
+      <rect x="10.5" y="12.25" width="4.5" height="3.25" rx="0.9" />
+      <path d="M5.25 6.25v7.6h5.25" />
+      <path d="M5.25 9h5.25" />
+    </svg>
+  );
+}
+
 export function ExternalLinkIcon(props: IconProps) {
   return (
     <svg

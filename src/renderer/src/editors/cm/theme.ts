@@ -149,6 +149,24 @@ export const celestiteBaseTheme = Prec.low(
     ".cm-searchMatch.cm-searchMatch-selected": {
       backgroundColor: "var(--border-strong)",
     },
+    ".cm-inspect-hover": {
+      backgroundColor:
+        "color-mix(in srgb, var(--syn-function) 13%, transparent)",
+      boxShadow:
+        "inset 0 -1px 0 color-mix(in srgb, var(--syn-function) 40%, transparent)",
+      borderRadius: "2px",
+    },
+    ".cm-inspect-hover-line": {
+      backgroundColor:
+        "color-mix(in srgb, var(--syn-function) 8%, transparent)",
+    },
+    ".cm-inspect-flash": {
+      borderRadius: "2px",
+      animation: "cm-inspect-flash-fade 1200ms var(--ease) forwards",
+    },
+    ".cm-inspect-flash-line": {
+      animation: "cm-inspect-flash-fade 1200ms var(--ease) forwards",
+    },
     ".cm-tooltip": {
       backgroundColor: "var(--bg-elevated)",
       border: "1px solid var(--border)",

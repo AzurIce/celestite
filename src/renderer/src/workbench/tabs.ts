@@ -44,6 +44,7 @@ import type {
   EditorLocationTarget,
   EditorProviderDefinition,
   EditorResolver,
+  OpenLocationOptions,
   StatusItem,
   TabInstance,
 } from "./types";
@@ -412,17 +413,75 @@ export function createTabManager(
     relPath: string,
     line: number,
     character: number,
-    paneId?: string,
+    paneIdOrOptions?: string | OpenLocationOptions,
   ) => {
-    const targetPaneId = paneId ?? activePaneId();
+    const opts: OpenLocationOptions =
+      typeof paneIdOrOptions === "string"
+        ? { paneId: paneIdOrOptions }
+        : (paneIdOrOptions ?? {});
+    const requestedPaneId = opts.paneId ?? activePaneId();
     void workspace.ensureDocumentByPath(relPath).then((doc) => {
       if (!doc) return;
-      openFile(doc.id, { preview: false, paneId: targetPaneId });
+      let targetPaneId = requestedPaneId;
+      let matchedExistingTab: TabInstance | undefined;
+
+      if (opts.preferTextEditorPane) {
+        const state = layoutState();
+        // Prefer a pane whose active tab already edits this doc in a text/code editor
+        for (const [pId, pane] of Object.entries(state.panes)) {
+          const active = pane.tabs.find((t) => t.id === pane.activeTabId);
+          if (
+            active &&
+            active.target.docId === doc.id &&
+            active.editorId !== "notist-ir"
+          ) {
+            targetPaneId = pId;
+            matchedExistingTab = active;
+            break;
+          }
+        }
+        if (!matchedExistingTab) {
+          for (const [pId, pane] of Object.entries(state.panes)) {
+            const tab = pane.tabs.find(
+              (t) => t.target.docId === doc.id && t.editorId !== "notist-ir",
+            );
+            if (tab) {
+              targetPaneId = pId;
+              matchedExistingTab = tab;
+              break;
+            }
+          }
+        }
+      }
+
+      if (matchedExistingTab) {
+        activateTab(matchedExistingTab.id, targetPaneId);
+      } else {
+        const currentPane = layoutState().panes[targetPaneId];
+        const currentActive = currentPane?.tabs.find(
+          (t) => t.id === currentPane.activeTabId,
+        );
+        const preferredEditorId =
+          opts.preferTextEditorPane && currentActive?.editorId === "notist-ir"
+            ? resolver.resolveDefault(doc)?.id
+            : undefined;
+        openFile(doc.id, {
+          preview: false,
+          paneId: targetPaneId,
+          ...(preferredEditorId ? { editorId: preferredEditorId } : {}),
+        });
+      }
+
       setPendingLocation({
         docId: doc.id,
         paneId: targetPaneId,
         line,
         character,
+        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
+        ...(opts.endCharacter !== undefined
+          ? { endCharacter: opts.endCharacter }
+          : {}),
+        ...(opts.highlightFlash ? { highlightFlash: true } : {}),
         seq: locationSeq++,
       });
     });
@@ -693,6 +752,47 @@ export function createTabManager(
     if (newTab) {
       ensureLoadedForProvider(newTab.target.docId, newTab.editorId);
     }
+  };
+
+  /**
+   * Opens `docId` with a specific `editorId` in a split pane alongside the active
+   * pane (or activates it if already open with that editor in any pane).
+   */
+  const openSplitEditor = (
+    docId: string,
+    editorId: string,
+    position: Exclude<DropPosition, "center"> = "right",
+  ) => {
+    if (!resolver.getProvider(editorId)) return;
+    const doc = workspace.getDocument(docId);
+    if (!doc) return;
+
+    const state = layoutState();
+    for (const [pId, pane] of Object.entries(state.panes)) {
+      const existing = pane.tabs.find(
+        (t) => t.target.docId === docId && t.editorId === editorId,
+      );
+      if (existing) {
+        activateTab(existing.id, pId);
+        return;
+      }
+    }
+
+    ensureLoadedForProvider(docId, editorId);
+    const nextTab: TabInstance = {
+      id: idGen.nextTabId(),
+      editorId,
+      target: { kind: "file", docId },
+      preview: false,
+    };
+    const nextState = splitPaneWithNewTab(
+      state,
+      state.activePaneId,
+      position,
+      nextTab,
+      idGen,
+    );
+    setLayoutState(nextState);
   };
 
   const resizeSplit = (
@@ -1237,6 +1337,7 @@ export function createTabManager(
     // Multi-pane & drag-drop
     moveTab,
     splitTab,
+    openSplitEditor,
     resizeSplit,
     resetSplitSizes,
     draggingTab,

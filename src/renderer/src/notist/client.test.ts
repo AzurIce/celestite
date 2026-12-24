@@ -10,6 +10,7 @@ import {
   WORKSPACE_ASSET_BASE_URL,
 } from "./protocol";
 import type {
+  InspectDocumentResponse,
   PreviewWidgetsOutput,
   RenderDocumentResponse,
   RequiredComponent,
@@ -29,6 +30,7 @@ describe("extractNotistLivePreviewCaps", () => {
             editorDecor: true,
             evalWidgets: true,
             renderDocument: true,
+            inspectDocument: true,
             readPackageAsset: true,
             readVirtualDocument: true,
           },
@@ -41,8 +43,37 @@ describe("extractNotistLivePreviewCaps", () => {
       editorDecor: true,
       evalWidgets: true,
       renderDocument: true,
+      inspectDocument: true,
       readPackageAsset: true,
       readVirtualDocument: true,
+    });
+  });
+
+  test("degrades inspectDocument cleanly when legacy server omits it", () => {
+    const legacyStatus: LspServerStatus = {
+      serverId: "notist",
+      name: "Notist",
+      state: "ready",
+      command: "notist",
+      capabilities: {
+        experimental: {
+          notist: {
+            protocolVersion: 1,
+            editorDecor: true,
+            evalWidgets: true,
+          },
+        },
+      },
+    };
+
+    expect(extractNotistLivePreviewCaps(legacyStatus)).toEqual({
+      protocolVersion: 1,
+      editorDecor: true,
+      evalWidgets: true,
+      renderDocument: false,
+      inspectDocument: false,
+      readPackageAsset: false,
+      readVirtualDocument: false,
     });
   });
 
@@ -435,16 +466,18 @@ describe("NotistClient hot-reload lifecycle", () => {
     }
   });
 
-  function setupEnvironment() {
+  function setupEnvironment(opts?: { inspectDocumentCap?: boolean }) {
     const registry = new Map<string, CustomElementConstructor>();
     const definedTags: string[] = [];
     const importedUrls: string[] = [];
+    const lspRequests: Array<{ method: string; params: unknown }> = [];
     let workspaceListener: ((event?: WorkspaceChangeEvent) => void) | null =
       null;
     let statusListener: ((status: LspServerStatus) => void) | null = null;
 
     let evalWidgetsResult: PreviewWidgetsOutput | null = null;
     let renderDocResult: RenderDocumentResponse | null = null;
+    let inspectDocResult: InspectDocumentResponse | null = null;
 
     const fakeCustomElements = {
       get: (name: string) => registry.get(name),
@@ -471,6 +504,7 @@ describe("NotistClient hot-reload lifecycle", () => {
             editorDecor: true,
             evalWidgets: true,
             renderDocument: true,
+            inspectDocument: opts?.inspectDocumentCap ?? true,
             readPackageAsset: true,
             readVirtualDocument: true,
           },
@@ -488,9 +522,15 @@ describe("NotistClient hot-reload lifecycle", () => {
       lsp: {
         listStatus: async () => [readyStatus],
         ensureStarted: async () => readyStatus,
-        request: async (_serverId: string, method: string) => {
+        request: async (
+          _serverId: string,
+          method: string,
+          params?: unknown,
+        ) => {
+          lspRequests.push({ method, params });
           if (method === "notist/evalWidgets") return evalWidgetsResult;
           if (method === "notist/renderDocument") return renderDocResult;
+          if (method === "notist/inspectDocument") return inspectDocResult;
           return null;
         },
         notify: async () => undefined,
@@ -524,6 +564,7 @@ describe("NotistClient hot-reload lifecycle", () => {
       registry,
       definedTags,
       importedUrls,
+      lspRequests,
       initLsp: async () => {
         await lsp.init();
       },
@@ -532,6 +573,9 @@ describe("NotistClient hot-reload lifecycle", () => {
       },
       setEvalWidgetsResult: (res: PreviewWidgetsOutput | null) => {
         evalWidgetsResult = res;
+      },
+      setInspectDocumentResult: (res: InspectDocumentResponse | null) => {
+        inspectDocResult = res;
       },
       setRenderDocResult: (res: RenderDocumentResponse | null) => {
         renderDocResult = res;
@@ -843,5 +887,69 @@ describe("NotistClient hot-reload lifecycle", () => {
     expect(env.importedUrls[2]).toBe(
       "celestite-file://workspace/_notist/rev/2/_notist/pkgs/vault-components/components/pacing/index.js",
     );
+  });
+
+  test("inspectDocument sends Layer 2/3 params and degrades cleanly when capability is absent", async () => {
+    const env = setupEnvironment({ inspectDocumentCap: true });
+    await env.initLsp();
+    expect(env.client.supportsInspectDocument()).toBe(true);
+
+    const mockResp: InspectDocumentResponse = {
+      version: 3,
+      projectRoot: "/vault",
+      stages: {
+        lowered: {
+          attrs: [],
+          blocks: [],
+          symbols: { "10": "components::demo" },
+        },
+      },
+      diagnostics: [],
+      truncated: false,
+    };
+    env.setInspectDocumentResult(mockResp);
+
+    const l2 = await env.client.inspectDocument("/vault", "notes/a.md", {
+      stages: ["lowered", "evaluated"],
+      lineRange: { startLine: 10, endLine: 40 },
+      selector: "ctor:list",
+      maxNodes: 400,
+    });
+    expect(l2).toEqual(mockResp);
+    expect(env.lspRequests.at(-1)).toEqual({
+      method: "notist/inspectDocument",
+      params: {
+        uri: "file:///vault/notes/a.md",
+        stages: ["lowered", "evaluated"],
+        lineRange: { startLine: 10, endLine: 40 },
+        selector: "ctor:list",
+        maxNodes: 400,
+      },
+    });
+
+    // Layer 3 transient text
+    await env.client.inspectDocument("/vault", "notes/a.md", {
+      text: "# transient\n",
+      stages: ["ast"],
+    });
+    expect(env.lspRequests.at(-1)).toEqual({
+      method: "notist/inspectDocument",
+      params: {
+        uri: "file:///vault/notes/a.md",
+        text: "# transient\n",
+        stages: ["ast"],
+      },
+    });
+
+    // Capability degradation: legacy server without inspectDocument
+    const legacy = setupEnvironment({ inspectDocumentCap: false });
+    await legacy.initLsp();
+    expect(legacy.client.supportsInspectDocument()).toBe(false);
+    const degraded = await legacy.client.inspectDocument(
+      "/vault",
+      "notes/a.md",
+    );
+    expect(degraded).toBeNull();
+    expect(legacy.lspRequests.length).toBe(0);
   });
 });

@@ -1,5 +1,6 @@
 import {
   FilesRailIcon,
+  IrInspectorRailIcon,
   OrcaBotRailIcon,
   OutlineRailIcon,
   ProblemsRailIcon,
@@ -9,6 +10,7 @@ import { getLspClient } from "../lsp/client";
 import { getOrcaController } from "../orca/controller";
 import type { WorkbenchViewDefinition } from "../workbench/types";
 import { FileExplorerView } from "./FileExplorerView";
+import { IrInspectorView } from "./IrInspectorView";
 import { OrcaBotView } from "./OrcaBotView";
 import { OutlineView } from "./OutlineView";
 import { ProblemsView } from "./ProblemsView";
@@ -61,6 +63,15 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
     icon: () => <ReferencesRailIcon size={16} />,
     render: (ctx) => (
       <ReferencesView workspace={ctx.workspace} tabs={ctx.tabs} />
+    ),
+  },
+  {
+    id: "ir-inspector",
+    title: "Notist IR",
+    defaultSide: "right",
+    icon: () => <IrInspectorRailIcon size={16} />,
+    render: (ctx) => (
+      <IrInspectorView workspace={ctx.workspace} tabs={ctx.tabs} />
     ),
   },
   {

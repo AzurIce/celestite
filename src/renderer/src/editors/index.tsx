@@ -1,4 +1,6 @@
 import { noteExtensions } from "@shared/languages";
+import { IrInspectorView } from "../views/IrInspectorView";
+import { isNotistInspectablePath } from "../views/irTreeModel";
 import type { EditorProviderDefinition } from "../workbench/types";
 import { CsvEditor } from "./CsvEditor";
 import { EmlViewer } from "./EmlViewer";
@@ -38,6 +40,15 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     role: "option",
     extensions: noteExtensions,
     render: (ctx) => <MarkdownEditor ctx={ctx} />,
+  },
+  {
+    id: "notist-ir",
+    label: "Notist IR",
+    role: "option",
+    canOpen: (doc) => !doc.virtualUri && isNotistInspectablePath(doc.name),
+    render: (ctx) => (
+      <IrInspectorView workspace={ctx.workspace} editorCtx={ctx} />
+    ),
   },
   {
     id: "image",

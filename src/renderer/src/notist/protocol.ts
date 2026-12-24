@@ -100,12 +100,14 @@ export function extractNotistLivePreviewCaps(
   const editorDecor = Boolean(rec.editorDecor);
   const evalWidgets = Boolean(rec.evalWidgets);
   const renderDocument = Boolean(rec.renderDocument);
+  const inspectDocument = Boolean(rec.inspectDocument);
   const readPackageAsset = Boolean(rec.readPackageAsset);
   const readVirtualDocument = Boolean(rec.readVirtualDocument);
   if (
     !editorDecor &&
     !evalWidgets &&
     !renderDocument &&
+    !inspectDocument &&
     !readPackageAsset &&
     !readVirtualDocument
   ) {
@@ -117,6 +119,7 @@ export function extractNotistLivePreviewCaps(
     editorDecor,
     evalWidgets,
     renderDocument,
+    inspectDocument,
     readPackageAsset,
     readVirtualDocument,
   };

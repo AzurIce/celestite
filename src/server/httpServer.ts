@@ -40,6 +40,7 @@ const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024;
 
 const READ_ONLY_LSP_METHODS = new Set([
   "notist/renderDocument",
+  "notist/inspectDocument",
   "notist/readPackageAsset",
   "notist/readVirtualDocument",
   "notist/evalWidgets",
