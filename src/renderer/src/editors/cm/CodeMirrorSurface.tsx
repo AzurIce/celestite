@@ -20,6 +20,7 @@ import {
 } from "../../orca/editorSnapshot";
 import type { ExternalReloadGuard } from "../../store/externalSync";
 import type { DocChangeBroadcast } from "../../store/workspace";
+import { hasEmbeddedSelectionEffect } from "./embeddedSelection";
 import {
   computeTextMetrics,
   createCoreTextExtensions,
@@ -200,11 +201,28 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
           });
         }
       }
-      if (update.docChanged || update.selectionSet || update.focusChanged) {
-        if (update.docChanged || update.selectionSet) {
+      const embeddedSelectionChanged = hasEmbeddedSelectionEffect(
+        update.transactions,
+      );
+      if (
+        update.docChanged ||
+        update.selectionSet ||
+        update.focusChanged ||
+        embeddedSelectionChanged
+      ) {
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          embeddedSelectionChanged
+        ) {
           props.onMetrics?.(computeTextMetrics(update.state));
         }
-        if (update.view.hasFocus || update.docChanged || update.selectionSet) {
+        if (
+          update.view.hasFocus ||
+          update.docChanged ||
+          update.selectionSet ||
+          embeddedSelectionChanged
+        ) {
           publishEditorSnapshot(update.state, mountedDocId);
         }
       }
@@ -389,10 +407,15 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     const hasSelection = snap.selections.some(
       (s) => !s.isEmpty && s.text.length > 0,
     );
-    const selectedText = currentView.state.selection.ranges
-      .filter((r) => !r.empty)
-      .map((r) => currentView.state.sliceDoc(r.from, r.to))
-      .join("\n");
+    const selectedText =
+      currentView.state.selection.ranges
+        .filter((r) => !r.empty)
+        .map((r) => currentView.state.sliceDoc(r.from, r.to))
+        .join("\n") ||
+      snap.selections
+        .filter((s) => !s.isEmpty && s.text.length > 0)
+        .map((s) => s.text)
+        .join("\n");
 
     const items: ContextMenuItem[] = [
       {

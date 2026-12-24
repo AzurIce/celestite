@@ -179,6 +179,8 @@ export const markdownEditorTheme = EditorView.theme({
   "&": {
     fontFamily: "var(--font-editor)",
     fontSize: "var(--editor-font-size, 15px)",
+    "--list-step": "1.5em",
+    "--list-marker-w": "1.35em",
   },
   ".cm-scroller": {
     lineHeight: "1.75",

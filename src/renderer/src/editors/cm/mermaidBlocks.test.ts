@@ -121,4 +121,37 @@ describe("findMermaidBlocks", () => {
     expect(blocks[1].contentFrom).toBe(blocks[1].openFenceTo);
     expect(blocks[1].contentTo).toBe(blocks[1].openFenceTo);
   });
+
+  test("parses Mermaid blocks nested inside 2nd-level unordered and ordered lists with stripped indent and listDepth", () => {
+    const doc = Text.of([
+      "- Outer item",
+      "  - Inner item",
+      "",
+      "    ```mermaid",
+      "    graph TD",
+      "      A --> B",
+      "    ```",
+      "",
+      "1. Ordered outer",
+      "   1. Ordered inner",
+      "",
+      "      ```mermaid",
+      "      flowchart LR",
+      "        X --> Y",
+      "      ```",
+    ]);
+
+    const blocks = findMermaidBlocks(doc);
+    expect(blocks).toHaveLength(2);
+
+    expect(blocks[0].startLine).toBe(4);
+    expect(blocks[0].endLine).toBe(7);
+    expect(blocks[0].listDepth).toBe(2);
+    expect(blocks[0].source).toBe("graph TD\n  A --> B");
+
+    expect(blocks[1].startLine).toBe(12);
+    expect(blocks[1].endLine).toBe(15);
+    expect(blocks[1].listDepth).toBe(2);
+    expect(blocks[1].source).toBe("flowchart LR\n  X --> Y");
+  });
 });

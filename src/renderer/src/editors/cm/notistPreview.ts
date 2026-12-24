@@ -6,6 +6,7 @@ import {
   RangeSetBuilder,
   StateEffect,
   StateField,
+  type Text,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -23,6 +24,13 @@ import type {
   Utf16Range,
   WidgetSlotKind,
 } from "../../notist/types";
+import {
+  computeNotistListDepthAtRange,
+  extractNotistListItems,
+  ListBulletWidget,
+  measureIndentColumns,
+  sharedListLayoutTheme,
+} from "./listLayout";
 import {
   findMarkdownComments,
   isLspCommentDecorKind,
@@ -60,7 +68,7 @@ interface DecorFieldState {
   decors: EditorDecor[];
 }
 
-interface TrackedWidget {
+export interface TrackedWidget {
   slotId: number;
   kind: WidgetSlotKind;
   from: number;
@@ -91,55 +99,186 @@ interface ScrollAnchor {
 
 const widgetCleanups = new WeakMap<HTMLElement, () => void>();
 
+function measureWidgetContentWidth(bodyEl: HTMLElement): number | null {
+  const bodyRect = bodyEl.getBoundingClientRect();
+  if (bodyRect.width <= 0) return null;
+
+  let firstEl: Element | null = null;
+  for (let i = 0; i < bodyEl.children.length; i++) {
+    const child = bodyEl.children[i]!;
+    const tag = child.tagName.toUpperCase();
+    if (tag === "STYLE" || tag === "SCRIPT") continue;
+    firstEl = child;
+    break;
+  }
+  if (!firstEl) return null;
+
+  let rightEdge = firstEl.getBoundingClientRect().right - bodyRect.left;
+
+  // Custom elements (e.g. Pele / Lit components) may have a full-width block
+  // host whose inner Shadow DOM card has a narrower visual max-width.
+  if (firstEl instanceof HTMLElement && firstEl.shadowRoot) {
+    let shadowMaxRight = 0;
+    for (let i = 0; i < firstEl.shadowRoot.children.length; i++) {
+      const sc = firstEl.shadowRoot.children[i]!;
+      const tag = sc.tagName.toUpperCase();
+      if (tag === "STYLE" || tag === "SCRIPT") continue;
+      const scRect = sc.getBoundingClientRect();
+      if (scRect.width > 0 && scRect.height > 0) {
+        shadowMaxRight = Math.max(shadowMaxRight, scRect.right - bodyRect.left);
+      }
+    }
+    if (shadowMaxRight > 0 && shadowMaxRight < rightEdge - 2) {
+      rightEdge = shadowMaxRight;
+    }
+  }
+
+  if (rightEdge <= 0 || rightEdge >= bodyRect.width - 2) {
+    return null;
+  }
+  return Math.max(
+    48,
+    Math.min(Math.round(rightEdge), Math.round(bodyRect.width)),
+  );
+}
+
 /**
  * Preserves rendered widget body height across collapsed <-> expanded swaps so
  * async Web Components (e.g. Pele / KaTeX / Mermaid) do not momentarily flash
- * to 0px and clamp `scrollTop`.
+ * to 0px and clamp `scrollTop`. When `widthAnchorEl` is provided, also syncs
+ * `--widget-content-w` from the rendered child width so the hover-only `</>`
+ * badge stays anchored to the widget's real right edge.
  */
 function attachWidgetHeightCache(
   rootEl: HTMLElement,
   bodyEl: HTMLElement,
   slotId: number,
   heightCache: Map<number, number>,
+  widthAnchorEl?: HTMLElement,
 ): void {
   const cached = heightCache.get(slotId);
   if (cached && cached > 0) {
     bodyEl.style.minHeight = `${cached}px`;
   }
 
+  const syncContentWidth = () => {
+    if (!widthAnchorEl) return;
+    const measured = measureWidgetContentWidth(bodyEl);
+    if (measured !== null) {
+      widthAnchorEl.style.setProperty("--widget-content-w", `${measured}px`);
+    } else {
+      widthAnchorEl.style.removeProperty("--widget-content-w");
+    }
+  };
+
   let settled = false;
   const releaseMinHeight = () => {
     if (settled) return;
     settled = true;
     bodyEl.style.minHeight = "";
+    syncContentWidth();
   };
 
   const settleTimer = window.setTimeout(releaseMinHeight, 260);
   let observer: ResizeObserver | null = null;
+  const observedTargets = new Set<Element>();
+
+  const observeChildTargets = () => {
+    if (!observer) return;
+    const first = bodyEl.firstElementChild;
+    if (first && !observedTargets.has(first)) {
+      observedTargets.add(first);
+      observer.observe(first);
+    }
+    if (first instanceof HTMLElement && first.shadowRoot) {
+      for (let i = 0; i < first.shadowRoot.children.length; i++) {
+        const sc = first.shadowRoot.children[i]!;
+        const tag = sc.tagName.toUpperCase();
+        if (tag === "STYLE" || tag === "SCRIPT") continue;
+        if (!observedTargets.has(sc)) {
+          observedTargets.add(sc);
+          observer.observe(sc);
+        }
+      }
+    }
+  };
 
   if (typeof ResizeObserver !== "undefined") {
     observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const h = Math.round(entry.contentRect.height);
-        if (h > 20) {
-          heightCache.set(slotId, h);
+        if (entry.target === bodyEl) {
+          const h = Math.round(entry.contentRect.height);
+          if (h > 20) {
+            heightCache.set(slotId, h);
+          }
         }
       }
+      observeChildTargets();
+      syncContentWidth();
       if (!settled && bodyEl.scrollHeight > 20) {
         window.requestAnimationFrame(releaseMinHeight);
       }
     });
+    observedTargets.add(bodyEl);
     observer.observe(bodyEl);
+    observeChildTargets();
+  }
+
+  if (widthAnchorEl && typeof window !== "undefined") {
+    window.requestAnimationFrame(() => {
+      observeChildTargets();
+      syncContentWidth();
+    });
   }
 
   widgetCleanups.set(rootEl, () => {
     window.clearTimeout(settleTimer);
     observer?.disconnect();
+    observedTargets.clear();
     const rect = bodyEl.getBoundingClientRect();
     if (rect.height > 20) {
       heightCache.set(slotId, Math.round(rect.height));
     }
   });
+}
+
+/**
+ * Resolves the effective replacement range for a widget. For block widgets
+ * (`isBlock === true`), extends `from` back to `line.from` when `[line.from, from)`
+ * contains only spaces/tabs (and similarly absorbs trailing whitespace on the
+ * closing line), eliminating residual empty `.cm-line` gaps above indented
+ * block components inside lists.
+ */
+export function resolveBlockWidgetSpan(
+  doc: Text,
+  from: number,
+  to: number,
+  isBlock: boolean,
+): { from: number; to: number } {
+  const docLen = doc.length;
+  let resolvedFrom = Math.max(0, Math.min(from, docLen));
+  let resolvedTo = Math.max(resolvedFrom, Math.min(to, docLen));
+  if (!isBlock || resolvedTo <= resolvedFrom) {
+    return { from: resolvedFrom, to: resolvedTo };
+  }
+
+  const startLine = doc.lineAt(resolvedFrom);
+  if (
+    resolvedFrom > startLine.from &&
+    /^[ \t]+$/.test(doc.sliceString(startLine.from, resolvedFrom))
+  ) {
+    resolvedFrom = startLine.from;
+  }
+
+  const endLine = doc.lineAt(resolvedTo);
+  if (
+    resolvedTo < endLine.to &&
+    /^[ \t]+$/.test(doc.sliceString(resolvedTo, endLine.to))
+  ) {
+    resolvedTo = endLine.to;
+  }
+
+  return { from: resolvedFrom, to: resolvedTo };
 }
 
 function getRelTopForPos(view: EditorView, pos: number): number {
@@ -156,14 +295,12 @@ function getActiveBlockSlots(
   widgets: TrackedWidget[],
 ): number[] {
   const focused = state.field(focusField);
-  const docLen = state.doc.length;
   const active: number[] = [];
   for (const w of widgets) {
     if (!w.isBlock || w.kind === "table") continue;
-    const from = Math.max(0, Math.min(w.from, docLen));
-    const to = Math.max(from, Math.min(w.to, docLen));
-    if (to <= from) continue;
-    if (isRangeTouched(state, focused, from, to)) {
+    const span = resolveBlockWidgetSpan(state.doc, w.from, w.to, w.isBlock);
+    if (span.to <= span.from) continue;
+    if (isRangeTouched(state, focused, span.from, span.to)) {
       active.push(w.slotId);
     }
   }
@@ -176,18 +313,6 @@ function sameSlotList(a: readonly number[], b: readonly number[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
-}
-
-class BulletWidget extends WidgetType {
-  toDOM(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = "cm-notist-bullet";
-    span.setAttribute("aria-hidden", "true");
-    return span;
-  }
-  eq(): boolean {
-    return true;
-  }
 }
 
 class CheckboxWidget extends WidgetType {
@@ -285,6 +410,7 @@ class NotistHtmlWidget extends WidgetType {
     private readonly heightCache: Map<number, number>,
     private readonly onBeforeEnter?: (pos: number, relTop: number) => void,
     private readonly onNavigate?: (target: string) => void,
+    readonly listDepth = 0,
   ) {
     super();
   }
@@ -296,7 +422,7 @@ class NotistHtmlWidget extends WidgetType {
   get estimatedHeight(): number {
     if (!this.isBlock) return -1;
     const cached = this.heightCache.get(this.slotId);
-    return cached && cached > 0 ? cached + 22 : -1;
+    return cached && cached > 0 ? cached + 8 : -1;
   }
 
   eq(other: NotistHtmlWidget): boolean {
@@ -305,7 +431,8 @@ class NotistHtmlWidget extends WidgetType {
       this.slotId === other.slotId &&
       this.kind === other.kind &&
       this.html === other.html &&
-      this.isBlock === other.isBlock
+      this.isBlock === other.isBlock &&
+      this.listDepth === other.listDepth
     );
   }
 
@@ -315,11 +442,19 @@ class NotistHtmlWidget extends WidgetType {
       // `getBoundingClientRect().height` height map includes vertical spacing.
       const wrap = document.createElement("div");
       wrap.className = "cm-notist-block-wrap";
+      if (this.listDepth > 0) {
+        wrap.style.setProperty("--list-depth", String(this.listDepth));
+      }
 
       const el = document.createElement("div");
-      el.className = this.isInteractiveBlock
-        ? "cm-notist-block-widget cm-notist-block-interactive"
-        : "cm-notist-block-widget";
+      const widgetClasses = ["cm-notist-block-widget"];
+      if (this.isInteractiveBlock) {
+        widgetClasses.push("cm-notist-block-interactive");
+      }
+      if (this.kind === "math-block") {
+        widgetClasses.push("cm-notist-block-math");
+      }
+      el.className = widgetClasses.join(" ");
 
       const enterSourceMode = () => {
         const pos = view.posAtDOM(wrap);
@@ -361,7 +496,7 @@ class NotistHtmlWidget extends WidgetType {
       el.appendChild(body);
       wrap.appendChild(el);
 
-      attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
+      attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache, el);
 
       body.addEventListener("click", (e) => {
         const target = findNotistHrefInEvent(e);
@@ -438,12 +573,17 @@ class NotistErrorWidget extends WidgetType {
     private readonly message: string,
     private readonly isBlock: boolean,
     private readonly onBeforeEnter?: (pos: number, relTop: number) => void,
+    readonly listDepth = 0,
   ) {
     super();
   }
 
   eq(other: NotistErrorWidget): boolean {
-    return this.message === other.message && this.isBlock === other.isBlock;
+    return (
+      this.message === other.message &&
+      this.isBlock === other.isBlock &&
+      this.listDepth === other.listDepth
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -457,6 +597,9 @@ class NotistErrorWidget extends WidgetType {
       ? (() => {
           const wrap = document.createElement("div");
           wrap.className = "cm-notist-widget-error-wrap";
+          if (this.listDepth > 0) {
+            wrap.style.setProperty("--list-depth", String(this.listDepth));
+          }
           wrap.appendChild(el);
           return wrap;
         })()
@@ -499,6 +642,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
     private readonly heightCache: Map<number, number>,
     private readonly onExitSource?: (view: EditorView) => void,
     private readonly onNavigate?: (target: string) => void,
+    readonly listDepth = 0,
   ) {
     super();
   }
@@ -513,13 +657,17 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       this.slotId === other.slotId &&
       this.html === other.html &&
       this.error === other.error &&
-      this.stale === other.stale
+      this.stale === other.stale &&
+      this.listDepth === other.listDepth
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-notist-preview-tray-wrap";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const tray = document.createElement("div");
     tray.className = this.stale
@@ -594,7 +742,11 @@ class NotistLivePreviewTrayWidget extends WidgetType {
 
 const hideDeco = Decoration.replace({});
 const hideBlockDeco = Decoration.replace({ block: true });
-const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
+const bulletDecos = [
+  Decoration.replace({ widget: new ListBulletWidget(0) }),
+  Decoration.replace({ widget: new ListBulletWidget(1) }),
+  Decoration.replace({ widget: new ListBulletWidget(2) }),
+] as const;
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 
 function mapRange(changes: ChangeDesc, r: Utf16Range): Utf16Range {
@@ -704,12 +856,16 @@ export function buildNotistDecorSet(
     });
   };
 
-  const addLine = (pos: number, cls: string) => {
+  const addLine = (
+    pos: number,
+    cls: string,
+    attributes?: Record<string, string>,
+  ) => {
     const line = doc.lineAt(clamp(pos));
     pending.push({
       from: line.from,
       to: line.from,
-      deco: Decoration.line({ class: cls }),
+      deco: Decoration.line({ class: cls, attributes }),
     });
   };
 
@@ -770,6 +926,45 @@ export function buildNotistDecorSet(
       addMark(c.from, c.to, "cm-md-comment");
       for (const m of c.markers) {
         addMark(m.from, m.to, "cm-md-comment-marker");
+      }
+    }
+  }
+
+  const listItems = extractNotistListItems(doc, decors);
+  const listItemByDecor = new Map(
+    listItems.map((it) => [it.decor, it] as const),
+  );
+  const listItemLineSet = new Set(listItems.map((it) => it.startLine));
+  const excludedContLines = new Set<number>();
+
+  for (const d of decors) {
+    if (typeof d.kind !== "object" || d.kind === null) continue;
+    const from = clamp(d.span.from);
+    const to = clamp(d.span.to);
+    if (to < from) continue;
+    if (
+      d.kind.type === "code-block" ||
+      d.kind.type === "quote" ||
+      (d.kind.type === "widget-slot" && d.kind.is_block)
+    ) {
+      const startLn = doc.lineAt(from).number;
+      const endPos = to > from ? to - 1 : from;
+      const endLn = doc.lineAt(endPos).number;
+      for (let ln = startLn; ln <= endLn; ln++) {
+        excludedContLines.add(ln);
+      }
+    } else if (d.kind.type === "notist-attr") {
+      const startLn = doc.lineAt(from).number;
+      const endPos = to > from ? to - 1 : from;
+      const endLn = doc.lineAt(endPos).number;
+      const isBlockAttr =
+        d.kind.is_doc ||
+        endLn > startLn ||
+        (from === doc.line(startLn).from && to >= doc.line(endLn).to);
+      if (isBlockAttr) {
+        for (let ln = startLn; ln <= endLn; ln++) {
+          excludedContLines.add(ln);
+        }
       }
     }
   }
@@ -861,15 +1056,30 @@ export function buildNotistDecorSet(
       }
       case "list-item": {
         const marker = d.kind.marker;
+        const itemInfo = listItemByDecor.get(d);
+        const depth = itemInfo?.depth ?? 0;
+        const markerLine = doc.lineAt(clamp(marker.from));
         const lineActive = isLineTouched(state, focused, marker.from);
+        const leadingText = doc.sliceString(
+          markerLine.from,
+          clamp(marker.from),
+        );
+        const hasLeadingWs =
+          marker.from > markerLine.from && /^[ \t]+$/.test(leadingText);
+
+        addLine(markerLine.from, "cm-list-line", {
+          style: `--list-depth: ${depth}`,
+        });
+
         if (d.kind.checkbox) {
           const cb = d.kind.checkbox;
           if (!lineActive) {
+            const hideStart = hasLeadingWs ? markerLine.from : marker.from;
             const hideEnd =
               doc.sliceString(clamp(marker.to), clamp(marker.to + 1)) === " "
                 ? marker.to + 1
                 : marker.to;
-            addReplace(marker.from, hideEnd, hideDeco);
+            addReplace(hideStart, hideEnd, hideDeco);
             addReplace(
               cb.span.from,
               cb.span.to,
@@ -887,11 +1097,21 @@ export function buildNotistDecorSet(
           }
         } else if (!d.kind.ordered) {
           if (!lineActive) {
-            addReplace(marker.from, marker.to, bulletDeco);
+            if (hasLeadingWs) {
+              addReplace(markerLine.from, marker.from, hideDeco);
+            }
+            const markerEnd =
+              doc.sliceString(clamp(marker.to), clamp(marker.to + 1)) === " "
+                ? marker.to + 1
+                : marker.to;
+            addReplace(marker.from, markerEnd, bulletDecos[depth % 3]!);
           } else {
             addMark(marker.from, marker.to, "cm-notist-syntax");
           }
         } else {
+          if (!lineActive && hasLeadingWs) {
+            addReplace(markerLine.from, marker.from, hideDeco);
+          }
           addMark(marker.from, marker.to, "cm-notist-syntax");
         }
         break;
@@ -977,6 +1197,40 @@ export function buildNotistDecorSet(
     }
   }
 
+  // Apply aligned continuation indentation (`.cm-list-cont-line`) to lines
+  // inside enclosing `list-item` spans that are not list-marker lines or block
+  // containers (e.g. continuation paragraphs, standalone `![alt](url)` images).
+  if (listItems.length > 0) {
+    const contDepthByLine = new Map<number, number>();
+    for (const item of listItems) {
+      for (let ln = item.startLine + 1; ln <= item.endLine; ln++) {
+        if (listItemLineSet.has(ln) || excludedContLines.has(ln)) continue;
+        contDepthByLine.set(ln, (contDepthByLine.get(ln) ?? 0) + 1);
+      }
+    }
+
+    for (const [ln, contDepth] of contDepthByLine) {
+      if (ln < 1 || ln > doc.lines) continue;
+      const line = doc.line(ln);
+      if (line.text.trim().length === 0) continue;
+      if (
+        comments.length > 0 &&
+        isRangeInsideComments(comments, line.from, line.to)
+      ) {
+        continue;
+      }
+      addLine(line.from, "cm-list-cont-line", {
+        style: `--list-cont-depth: ${contDepth}`,
+      });
+      if (!isLineTouched(state, focused, line.from)) {
+        const { length: wsLen } = measureIndentColumns(line.text);
+        if (wsLen > 0) {
+          addReplace(line.from, line.from + wsLen, hideDeco);
+        }
+      }
+    }
+  }
+
   pending.sort(
     (a, b) =>
       a.from - b.from || a.deco.startSide - b.deco.startSide || a.to - b.to,
@@ -994,9 +1248,11 @@ export function buildNotistDecorSet(
   return builder.finish();
 }
 
-function buildWidgetDecorSet(
+export function buildNotistWidgetDecorSet(
   state: EditorState,
-  widgets: TrackedWidget[],
+  widgets: readonly TrackedWidget[],
+  decors: readonly EditorDecor[],
+  focused: boolean,
   heightCache: Map<number, number>,
   onBeforeEnterBlock: (pos: number, relTop: number) => void,
   onExitBlockSource: (view: EditorView) => void,
@@ -1004,7 +1260,6 @@ function buildWidgetDecorSet(
 ): DecorationSet {
   const doc = state.doc;
   const docLen = doc.length;
-  const focused = state.field(focusField);
   const comments = findMarkdownComments(doc);
   const pending: PendingDeco[] = [];
 
@@ -1012,20 +1267,29 @@ function buildWidgetDecorSet(
     // GFM Pipe Tables are rendered & edited in-place by `tablePreview`
     // (direct-manipulation structural control with `</>` source escape hatch).
     if (w.kind === "table") continue;
-    const from = Math.max(0, Math.min(w.from, docLen));
-    const to = Math.max(from, Math.min(w.to, docLen));
-    if (to <= from) continue;
-    if (comments.length > 0 && isRangeInsideComments(comments, from, to)) {
+    const rawFrom = Math.max(0, Math.min(w.from, docLen));
+    const rawTo = Math.max(rawFrom, Math.min(w.to, docLen));
+    if (rawTo <= rawFrom) continue;
+    if (
+      comments.length > 0 &&
+      isRangeInsideComments(comments, rawFrom, rawTo)
+    ) {
       continue;
     }
 
-    const active = isRangeTouched(state, focused, from, to);
+    const span = resolveBlockWidgetSpan(doc, rawFrom, rawTo, w.isBlock);
+    const replaceFrom = span.from;
+    const replaceTo = span.to;
+    const listDepth = w.isBlock
+      ? computeNotistListDepthAtRange(doc, decors, rawFrom, rawTo)
+      : 0;
+    const active = isRangeTouched(state, focused, replaceFrom, replaceTo);
 
     if (!active) {
       if (w.html !== null) {
         pending.push({
-          from,
-          to,
+          from: replaceFrom,
+          to: replaceTo,
           isReplace: true,
           deco: Decoration.replace({
             widget: new NotistHtmlWidget(
@@ -1036,20 +1300,22 @@ function buildWidgetDecorSet(
               heightCache,
               onBeforeEnterBlock,
               onNavigate,
+              listDepth,
             ),
             block: w.isBlock,
           }),
         });
       } else if (w.error) {
         pending.push({
-          from,
-          to,
+          from: replaceFrom,
+          to: replaceTo,
           isReplace: true,
           deco: Decoration.replace({
             widget: new NotistErrorWidget(
               w.error,
               w.isBlock,
               onBeforeEnterBlock,
+              listDepth,
             ),
             block: w.isBlock,
           }),
@@ -1059,9 +1325,11 @@ function buildWidgetDecorSet(
       // Editing inside a block widget: style source lines as a monospace code card
       // seamlessly joined with the live preview tray directly below.
       const hasTray = w.html !== null || w.error !== null;
-      const startLine = doc.lineAt(from).number;
-      const endPos = to > from ? to - 1 : from;
+      const startLine = doc.lineAt(replaceFrom).number;
+      const endPos = replaceTo > replaceFrom ? replaceTo - 1 : replaceFrom;
       const endLine = doc.lineAt(endPos).number;
+      const depthAttr =
+        listDepth > 0 ? { style: `--list-depth: ${listDepth}` } : undefined;
 
       for (let ln = startLine; ln <= endLine; ln++) {
         const lineObj = doc.line(ln);
@@ -1074,7 +1342,10 @@ function buildWidgetDecorSet(
         pending.push({
           from: lineObj.from,
           to: lineObj.from,
-          deco: Decoration.line({ class: classes.join(" ") }),
+          deco: Decoration.line({
+            class: classes.join(" "),
+            attributes: depthAttr,
+          }),
         });
       }
 
@@ -1092,6 +1363,7 @@ function buildWidgetDecorSet(
               heightCache,
               onExitBlockSource,
               onNavigate,
+              listDepth,
             ),
             block: true,
             side: 1,
@@ -1101,8 +1373,8 @@ function buildWidgetDecorSet(
     } else {
       // Editing inside an inline widget (e.g. inline math / #expr): subtle monospace pill
       pending.push({
-        from,
-        to,
+        from: rawFrom,
+        to: rawTo,
         deco: Decoration.mark({ class: "cm-notist-widget-source-inline" }),
       });
     }
@@ -1200,15 +1472,6 @@ const notistLivePreviewTheme = EditorView.theme({
     paddingLeft: "14px !important",
     color: "var(--text-secondary)",
   },
-  ".cm-notist-bullet": {
-    display: "inline-block",
-    width: "5px",
-    height: "5px",
-    borderRadius: "50%",
-    backgroundColor: "var(--text-muted)",
-    verticalAlign: "middle",
-    margin: "0 4px 2px 2px",
-  },
   ".cm-notist-checkbox": {
     appearance: "none",
     width: "14px",
@@ -1220,6 +1483,7 @@ const notistLivePreviewTheme = EditorView.theme({
     cursor: "pointer",
     position: "relative",
     verticalAlign: "baseline",
+    textIndent: "0",
   },
   ".cm-notist-checkbox:checked": {
     backgroundColor: "var(--text-primary)",
@@ -1299,60 +1563,56 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-block-wrap": {
     margin: "0",
-    padding: "10px 0",
+    padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-notist-block-widget": {
     position: "relative",
     margin: "0",
-    borderRadius: "8px",
-    border: "1px solid var(--border-subtle)",
-    backgroundColor: "var(--bg-chrome)",
+    borderRadius: "6px",
+    border: "none",
+    backgroundColor: "transparent",
+    outline: "1px solid transparent",
+    outlineOffset: "2px",
     cursor: "pointer",
     maxWidth: "100%",
     whiteSpace: "normal",
     wordBreak: "normal",
     overflowWrap: "normal",
-    transition: "border-color 120ms ease, outline-color 120ms ease",
+    transition: "outline-color 120ms ease",
   },
   ".cm-notist-block-widget:hover": {
-    borderColor: "var(--border)",
+    outlineColor: "var(--border-subtle)",
   },
   ".cm-notist-block-interactive": {
-    border: "none",
-    backgroundColor: "transparent",
     cursor: "default",
-    outline: "1px solid transparent",
-    outlineOffset: "4px",
   },
-  ".cm-notist-block-interactive:hover, .cm-notist-block-interactive:focus-within":
-    {
-      outlineColor: "var(--border-subtle)",
-    },
+  ".cm-notist-block-math > .cm-notist-block-body": {
+    display: "flex",
+    justifyContent: "center",
+    padding: "4px 0",
+  },
   ".cm-notist-block-body": {
-    padding: "10px 14px",
-    overflowX: "auto",
-  },
-  ".cm-notist-block-interactive > .cm-notist-block-body": {
     padding: "0",
+    overflowX: "auto",
   },
   ".cm-notist-block-toolbar": {
     position: "absolute",
-    top: "-13px",
-    right: "10px",
+    top: "4px",
+    right: "calc(100% - min(var(--widget-content-w, 100%), 100%) + 4px)",
     zIndex: "5",
     display: "flex",
     alignItems: "center",
     gap: "2px",
-    padding: "2px 4px",
-    borderRadius: "6px",
+    padding: "2px",
+    borderRadius: "5px",
     border: "1px solid var(--border)",
-    backgroundColor: "var(--bg-elevated, var(--bg-canvas))",
-    boxShadow: "0 2px 8px rgba(0, 0, 0, 0.06)",
+    backgroundColor: "color-mix(in srgb, var(--bg-canvas) 82%, transparent)",
+    backdropFilter: "blur(6px)",
     opacity: "0",
     pointerEvents: "none",
     transition: "opacity 120ms ease",
   },
-  ".cm-notist-block-widget:hover .cm-notist-block-toolbar, .cm-notist-block-widget:focus-within .cm-notist-block-toolbar":
+  ".cm-notist-block-widget:hover .cm-notist-block-toolbar, .cm-notist-block-toolbar:has(.cm-notist-block-action:focus-visible)":
     {
       opacity: "1",
       pointerEvents: "auto",
@@ -1368,9 +1628,10 @@ const notistLivePreviewTheme = EditorView.theme({
     color: "var(--text-secondary)",
     cursor: "pointer",
   },
-  ".cm-notist-block-action:hover": {
+  ".cm-notist-block-action:hover, .cm-notist-block-action:focus-visible": {
     backgroundColor: "var(--bg-hover)",
     color: "var(--text-primary)",
+    outline: "none",
   },
   ".cm-notist-inline-widget": {
     display: "inline",
@@ -1380,6 +1641,7 @@ const notistLivePreviewTheme = EditorView.theme({
     whiteSpace: "normal",
     wordBreak: "normal",
     overflowWrap: "normal",
+    textIndent: "0",
   },
   ".cm-notist-block-widget table, .cm-notist-preview-tray-body table": {
     width: "100%",
@@ -1420,7 +1682,7 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-widget-error-wrap": {
     margin: "0",
-    padding: "6px 0",
+    padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-notist-widget-error-block": {
     padding: "8px 12px",
@@ -1438,6 +1700,7 @@ const notistLivePreviewTheme = EditorView.theme({
     color: "var(--text-primary)",
     borderLeft: "1px solid var(--border)",
     borderRight: "1px solid var(--border)",
+    marginLeft: "calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
     paddingLeft: "14px !important",
     paddingRight: "14px !important",
   },
@@ -1465,7 +1728,7 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-preview-tray-wrap": {
     margin: "0",
-    padding: "0 0 10px 0",
+    padding: "0 0 10px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-notist-preview-tray": {
     margin: "0",
@@ -1653,11 +1916,13 @@ export function createNotistLivePreviewExtension(
   };
 
   const widgetProvider = EditorView.decorations.compute(
-    [widgetField, focusField, "selection", "doc"],
+    [widgetField, decorField, focusField, "selection", "doc"],
     (state) =>
-      buildWidgetDecorSet(
+      buildNotistWidgetDecorSet(
         state,
         state.field(widgetField).widgets,
+        state.field(decorField).decors,
+        state.field(focusField),
         heightCache,
         setPendingAnchor,
         exitActiveBlockSource,
@@ -1737,13 +2002,16 @@ export function createNotistLivePreviewExtension(
           if (clickPos === null) return;
 
           // Only anchor when clicking outside the currently active block widget
-          const insideActive = widgets.some(
-            (w) =>
-              w.isBlock &&
-              activeSlots.includes(w.slotId) &&
-              clickPos >= w.from &&
-              clickPos <= w.to,
-          );
+          const insideActive = widgets.some((w) => {
+            if (!w.isBlock || !activeSlots.includes(w.slotId)) return false;
+            const span = resolveBlockWidgetSpan(
+              this.view.state.doc,
+              w.from,
+              w.to,
+              w.isBlock,
+            );
+            return clickPos >= span.from && clickPos <= span.to;
+          });
           if (insideActive) return;
 
           const relTop = getRelTopForPos(this.view, clickPos);
@@ -1945,7 +2213,14 @@ export function createNotistLivePreviewExtension(
   const tablePreviewExtension = createTablePreviewExtension({
     docPath: options.path,
     onNavigate: options.onNavigate,
-    extraDeps: [widgetField],
+    extraDeps: [widgetField, decorField],
+    getListDepth: (state, from, to) =>
+      computeNotistListDepthAtRange(
+        state.doc,
+        state.field(decorField).decors,
+        from,
+        to,
+      ),
     getRenderedTableHtml: (state, from, to) => {
       const widgets = state.field(widgetField).widgets;
       const match = widgets.find(
@@ -1970,6 +2245,7 @@ export function createNotistLivePreviewExtension(
     tablePreviewExtension,
     focusHandlers,
     coordinatorPlugin,
+    sharedListLayoutTheme,
     notistLivePreviewTheme,
     markdownCommentTheme,
     markdownCommentKeymap,

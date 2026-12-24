@@ -11,6 +11,8 @@ import {
   escapeTableCellText,
   extractMarkdownImages,
   findPipeTables,
+  mapCellTextRangeToDocRange,
+  mapUnescapedCellOffsetToRaw,
 } from "./tableModel";
 
 function applyChange(
@@ -90,6 +92,100 @@ describe("findPipeTables", () => {
     expect(tables.length).toBe(1);
     expect(tables[0].rows.length).toBe(1);
     expect(tables[0].alignments).toEqual(["none", "right"]);
+  });
+
+  test("parses tables nested inside 2nd-level and 3rd-level lists while rejecting top-level 4-space code blocks", () => {
+    const src = [
+      "    | TopCode | Ignored |",
+      "    | --- | --- |",
+      "    | 1 | 2 |",
+      "",
+      "- Outer",
+      "  - Inner",
+      "",
+      "    | Key | Value |",
+      "    | --- | ---: |",
+      "    | Alpha | 10 |",
+      "",
+      "  - Sibling",
+      "",
+      "1. Ordered outer",
+      "   1. Ordered inner",
+      "",
+      "      | Col1 | Col2 |",
+      "      | --- | --- |",
+      "      | x | y |",
+    ].join("\n");
+
+    const doc = Text.of(src.split("\n"));
+    const tables = findPipeTables(doc);
+    expect(tables.length).toBe(2);
+
+    expect(tables[0].indent).toBe("    ");
+    expect(tables[0].listDepth).toBe(2);
+    expect(tables[0].rows[0].cells.map((c) => c.text)).toEqual([
+      "Key",
+      "Value",
+    ]);
+    expect(tables[0].rows[1].cells[1].text).toBe("10");
+
+    // Write-back preserves 4-space indentation and offsets cleanly
+    const editedCell = applyChange(
+      src,
+      buildCellEditChange(tables[0], 1, 1, "20"),
+    );
+    expect(editedCell).toContain("    | Alpha | 20 |");
+    const insertedRow = applyChange(src, buildInsertRowChange(tables[0], 1));
+    expect(insertedRow).toContain("    | Alpha | 10 |\n    |  |  |");
+
+    expect(tables[1].indent).toBe("      ");
+    expect(tables[1].listDepth).toBe(2);
+    expect(tables[1].rows[1].cells.map((c) => c.text)).toEqual(["x", "y"]);
+  });
+});
+
+describe("mapUnescapedCellOffsetToRaw & mapCellTextRangeToDocRange", () => {
+  test("maps unescaped offsets across escaped pipes and clamps leading/trailing spaces", () => {
+    // Raw: "a \\| b" (len 6) -> Unescaped: "a | b" (len 5)
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", -2)).toBe(0);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 0)).toBe(0);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 1)).toBe(1);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 2)).toBe(2);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 3)).toBe(4);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 4)).toBe(5);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 5)).toBe(6);
+    expect(mapUnescapedCellOffsetToRaw("a \\| b", 99)).toBe(6);
+
+    const src = "| Name | Expr |\n| --- | --- |\n| P | a \\| b \\| c |";
+    const doc = Text.of(src.split("\n"));
+    const [table] = findPipeTables(doc);
+    const cell = table.rows[1].cells[1];
+
+    // Select `"| b"` (unescaped offsets 2..5 in `"a | b | c"`)
+    const range = mapCellTextRangeToDocRange(cell, 2, 5);
+    expect(doc.sliceString(range.from, range.to)).toBe("\\| b");
+    expect(range.anchor).toBe(range.from);
+    expect(range.head).toBe(range.to);
+
+    // Backward selection swaps anchor/head
+    const backward = mapCellTextRangeToDocRange(cell, 2, 5, {
+      direction: "backward",
+    });
+    expect(backward.anchor).toBe(range.to);
+    expect(backward.head).toBe(range.from);
+
+    // Leading/trailing spaces in textarea value clamp cleanly to trimmed cell span
+    const padded = mapCellTextRangeToDocRange(cell, 0, 13, {
+      cellValue: "  a | b | c  ",
+    });
+    expect(padded.from).toBe(cell.contentFrom);
+    expect(padded.to).toBe(cell.contentTo);
+
+    const onlyLeadingWs = mapCellTextRangeToDocRange(cell, 0, 1, {
+      cellValue: "  a | b | c  ",
+    });
+    expect(onlyLeadingWs.from).toBe(cell.contentFrom);
+    expect(onlyLeadingWs.to).toBe(cell.contentFrom);
   });
 });
 

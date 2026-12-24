@@ -9,6 +9,12 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, keymap, WidgetType } from "@codemirror/view";
 import {
+  embeddedSelectionField,
+  sameEmbeddedSelection,
+  setEmbeddedSelectionEffect,
+  type EmbeddedSelectionRange,
+} from "./embeddedSelection";
+import {
   findMarkdownComments,
   isRangeInsideComments,
 } from "./markdownComments";
@@ -20,11 +26,15 @@ import {
   buildInsertColumnChange,
   buildInsertRowChange,
   buildSetColumnAlignChange,
+  escapeTableCellText,
   extractMarkdownImages,
   findPipeTables,
+  mapCellTextRangeToDocRange,
   type ParsedPipeTable,
   parseMarkdownImageDestination,
+  splitTableRowCells,
   type TableAlign,
+  unescapeTableCellText,
 } from "./tableModel";
 
 export interface TablePreviewOptions {
@@ -32,9 +42,14 @@ export interface TablePreviewOptions {
   onNavigate?: (target: string) => void;
   /**
    * Optional additional `StateField`s whose updates should recompute table
-   * decorations (e.g. `notistPreview`'s `widgetField`).
+   * decorations (e.g. `notistPreview`'s `widgetField` / `decorField`).
    */
   extraDeps?: readonly StateField<unknown>[];
+  /**
+   * Optional hook returning the enclosing list nesting depth for a table span
+   * (used by `NotistEditor` to align with LSP `list-item` spans).
+   */
+  getListDepth?: (state: EditorState, from: number, to: number) => number;
   /**
    * Optional hook returning pre-evaluated HTML `<table>...</table>` for a
    * table span (used by `NotistEditor` so cells render `#expr`, math, and
@@ -455,17 +470,25 @@ function createToolbarButton(
 }
 
 class TableSourceHeaderWidget extends WidgetType {
-  constructor(private readonly tableFrom: number) {
+  constructor(
+    private readonly tableFrom: number,
+    readonly listDepth = 0,
+  ) {
     super();
   }
 
   eq(other: TableSourceHeaderWidget): boolean {
-    return this.tableFrom === other.tableFrom;
+    return (
+      this.tableFrom === other.tableFrom && this.listDepth === other.listDepth
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-md-table-source-header-wrap";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const bar = document.createElement("div");
     bar.className = "cm-md-table-source-header";
@@ -513,6 +536,7 @@ class TableSourcePreviewTrayWidget extends WidgetType {
     private readonly renderedHtml: string | null,
     private readonly docPath: string,
     private readonly onNavigate?: (target: string) => void,
+    readonly listDepth = 0,
   ) {
     super();
   }
@@ -521,6 +545,7 @@ class TableSourcePreviewTrayWidget extends WidgetType {
     return (
       this.renderedHtml === other.renderedHtml &&
       this.docPath === other.docPath &&
+      this.listDepth === other.listDepth &&
       tablesStructurallyEqual(this.table, other.table)
     );
   }
@@ -528,6 +553,9 @@ class TableSourcePreviewTrayWidget extends WidgetType {
   toDOM(): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-md-table-source-tray-wrap";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const tray = document.createElement("div");
     tray.className = "cm-md-table-source-tray";
@@ -676,6 +704,7 @@ class InteractiveTableWidget extends WidgetType {
     private readonly docPath: string,
     private readonly onNavigate: ((target: string) => void) | undefined,
     private readonly pendingFocus: { current: PendingFocusTarget | null },
+    readonly listDepth = 0,
   ) {
     super();
   }
@@ -684,6 +713,7 @@ class InteractiveTableWidget extends WidgetType {
     return (
       this.renderedHtml === other.renderedHtml &&
       this.docPath === other.docPath &&
+      this.listDepth === other.listDepth &&
       tablesStructurallyEqual(this.table, other.table)
     );
   }
@@ -693,6 +723,9 @@ class InteractiveTableWidget extends WidgetType {
     // `getBoundingClientRect().height` height map includes vertical spacing.
     const wrap = document.createElement("div");
     wrap.className = "cm-md-table-block";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const root = document.createElement("div");
     root.className = "cm-md-table-card";
@@ -802,6 +835,11 @@ class InteractiveTableWidget extends WidgetType {
     state.renderedCells = nextRenderedCells;
     state.docPath = this.docPath;
     card.dataset.tableFrom = String(nextTable.from);
+    if (this.listDepth > 0) {
+      dom.style.setProperty("--list-depth", String(this.listDepth));
+    } else {
+      dom.style.removeProperty("--list-depth");
+    }
 
     const sameShape =
       prevTable.rows.length === nextTable.rows.length &&
@@ -1040,7 +1078,7 @@ class InteractiveTableWidget extends WidgetType {
         "textarea.cm-md-table-cell-input",
       );
       if (commit && ta) {
-        this.commitCellValue(state, prev.row, prev.col, ta.value);
+        this.commitCellValue(state, prev.row, prev.col, ta.value, ta);
       }
       cellEl.classList.remove("is-active");
       const latestRaw = state.table.rows[prev.row]?.cells[prev.col]?.text ?? "";
@@ -1058,17 +1096,113 @@ class InteractiveTableWidget extends WidgetType {
     this.refreshContextToolbar(root, state);
   }
 
+  private computeCellEmbeddedSelection(
+    table: ParsedPipeTable,
+    row: number,
+    col: number,
+    ta: HTMLTextAreaElement,
+    postChange?: { from: number; to: number; insert: string },
+  ): EmbeddedSelectionRange | null {
+    const selStart = ta.selectionStart ?? 0;
+    const selEnd = ta.selectionEnd ?? selStart;
+    const direction = ta.selectionDirection;
+    const lo = Math.min(selStart, selEnd);
+    const hi = Math.max(selStart, selEnd);
+
+    const rowObj = table.rows[row];
+    if (!rowObj) return null;
+
+    let targetCell = rowObj.cells[col];
+    if (postChange) {
+      if (
+        targetCell &&
+        postChange.from === targetCell.rawFrom &&
+        postChange.to === targetCell.rawTo
+      ) {
+        const escaped = escapeTableCellText(ta.value);
+        const contentFrom = escaped
+          ? targetCell.rawFrom + 1
+          : targetCell.rawFrom;
+        targetCell = {
+          rawFrom: targetCell.rawFrom,
+          rawTo: targetCell.rawFrom + postChange.insert.length,
+          contentFrom,
+          contentTo: contentFrom + escaped.length,
+          rawText: escaped,
+          text: unescapeTableCellText(escaped),
+        };
+      } else {
+        const split = splitTableRowCells(
+          postChange.insert,
+          postChange.from,
+          Number.MAX_SAFE_INTEGER,
+        );
+        if (split?.cells[col]) {
+          targetCell = split.cells[col];
+        }
+      }
+    }
+
+    if (!targetCell) {
+      const pos = postChange
+        ? postChange.from + postChange.insert.length
+        : rowObj.to;
+      return { from: pos, to: pos, anchor: pos, head: pos };
+    }
+
+    const mapped = mapCellTextRangeToDocRange(targetCell, selStart, selEnd, {
+      cellValue: ta.value,
+      direction,
+    });
+    const selectedText =
+      mapped.from < mapped.to ? ta.value.slice(lo, hi) : undefined;
+    return {
+      ...mapped,
+      ...(selectedText !== undefined && selectedText.length > 0
+        ? { text: selectedText }
+        : {}),
+    };
+  }
+
+  private publishCellSelection(
+    state: TableDomState,
+    row: number,
+    col: number,
+    ta: HTMLTextAreaElement,
+  ): void {
+    const next = this.computeCellEmbeddedSelection(state.table, row, col, ta);
+    const current = state.view.state.field(embeddedSelectionField, false);
+    if (sameEmbeddedSelection(current, next)) return;
+    state.view.dispatch({
+      effects: setEmbeddedSelectionEffect.of(next),
+    });
+  }
+
   private commitCellValue(
     state: TableDomState,
     row: number,
     col: number,
     value: string,
+    ta?: HTMLTextAreaElement,
   ): void {
     const change = buildCellEditChange(state.table, row, col, value);
-    if (!change) return;
+    if (!change) {
+      if (ta) {
+        this.publishCellSelection(state, row, col, ta);
+      }
+      return;
+    }
+    const embeddedSel = ta
+      ? this.computeCellEmbeddedSelection(state.table, row, col, ta, change)
+      : null;
     state.isUpdatingFromInput = true;
     try {
-      state.view.dispatch({ changes: change });
+      state.view.dispatch({
+        changes: change,
+        ...(embeddedSel
+          ? { effects: setEmbeddedSelectionEffect.of(embeddedSel) }
+          : {}),
+      });
     } finally {
       state.isUpdatingFromInput = false;
     }
@@ -1118,7 +1252,12 @@ class InteractiveTableWidget extends WidgetType {
     const syncNow = () => {
       autoResizeTextarea(ta);
       this.refreshCellMediaPreview(cellEl, ta.value, state.docPath);
-      this.commitCellValue(state, row, col, ta.value);
+      this.commitCellValue(state, row, col, ta.value, ta);
+    };
+
+    const syncSelectionOnly = () => {
+      if (state.composing) return;
+      this.publishCellSelection(state, row, col, ta);
     };
 
     ta.addEventListener("compositionstart", () => {
@@ -1134,6 +1273,10 @@ class InteractiveTableWidget extends WidgetType {
         syncNow();
       }
     });
+    ta.addEventListener("focus", syncSelectionOnly);
+    ta.addEventListener("select", syncSelectionOnly);
+    ta.addEventListener("keyup", syncSelectionOnly);
+    ta.addEventListener("mouseup", syncSelectionOnly);
 
     ta.addEventListener("keydown", (e) => {
       if (state.composing || e.isComposing) return;
@@ -1255,6 +1398,7 @@ class InteractiveTableWidget extends WidgetType {
     } else {
       ta.setSelectionRange(ta.value.length, ta.value.length);
     }
+    this.publishCellSelection(state, row, col, ta);
   }
 
   private exitTableToEditor(
@@ -1319,7 +1463,7 @@ function isSelectionInsideSpan(
 const tablePreviewTheme = EditorView.theme({
   ".cm-md-table-block": {
     margin: "0",
-    padding: "12px 0",
+    padding: "6px 0 6px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-md-table-card": {
     position: "relative",
@@ -1494,7 +1638,7 @@ const tablePreviewTheme = EditorView.theme({
   /* Source mode card for tables (normal document-flow wrapped lines) */
   ".cm-md-table-source-header-wrap": {
     margin: "0",
-    padding: "10px 0 0 0",
+    padding: "8px 0 0 calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-md-table-source-header": {
     display: "flex",
@@ -1528,6 +1672,7 @@ const tablePreviewTheme = EditorView.theme({
     color: "var(--text-primary)",
     borderLeft: "1px solid var(--border)",
     borderRight: "1px solid var(--border)",
+    marginLeft: "calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
     paddingLeft: "14px !important",
     paddingRight: "14px !important",
   },
@@ -1539,7 +1684,7 @@ const tablePreviewTheme = EditorView.theme({
   },
   ".cm-md-table-source-tray-wrap": {
     margin: "0",
-    padding: "0 0 12px 0",
+    padding: "0 0 10px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-md-table-source-tray": {
     margin: "0",
@@ -1653,18 +1798,22 @@ export function createTablePreviewExtension(
     for (const table of tables) {
       const renderedHtml =
         options.getRenderedTableHtml?.(state, table.from, table.to) ?? null;
+      const listDepth =
+        options.getListDepth?.(state, table.from, table.to) ?? table.listDepth;
 
       if (sourceSet.has(table.from)) {
         pending.push({
           from: table.from,
           to: table.from,
           deco: Decoration.widget({
-            widget: new TableSourceHeaderWidget(table.from),
+            widget: new TableSourceHeaderWidget(table.from, listDepth),
             block: true,
             side: -1,
           }),
         });
 
+        const depthAttr =
+          listDepth > 0 ? { style: `--list-depth: ${listDepth}` } : undefined;
         for (let ln = table.startLine; ln <= table.endLine; ln++) {
           const lineObj = doc.line(ln);
           const cls = ["cm-md-table-source"];
@@ -1673,7 +1822,10 @@ export function createTablePreviewExtension(
           pending.push({
             from: lineObj.from,
             to: lineObj.from,
-            deco: Decoration.line({ class: cls.join(" ") }),
+            deco: Decoration.line({
+              class: cls.join(" "),
+              attributes: depthAttr,
+            }),
           });
         }
 
@@ -1686,6 +1838,7 @@ export function createTablePreviewExtension(
               renderedHtml,
               options.docPath,
               options.onNavigate,
+              listDepth,
             ),
             block: true,
             side: 1,
@@ -1703,6 +1856,7 @@ export function createTablePreviewExtension(
               options.docPath,
               options.onNavigate,
               pendingFocus,
+              listDepth,
             ),
             block: true,
           }),

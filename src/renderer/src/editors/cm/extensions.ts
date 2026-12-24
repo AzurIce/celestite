@@ -54,6 +54,7 @@ import {
 import type { LanguageId } from "../../../../shared/languages";
 import { syntaxHighlighting, syntaxLanguage } from "../../highlighting/syntax";
 import { highlightTheme } from "../../highlighting/theme";
+import { embeddedSelectionField } from "./embeddedSelection";
 import { createMarkdownCommentSourceExtension } from "./markdownComments";
 import { celestiteBaseTheme } from "./theme";
 
@@ -179,6 +180,7 @@ export function createCoreTextExtensions(): Extension[] {
     celestiteBaseTheme,
     highlightTheme,
     syntaxHighlighting,
+    embeddedSelectionField,
     tooltips({ parent: document.body }),
     history(),
     drawSelection(),
@@ -247,6 +249,22 @@ export function fileEditorExtensions(
 }
 
 export function computeTextMetrics(state: EditorState): TextMetrics {
+  const embedded = state.field(embeddedSelectionField, false);
+  if (embedded) {
+    const head = Math.max(0, Math.min(embedded.head, state.doc.length));
+    const from = Math.max(0, Math.min(embedded.from, state.doc.length));
+    const to = Math.max(from, Math.min(embedded.to, state.doc.length));
+    const line = state.doc.lineAt(head);
+    const selectionChars = to > from ? (embedded.text?.length ?? to - from) : 0;
+    return {
+      line: line.number,
+      column: head - line.from + 1,
+      selectionChars,
+      selectionCount: 1,
+      totalChars: state.doc.length,
+      totalLines: state.doc.lines,
+    };
+  }
   const main = state.selection.main;
   const line = state.doc.lineAt(main.head);
   let selectionChars = 0;

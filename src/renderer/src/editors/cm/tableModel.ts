@@ -1,4 +1,5 @@
 import type { Text } from "@codemirror/state";
+import { analyzeListContext, measureIndentColumns } from "./listLayout";
 
 export type TableAlign = "none" | "left" | "center" | "right";
 
@@ -33,6 +34,8 @@ export interface ParsedPipeTable {
   startLine: number;
   endLine: number;
   indent: string;
+  /** Enclosing list nesting depth (`0` for top-level, `1` inside depth-0 list item, etc.) */
+  listDepth: number;
   delimiterLineNumber: number;
   delimiterFrom: number;
   delimiterTo: number;
@@ -54,32 +57,22 @@ export interface ExtractedMarkdownImage {
   title: string | null;
 }
 
-const OPEN_FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const DELIMITER_CELL_RE = /^:?-+:?$/;
-
-function isClosingFence(
-  lineText: string,
-  fenceChar: string,
-  minLength: number,
-): boolean {
-  const match = /^( {0,3})(`{3,}|~{3,})[ \t]*$/.exec(lineText);
-  if (!match) return false;
-  const seq = match[2];
-  return seq[0] === fenceChar && seq.length >= minLength;
-}
-
-function isMathFence(lineText: string): boolean {
-  return /^ {0,3}\$\$[ \t]*$/.test(lineText);
-}
 
 /**
  * Splits a single GFM table row into cell slices, ignoring escaped pipes (`\|`).
+ *
+ * `maxIndentCols` defaults to `3` (top-level CommonMark non-code indent limit)
+ * and is widened by `findPipeTables` to `baseIndent + 3` when nested inside a
+ * list item so 2nd+ level list tables are parsed cleanly.
  */
 export function splitTableRowCells(
   lineText: string,
   lineFrom: number,
+  maxIndentCols = 3,
 ): {
   indent: string;
+  indentCols: number;
   hasLeadingPipe: boolean;
   hasTrailingPipe: boolean;
   cells: ParsedTableCell[];
@@ -87,16 +80,12 @@ export function splitTableRowCells(
   const trimmed = lineText.trim();
   if (!trimmed || !trimmed.includes("|")) return null;
 
-  let start = 0;
-  while (
-    start < lineText.length &&
-    (lineText[start] === " " || lineText[start] === "\t")
-  ) {
-    start += 1;
-  }
+  const { cols: indentCols, length: indentLen } =
+    measureIndentColumns(lineText);
+  let start = indentLen;
   const indent = lineText.slice(0, start);
-  // CommonMark indented code block (4+ spaces) is not a table
-  if (indent.replace(/\t/g, "    ").length >= 4) return null;
+  // Indented code block relative to current container is not a table
+  if (indentCols > maxIndentCols) return null;
 
   let end = lineText.length;
   while (
@@ -144,7 +133,7 @@ export function splitTableRowCells(
   // Require at least one pipe delimiter (either outer pipes or inner separator)
   if (!hasLeadingPipe && !hasTrailingPipe && cells.length < 2) return null;
 
-  return { indent, hasLeadingPipe, hasTrailingPipe, cells };
+  return { indent, indentCols, hasLeadingPipe, hasTrailingPipe, cells };
 }
 
 function makeCell(
@@ -181,8 +170,9 @@ function makeCell(
 function parseDelimiterRow(
   lineText: string,
   lineFrom: number,
+  maxIndentCols = 3,
 ): TableAlign[] | null {
-  const split = splitTableRowCells(lineText, lineFrom);
+  const split = splitTableRowCells(lineText, lineFrom, maxIndentCols);
   if (!split) return null;
 
   const alignments: TableAlign[] = [];
@@ -199,70 +189,59 @@ function parseDelimiterRow(
   return alignments.length > 0 ? alignments : null;
 }
 
-function isTableTerminatorLine(lineText: string): boolean {
-  const trimmed = lineText.trim();
-  if (!trimmed) return true;
-  if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(lineText)) return true;
-  if (/^ {0,3}(?:`{3,}|~{3,})/.test(lineText)) return true;
-  if (/^ {0,3}>/.test(lineText)) return true;
-  if (/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(lineText)) return true;
+function isTableTerminatorLine(lineText: string, baseIndent: number): boolean {
+  const { cols: indentCols, length: indentLen } =
+    measureIndentColumns(lineText);
+  const rest = lineText.slice(indentLen);
+  if (!rest.trim()) return true;
+  if (indentCols < baseIndent) return true;
+  if (indentCols - baseIndent <= 3) {
+    if (/^#{1,6}(?:[ \t]|$)/.test(rest)) return true;
+    if (/^(?:`{3,}|~{3,})/.test(rest)) return true;
+    if (/^>/.test(rest)) return true;
+    if (/^(?:[-*_][ \t]*){3,}$/.test(rest)) return true;
+  }
   return false;
 }
 
 /**
- * Scans a CodeMirror `Text` document for GFM Pipe Tables while skipping
- * fenced code blocks and `$$` math blocks.
+ * Scans a CodeMirror `Text` document for GFM Pipe Tables (including tables
+ * nested inside 1st/2nd/3rd+ level lists) while skipping fenced code blocks
+ * and `$$` math blocks.
  */
 export function findPipeTables(doc: Text): ParsedPipeTable[] {
   const tables: ParsedPipeTable[] = [];
-
-  let openFence: { char: string; length: number } | null = null;
-  let inMathBlock = false;
+  const listCtx = analyzeListContext(doc);
 
   let ln = 1;
   while (ln <= doc.lines) {
+    const info = listCtx[ln - 1]!;
+    if (info.inFencedCode || info.inMathBlock || info.kind === "item") {
+      ln += 1;
+      continue;
+    }
+
     const line = doc.line(ln);
     const text = line.text;
-
-    if (openFence) {
-      if (isClosingFence(text, openFence.char, openFence.length)) {
-        openFence = null;
-      }
-      ln += 1;
-      continue;
-    }
-
-    if (inMathBlock) {
-      if (isMathFence(text)) {
-        inMathBlock = false;
-      }
-      ln += 1;
-      continue;
-    }
-
-    const fenceMatch = OPEN_FENCE_RE.exec(text);
-    if (fenceMatch) {
-      const seq = fenceMatch[2];
-      const info = fenceMatch[3];
-      if (!(seq[0] === "`" && info.includes("`"))) {
-        openFence = { char: seq[0], length: seq.length };
-        ln += 1;
-        continue;
-      }
-    }
-
-    if (isMathFence(text)) {
-      inMathBlock = true;
-      ln += 1;
-      continue;
-    }
+    const baseIndent = info.baseIndent;
+    const maxIndentCols = baseIndent + 3;
 
     // Need at least a header row + delimiter row
     if (ln + 1 <= doc.lines) {
-      const headerSplit = splitTableRowCells(text, line.from);
-      if (headerSplit) {
+      const delimInfo = listCtx[ln]!;
+      const headerSplit = splitTableRowCells(text, line.from, maxIndentCols);
+      if (
+        headerSplit &&
+        !delimInfo.inFencedCode &&
+        !delimInfo.inMathBlock &&
+        delimInfo.kind !== "item"
+      ) {
         const delimLine = doc.line(ln + 1);
-        const alignments = parseDelimiterRow(delimLine.text, delimLine.from);
+        const alignments = parseDelimiterRow(
+          delimLine.text,
+          delimLine.from,
+          maxIndentCols,
+        );
         if (alignments && alignments.length === headerSplit.cells.length) {
           const columnCount = alignments.length;
           const rows: ParsedTableRow[] = [
@@ -282,9 +261,21 @@ export function findPipeTables(doc: Text): ParsedPipeTable[] {
 
           let bodyLn = ln + 2;
           while (bodyLn <= doc.lines) {
+            const bInfo = listCtx[bodyLn - 1]!;
+            if (
+              bInfo.inFencedCode ||
+              bInfo.inMathBlock ||
+              bInfo.kind === "item"
+            ) {
+              break;
+            }
             const bLine = doc.line(bodyLn);
-            if (isTableTerminatorLine(bLine.text)) break;
-            const bSplit = splitTableRowCells(bLine.text, bLine.from);
+            if (isTableTerminatorLine(bLine.text, baseIndent)) break;
+            const bSplit = splitTableRowCells(
+              bLine.text,
+              bLine.from,
+              maxIndentCols,
+            );
             if (!bSplit) break;
 
             rows.push({
@@ -307,6 +298,7 @@ export function findPipeTables(doc: Text): ParsedPipeTable[] {
             startLine: ln,
             endLine,
             indent: headerSplit.indent,
+            listDepth: info.enclosingDepth,
             delimiterLineNumber: ln + 1,
             delimiterFrom: delimLine.from,
             delimiterTo: delimLine.to,
@@ -329,6 +321,82 @@ export function findPipeTables(doc: Text): ParsedPipeTable[] {
 
 export function unescapeTableCellText(raw: string): string {
   return raw.replace(/\\\|/g, "|");
+}
+
+/**
+ * Maps an offset in unescaped cell text (`|` instead of `\|`) back to the
+ * corresponding offset in the raw Markdown cell text (`\|`).
+ */
+export function mapUnescapedCellOffsetToRaw(
+  rawText: string,
+  unescapedOffset: number,
+): number {
+  const target = Math.max(0, Math.floor(unescapedOffset));
+  let rawIdx = 0;
+  let unescapedIdx = 0;
+  while (rawIdx < rawText.length && unescapedIdx < target) {
+    if (rawText[rawIdx] === "\\" && rawText[rawIdx + 1] === "|") {
+      rawIdx += 2;
+    } else {
+      rawIdx += 1;
+    }
+    unescapedIdx += 1;
+  }
+  return rawIdx;
+}
+
+export interface MappedCellDocRange {
+  from: number;
+  to: number;
+  anchor: number;
+  head: number;
+}
+
+/**
+ * Maps a `<textarea>` selection range `(startOffset, endOffset)` inside a table
+ * cell back to exact document offsets `[from, to]` (plus directional `anchor`
+ * and `head`), handling `\|` escapes and clamping leading/trailing whitespace
+ * that `escapeTableCellText` trims on write-back.
+ */
+export function mapCellTextRangeToDocRange(
+  cell: Pick<ParsedTableCell, "contentFrom" | "contentTo" | "rawText" | "text">,
+  startOffset: number,
+  endOffset: number,
+  options?: {
+    cellValue?: string;
+    direction?: "forward" | "backward" | "none" | null;
+  },
+): MappedCellDocRange {
+  const isBackward =
+    options?.direction === "backward" || startOffset > endOffset;
+  const lo = Math.min(startOffset, endOffset);
+  const hi = Math.max(startOffset, endOffset);
+
+  const value = options?.cellValue ?? cell.text;
+  const leadingWs = value.length - value.trimStart().length;
+  const trimmedLen = value.trim().length;
+
+  const adjStart = Math.max(0, Math.min(lo - leadingWs, trimmedLen));
+  const adjEnd = Math.max(adjStart, Math.min(hi - leadingWs, trimmedLen));
+
+  const rawStart = mapUnescapedCellOffsetToRaw(cell.rawText, adjStart);
+  const rawEnd = mapUnescapedCellOffsetToRaw(cell.rawText, adjEnd);
+
+  const from = Math.max(
+    cell.contentFrom,
+    Math.min(cell.contentFrom + rawStart, cell.contentTo),
+  );
+  const to = Math.max(
+    from,
+    Math.min(cell.contentFrom + rawEnd, cell.contentTo),
+  );
+
+  return {
+    from,
+    to,
+    anchor: isBackward ? to : from,
+    head: isBackward ? from : to,
+  };
 }
 
 /**

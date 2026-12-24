@@ -195,13 +195,14 @@ class MermaidBlockWidget extends WidgetType {
     private readonly stale: boolean,
     private readonly heightCache: Map<number, number>,
     private readonly onEnterBlock: EnterBlockHandler,
+    readonly listDepth = 0,
   ) {
     super();
   }
 
   get estimatedHeight(): number {
     const cached = this.heightCache.get(this.blockId);
-    return cached && cached > 0 ? cached + 32 : 120;
+    return cached && cached > 0 ? cached + 24 : 120;
   }
 
   eq(other: MermaidBlockWidget): boolean {
@@ -209,7 +210,8 @@ class MermaidBlockWidget extends WidgetType {
       this.blockId === other.blockId &&
       this.source === other.source &&
       this.svg === other.svg &&
-      this.stale === other.stale
+      this.stale === other.stale &&
+      this.listDepth === other.listDepth
     );
   }
 
@@ -218,6 +220,9 @@ class MermaidBlockWidget extends WidgetType {
     // `getBoundingClientRect().height` height map includes vertical spacing.
     const wrap = document.createElement("div");
     wrap.className = "cm-md-mermaid-block-wrap";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const root = document.createElement("div");
     root.className = "cm-md-mermaid-block";
@@ -298,17 +303,25 @@ class MermaidErrorWidget extends WidgetType {
     private readonly blockId: number,
     private readonly message: string,
     private readonly onEnterBlock: EnterBlockHandler,
+    readonly listDepth = 0,
   ) {
     super();
   }
 
   eq(other: MermaidErrorWidget): boolean {
-    return this.blockId === other.blockId && this.message === other.message;
+    return (
+      this.blockId === other.blockId &&
+      this.message === other.message &&
+      this.listDepth === other.listDepth
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-md-mermaid-error-wrap";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const el = document.createElement("div");
     el.className = "cm-md-mermaid-error";
@@ -345,6 +358,7 @@ class MermaidPreviewTrayWidget extends WidgetType {
     private readonly error: string | null,
     private readonly stale: boolean,
     private readonly heightCache: Map<number, number>,
+    readonly listDepth = 0,
   ) {
     super();
   }
@@ -360,13 +374,17 @@ class MermaidPreviewTrayWidget extends WidgetType {
       this.source === other.source &&
       this.svg === other.svg &&
       this.error === other.error &&
-      this.stale === other.stale
+      this.stale === other.stale &&
+      this.listDepth === other.listDepth
     );
   }
 
   toDOM(): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-md-mermaid-tray-wrap";
+    if (this.listDepth > 0) {
+      wrap.style.setProperty("--list-depth", String(this.listDepth));
+    }
 
     const tray = document.createElement("div");
     tray.className = this.stale
@@ -441,36 +459,40 @@ class MermaidPreviewTrayWidget extends WidgetType {
 const mermaidPreviewTheme = EditorView.theme({
   ".cm-md-mermaid-block-wrap": {
     margin: "0",
-    padding: "8px 0",
+    padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-md-mermaid-block": {
     position: "relative",
     margin: "0",
-    padding: "16px 14px",
-    borderRadius: "8px",
-    border: "1px solid var(--border-subtle)",
-    backgroundColor: "var(--bg-chrome)",
+    padding: "8px 0",
+    borderRadius: "6px",
+    border: "none",
+    backgroundColor: "transparent",
+    outline: "1px solid transparent",
+    outlineOffset: "2px",
     cursor: "pointer",
     maxWidth: "100%",
-    transition: "border-color var(--dur-fast, 120ms) var(--ease, ease)",
+    transition: "outline-color var(--dur-fast, 120ms) var(--ease, ease)",
   },
   ".cm-md-mermaid-block:hover": {
-    borderColor: "var(--border)",
+    outlineColor: "var(--border-subtle)",
   },
   ".cm-md-mermaid-toolbar": {
     position: "absolute",
-    top: "8px",
-    right: "8px",
+    top: "4px",
+    right: "4px",
     display: "flex",
     alignItems: "center",
     gap: "4px",
     opacity: "0",
+    pointerEvents: "none",
     transition: "opacity var(--dur-fast, 120ms) var(--ease, ease)",
     zIndex: "2",
   },
-  ".cm-md-mermaid-block:hover .cm-md-mermaid-toolbar, .cm-md-mermaid-block:focus-within .cm-md-mermaid-toolbar":
+  ".cm-md-mermaid-block:hover .cm-md-mermaid-toolbar, .cm-md-mermaid-toolbar:has(.cm-md-mermaid-action:focus-visible)":
     {
       opacity: "1",
+      pointerEvents: "auto",
     },
   ".cm-md-mermaid-action": {
     appearance: "none",
@@ -514,7 +536,7 @@ const mermaidPreviewTheme = EditorView.theme({
   },
   ".cm-md-mermaid-error-wrap": {
     margin: "0",
-    padding: "8px 0",
+    padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-md-mermaid-error": {
     margin: "0",
@@ -546,6 +568,7 @@ const mermaidPreviewTheme = EditorView.theme({
     color: "var(--text-primary)",
     borderLeft: "1px solid var(--border)",
     borderRight: "1px solid var(--border)",
+    marginLeft: "calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
     paddingLeft: "14px !important",
     paddingRight: "14px !important",
   },
@@ -563,7 +586,7 @@ const mermaidPreviewTheme = EditorView.theme({
   },
   ".cm-md-mermaid-tray-wrap": {
     margin: "0",
-    padding: "0 0 10px 0",
+    padding: "0 0 10px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
   },
   ".cm-md-mermaid-tray": {
     margin: "0",
@@ -862,7 +885,12 @@ export function createMermaidPreviewExtension(): Extension {
             to: b.to,
             isReplace: true,
             deco: Decoration.replace({
-              widget: new MermaidErrorWidget(b.id, b.error, handleEnterBlock),
+              widget: new MermaidErrorWidget(
+                b.id,
+                b.error,
+                handleEnterBlock,
+                b.listDepth,
+              ),
               block: true,
             }),
           });
@@ -879,12 +907,17 @@ export function createMermaidPreviewExtension(): Extension {
                 b.stale,
                 heightCache,
                 handleEnterBlock,
+                b.listDepth,
               ),
               block: true,
             }),
           });
         }
       } else {
+        const depthAttr =
+          b.listDepth > 0
+            ? { style: `--list-depth: ${b.listDepth}` }
+            : undefined;
         for (let ln = b.startLine; ln <= b.endLine; ln++) {
           const lineObj = doc.line(ln);
           const classes = ["cm-md-mermaid-source"];
@@ -893,7 +926,10 @@ export function createMermaidPreviewExtension(): Extension {
           pending.push({
             from: lineObj.from,
             to: lineObj.from,
-            deco: Decoration.line({ class: classes.join(" ") }),
+            deco: Decoration.line({
+              class: classes.join(" "),
+              attributes: depthAttr,
+            }),
           });
         }
 
@@ -924,6 +960,7 @@ export function createMermaidPreviewExtension(): Extension {
               b.error,
               b.stale,
               heightCache,
+              b.listDepth,
             ),
             block: true,
             side: 1,

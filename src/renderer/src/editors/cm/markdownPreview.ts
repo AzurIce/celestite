@@ -9,13 +9,18 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import {
+  analyzeListContext,
+  ListBulletWidget,
+  sharedListLayoutTheme,
+} from "./listLayout";
+import {
   createMarkdownCommentLivePreviewExtension,
   findMarkdownComments,
   isRangeInsideComments,
 } from "./markdownComments";
 import { getMermaidBlockStartOffsets } from "./mermaidBlocks";
 import { createMermaidPreviewExtension } from "./mermaidPreview";
-import { extractMarkdownImages } from "./tableModel";
+import { extractMarkdownImages, findPipeTables } from "./tableModel";
 import {
   createMarkdownImageElement,
   createTablePreviewExtension,
@@ -74,18 +79,6 @@ class MarkdownImageWidget extends WidgetType {
   }
 }
 
-class BulletWidget extends WidgetType {
-  toDOM(): HTMLElement {
-    const span = document.createElement("span");
-    span.className = "cm-md-bullet";
-    span.setAttribute("aria-hidden", "true");
-    return span;
-  }
-  eq(): boolean {
-    return true;
-  }
-}
-
 class CheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
@@ -134,7 +127,11 @@ class HorizontalRuleWidget extends WidgetType {
 }
 
 const hideDeco = Decoration.replace({});
-const bulletDeco = Decoration.replace({ widget: new BulletWidget() });
+const bulletDecos = [
+  Decoration.replace({ widget: new ListBulletWidget(0) }),
+  Decoration.replace({ widget: new ListBulletWidget(1) }),
+  Decoration.replace({ widget: new ListBulletWidget(2) }),
+] as const;
 const hrDeco = Decoration.replace({ widget: new HorizontalRuleWidget() });
 
 function isEditorActive(view: EditorView): boolean {
@@ -170,6 +167,13 @@ function buildMarkdownDecorations(
   const doc = state.doc;
   const comments = findMarkdownComments(doc);
   const mermaidStarts = getMermaidBlockStartOffsets(doc);
+  const listCtx = analyzeListContext(doc);
+  const excludedContLines = new Set<number>();
+  for (const tbl of findPipeTables(doc)) {
+    for (let ln = tbl.startLine; ln <= tbl.endLine; ln++) {
+      excludedContLines.add(ln);
+    }
+  }
   const pending: PendingDeco[] = [];
 
   const addMark = (from: number, to: number, cls: string) => {
@@ -177,12 +181,16 @@ function buildMarkdownDecorations(
     pending.push({ from, to, deco: Decoration.mark({ class: cls }) });
   };
 
-  const addLine = (pos: number, cls: string) => {
+  const addLine = (
+    pos: number,
+    cls: string,
+    attributes?: Record<string, string>,
+  ) => {
     const line = doc.lineAt(pos);
     pending.push({
       from: line.from,
       to: line.from,
-      deco: Decoration.line({ class: cls }),
+      deco: Decoration.line({ class: cls, attributes }),
     });
   };
 
@@ -207,6 +215,12 @@ function buildMarkdownDecorations(
 
         // GFM Pipe Tables are rendered & edited by `tablePreview`.
         if (name === "Table") {
+          const startLine = doc.lineAt(node.from).number;
+          const endPos = node.to > node.from ? node.to - 1 : node.from;
+          const endLine = doc.lineAt(endPos).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            excludedContLines.add(ln);
+          }
           return false;
         }
 
@@ -324,6 +338,7 @@ function buildMarkdownDecorations(
           const startLine = doc.lineAt(node.from).number;
           const endLine = doc.lineAt(node.to).number;
           for (let ln = startLine; ln <= endLine; ln++) {
+            excludedContLines.add(ln);
             addLine(doc.line(ln).from, "cm-md-blockquote");
           }
           return;
@@ -375,16 +390,23 @@ function buildMarkdownDecorations(
           return;
         }
 
-        // Unordered list bullet (- / * / +)
+        // List marker (- / * / + / 1.)
         if (name === "ListMark") {
           const markText = doc.sliceString(node.from, node.to);
           const isUnordered =
             markText === "-" || markText === "*" || markText === "+";
-          if (!isUnordered) return;
-
           const line = doc.lineAt(node.from);
-          const isTaskLine = /^\s*[-*+]\s+\[[ xX]\]/.test(line.text);
+          const lineInfo = listCtx[line.number - 1];
+          const depth =
+            lineInfo && lineInfo.kind === "item" ? lineInfo.depth : 0;
           const lineActive = isLineTouched(view, node.from);
+
+          if (!isUnordered) {
+            addMark(node.from, node.to, "cm-md-syntax");
+            return;
+          }
+
+          const isTaskLine = /^\s*[-*+]\s+\[[ xX]\]/.test(line.text);
 
           if (!lineActive) {
             if (isTaskLine) {
@@ -394,7 +416,11 @@ function buildMarkdownDecorations(
                   : node.to;
               addReplace(node.from, after, hideDeco);
             } else {
-              addReplace(node.from, node.to, bulletDeco);
+              const after =
+                doc.sliceString(node.to, node.to + 1) === " "
+                  ? node.to + 1
+                  : node.to;
+              addReplace(node.from, after, bulletDecos[depth % 3]!);
             }
           } else {
             addMark(node.from, node.to, "cm-md-syntax");
@@ -405,11 +431,14 @@ function buildMarkdownDecorations(
         // Fenced code block (``` ... ```)
         if (name === "FencedCode") {
           const startLine = doc.lineAt(node.from).number;
+          const endLine = doc.lineAt(node.to).number;
+          for (let ln = startLine; ln <= endLine; ln++) {
+            excludedContLines.add(ln);
+          }
           if (mermaidStarts.has(doc.line(startLine).from)) {
             // Closed Mermaid blocks are styled and rendered by `mermaidPreview`.
             return false;
           }
-          const endLine = doc.lineAt(node.to).number;
           for (let ln = startLine; ln <= endLine; ln++) {
             const lineObj = doc.line(ln);
             const classes = ["cm-md-codeblock"];
@@ -424,6 +453,49 @@ function buildMarkdownDecorations(
         }
       },
     });
+  }
+
+  // Apply unified list hanging indentation (`.cm-list-line`) and continuation
+  // indentation (`.cm-list-cont-line`) across visible ranges.
+  const visitedListLines = new Set<number>();
+  for (const { from, to } of view.visibleRanges) {
+    const startLn = doc.lineAt(from).number;
+    const endLn = doc.lineAt(to).number;
+    for (let ln = startLn; ln <= endLn; ln++) {
+      if (visitedListLines.has(ln)) continue;
+      visitedListLines.add(ln);
+      const info = listCtx[ln - 1];
+      if (!info) continue;
+      const line = doc.line(ln);
+      if (
+        comments.length > 0 &&
+        isRangeInsideComments(comments, line.from, line.to)
+      ) {
+        continue;
+      }
+
+      if (info.kind === "item") {
+        addLine(line.from, "cm-list-line", {
+          style: `--list-depth: ${info.depth}`,
+        });
+        if (!isLineTouched(view, line.from) && info.indentLen > 0) {
+          addReplace(line.from, line.from + info.indentLen, hideDeco);
+        }
+      } else if (
+        info.kind === "continuation" &&
+        !info.inFencedCode &&
+        !info.inMathBlock &&
+        !excludedContLines.has(ln) &&
+        line.text.trim().length > 0
+      ) {
+        addLine(line.from, "cm-list-cont-line", {
+          style: `--list-cont-depth: ${info.enclosingDepth}`,
+        });
+        if (!isLineTouched(view, line.from) && info.indentLen > 0) {
+          addReplace(line.from, line.from + info.indentLen, hideDeco);
+        }
+      }
+    }
   }
 
   pending.sort(
@@ -557,15 +629,6 @@ const markdownLivePreviewTheme = EditorView.theme({
     paddingLeft: "14px !important",
     color: "var(--text-secondary)",
   },
-  ".cm-md-bullet": {
-    display: "inline-block",
-    width: "5px",
-    height: "5px",
-    borderRadius: "50%",
-    backgroundColor: "var(--text-muted)",
-    verticalAlign: "middle",
-    margin: "0 4px 2px 2px",
-  },
   ".cm-md-checkbox": {
     appearance: "none",
     width: "14px",
@@ -577,6 +640,7 @@ const markdownLivePreviewTheme = EditorView.theme({
     cursor: "pointer",
     position: "relative",
     verticalAlign: "baseline",
+    textIndent: "0",
   },
   ".cm-md-checkbox:checked": {
     backgroundColor: "var(--text-primary)",
@@ -628,6 +692,7 @@ const markdownLivePreviewTheme = EditorView.theme({
     borderRadius: "6px",
     margin: "6px 0",
     cursor: "pointer",
+    textIndent: "0",
   },
 });
 
@@ -637,6 +702,7 @@ export function createMarkdownLivePreviewExtension(
   const docPath = options.docPath ?? "";
   return [
     createMarkdownLivePreviewPlugin(docPath),
+    sharedListLayoutTheme,
     markdownLivePreviewTheme,
     createMarkdownCommentLivePreviewExtension(),
     createTablePreviewExtension({

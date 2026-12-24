@@ -1,6 +1,7 @@
 import type { EditorState } from "@codemirror/state";
 import { createSignal } from "solid-js";
 import type { ActiveEditorSnapshot, EditorSelectionRange } from "@shared/orca";
+import { embeddedSelectionField } from "../editors/cm/embeddedSelection";
 
 export interface EditorSnapshotMeta {
   docId: string;
@@ -14,6 +15,26 @@ export interface EditorSnapshotMeta {
 export function extractSelectionRanges(
   state: EditorState,
 ): EditorSelectionRange[] {
+  const embedded = state.field(embeddedSelectionField, false);
+  if (embedded) {
+    const docLen = state.doc.length;
+    const from = Math.max(0, Math.min(embedded.from, docLen));
+    const to = Math.max(from, Math.min(embedded.to, docLen));
+    const startLine = state.doc.lineAt(from);
+    const endLine = state.doc.lineAt(to);
+    const isEmpty = from === to;
+    return [
+      {
+        startLine: startLine.number,
+        startColumn: from - startLine.from + 1,
+        endLine: endLine.number,
+        endColumn: to - endLine.from + 1,
+        text: isEmpty ? "" : (embedded.text ?? state.sliceDoc(from, to)),
+        isEmpty,
+      },
+    ];
+  }
+
   const ranges: EditorSelectionRange[] = [];
   for (const range of state.selection.ranges) {
     const startLine = state.doc.lineAt(range.from);
@@ -34,8 +55,11 @@ export function buildActiveEditorSnapshot(
   state: EditorState,
   meta: EditorSnapshotMeta,
 ): ActiveEditorSnapshot {
-  const main = state.selection.main;
-  const cursorLine = state.doc.lineAt(main.head);
+  const embedded = state.field(embeddedSelectionField, false);
+  const cursorOffset = embedded
+    ? Math.max(0, Math.min(embedded.head, state.doc.length))
+    : state.selection.main.head;
+  const cursorLine = state.doc.lineAt(cursorOffset);
   return {
     docId: meta.docId,
     relPath: meta.relPath,
@@ -45,7 +69,7 @@ export function buildActiveEditorSnapshot(
     readOnly: meta.readOnly,
     cursor: {
       line: cursorLine.number,
-      column: main.head - cursorLine.from + 1,
+      column: cursorOffset - cursorLine.from + 1,
     },
     selections: extractSelectionRanges(state),
     totalLines: state.doc.lines,
