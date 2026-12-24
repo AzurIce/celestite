@@ -1,0 +1,1118 @@
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import { existsSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { LspManager } from "../core/lsp";
+import {
+  EMPTY_GIT_STATUS,
+  ForbiddenPathError,
+  getMimeType,
+  handleWorkspaceAssetRequest,
+  ReadOnlyWorkspaceError,
+  WorkspaceCore,
+} from "../core/workspaceCore";
+import {
+  createWebCapabilities,
+  type TransportCapabilities,
+} from "../shared/capabilities";
+import {
+  EMPTY_WORKSPACE_SESSION_STATE,
+  type WorkspaceInitResult,
+  type WorkspaceSnapshot,
+} from "../shared/ipc";
+import type { LspServerStatus } from "../shared/lsp";
+import {
+  renderLoginPageHtml,
+  ServerAuthManager,
+  type AuthConfig,
+} from "./auth";
+import { SseHub } from "./sseHub";
+
+const VIRTUAL_VAULT_ROOT = "/vault";
+const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024;
+
+const READ_ONLY_LSP_METHODS = new Set([
+  "notist/renderDocument",
+  "notist/readPackageAsset",
+  "notist/readVirtualDocument",
+  "notist/evalWidgets",
+  "notist/editorDecor",
+  "textDocument/documentSymbol",
+  "workspace/symbol",
+  "textDocument/definition",
+  "textDocument/hover",
+  "textDocument/references",
+]);
+
+export interface CelestiteServerOptions {
+  vaultPath: string;
+  host?: string;
+  port?: number;
+  readOnly?: boolean;
+  enableGit?: boolean;
+  disableDirenv?: boolean;
+  notistBin?: string;
+  allowedLspServers?: readonly string[];
+  prewarmNotist?: boolean;
+  webRoot?: string;
+  dataDir?: string;
+  auth: AuthConfig;
+}
+
+export interface RunningCelestiteServer {
+  server: Server;
+  host: string;
+  port: number;
+  baseUrl: string;
+  auth: ServerAuthManager;
+  capabilities: TransportCapabilities;
+  workspace: WorkspaceCore;
+  lspManager: LspManager;
+  sseHub: SseHub;
+  close: () => Promise<void>;
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+};
+
+const WEB_CSP_HEADER =
+  "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' https: http: data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: data: blob:; worker-src 'self' blob:; frame-src 'self' blob:";
+
+function setSecurityHeaders(res: ServerResponse, isHtml = false): void {
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    res.setHeader(k, v);
+  }
+  if (isHtml) {
+    res.setHeader("Content-Security-Policy", WEB_CSP_HEADER);
+  }
+}
+
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  body: unknown,
+): void {
+  setSecurityHeaders(res, false);
+  const payload = JSON.stringify(body);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(payload)),
+    "Cache-Control": "no-store",
+  });
+  res.end(payload);
+}
+
+function sendText(
+  res: ServerResponse,
+  statusCode: number,
+  text: string,
+  contentType = "text/plain; charset=utf-8",
+): void {
+  setSecurityHeaders(res, contentType.startsWith("text/html"));
+  res.writeHead(statusCode, {
+    "Content-Type": contentType,
+    "Content-Length": String(Buffer.byteLength(text)),
+    "Cache-Control": "no-store",
+  });
+  res.end(text);
+}
+
+async function readJsonBody(
+  req: IncomingMessage,
+): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf =
+      typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    total += buf.length;
+    if (total > MAX_JSON_BODY_BYTES) {
+      throw new Error("Request body too large");
+    }
+    chunks.push(buf);
+  }
+  if (total === 0) return {};
+  const raw = Buffer.concat(chunks).toString("utf8");
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Expected JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function pipeWebResponse(
+  webRes: Response,
+  res: ServerResponse,
+): Promise<void> {
+  setSecurityHeaders(res, false);
+  const headers: Record<string, string> = {};
+  webRes.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  res.writeHead(webRes.status, headers);
+  if (!webRes.body) {
+    res.end();
+    return;
+  }
+  const nodeStream = Readable.fromWeb(
+    webRes.body as unknown as Parameters<typeof Readable.fromWeb>[0],
+  );
+  await new Promise<void>((resolveStream, rejectStream) => {
+    nodeStream.on("error", rejectStream);
+    res.on("close", resolveStream);
+    res.on("finish", resolveStream);
+    nodeStream.pipe(res);
+  }).catch(() => {
+    try {
+      res.end();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+function wantsHtml(req: IncomingMessage, pathname: string): boolean {
+  if (pathname.startsWith("/api/")) return false;
+  const accept = req.headers.accept ?? "";
+  return accept.includes("text/html");
+}
+
+function sanitizeLspStatusForHttp(status: LspServerStatus): LspServerStatus {
+  return {
+    serverId: status.serverId,
+    name: status.name,
+    state: status.state,
+    command: status.serverId,
+    ...(status.serverInfo ? { serverInfo: status.serverInfo } : {}),
+    ...(status.positionEncoding
+      ? { positionEncoding: status.positionEncoding }
+      : {}),
+    ...(status.positionEncodingExplicit !== undefined
+      ? { positionEncodingExplicit: status.positionEncodingExplicit }
+      : {}),
+    ...(status.initDurationMs !== undefined
+      ? { initDurationMs: status.initDurationMs }
+      : {}),
+    ...(status.capabilities ? { capabilities: status.capabilities } : {}),
+    ...(status.message ? { message: status.message } : {}),
+  };
+}
+
+/**
+ * Recursively scrubs any host absolute paths and `file://<realRoot>/...` URIs
+ * from JSON payloads returned by LSP/Notist, rewriting them to vault-relative
+ * paths (`relPath`) or virtual URIs (`file:///vault/...`).
+ */
+export function scrubHostPathsFromPayload(
+  value: unknown,
+  rootRealPath: string,
+  uriMode: "relPath" | "virtualUri" = "relPath",
+): unknown {
+  const rootUriPrefix = pathToFileURL(rootRealPath).href.replace(/\/+$/, "");
+  const normRoot = rootRealPath.replace(/\/+$/, "");
+
+  const rewriteString = (str: string): string => {
+    if (str.startsWith(`${rootUriPrefix}/`) || str === rootUriPrefix) {
+      const suffix = str.slice(rootUriPrefix.length).replace(/^\/+/, "");
+      let decoded = suffix;
+      try {
+        decoded = suffix
+          .split("/")
+          .map((seg) => decodeURIComponent(seg))
+          .join("/");
+      } catch {
+        // keep suffix
+      }
+      if (uriMode === "relPath") {
+        return decoded;
+      }
+      const encoded = decoded
+        .split("/")
+        .map((seg) => encodeURIComponent(seg))
+        .join("/");
+      return `file://${VIRTUAL_VAULT_ROOT}/${encoded}`;
+    }
+    if (str.startsWith(`${normRoot}${sep}`) || str === normRoot) {
+      const rel = relative(normRoot, str).split(sep).join("/");
+      return uriMode === "relPath" ? rel : `${VIRTUAL_VAULT_ROOT}/${rel}`;
+    }
+    if (str.includes(rootUriPrefix)) {
+      const replacement =
+        uriMode === "relPath" ? "" : `file://${VIRTUAL_VAULT_ROOT}`;
+      return str.split(rootUriPrefix).join(replacement);
+    }
+    if (str.includes(normRoot)) {
+      return str
+        .split(normRoot)
+        .join(uriMode === "relPath" ? "" : VIRTUAL_VAULT_ROOT);
+    }
+    return str;
+  };
+
+  if (typeof value === "string") return rewriteString(value);
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      scrubHostPathsFromPayload(item, rootRealPath, uriMode),
+    );
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = scrubHostPathsFromPayload(v, rootRealPath, uriMode);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Rewrites incoming virtual URIs (`file:///vault/<rel>` or `vault:///<rel>`)
+ * inside LSP request params to validated real `file://<rootRealPath>/<rel>` URIs.
+ */
+async function rewriteIncomingLspParams(
+  value: unknown,
+  workspace: WorkspaceCore,
+): Promise<unknown> {
+  if (typeof value === "string") {
+    let relPath: string | null = null;
+    if (value.startsWith(`file://${VIRTUAL_VAULT_ROOT}/`)) {
+      const raw = value.slice(`file://${VIRTUAL_VAULT_ROOT}/`.length);
+      relPath = raw
+        .split("/")
+        .map((seg) => decodeURIComponent(seg))
+        .join("/");
+    } else if (value.startsWith("vault:///")) {
+      const raw = value.slice("vault:///".length);
+      relPath = raw
+        .split("/")
+        .map((seg) => decodeURIComponent(seg))
+        .join("/");
+    } else if (value.startsWith("file://")) {
+      // Never allow arbitrary host file:// URIs from remote clients
+      const realRoot = workspace.getRootPath();
+      if (realRoot) {
+        try {
+          const fsPath = fileURLToPath(value);
+          const rel = relative(realRoot, fsPath).split(sep).join("/");
+          if (!rel || rel.startsWith("..")) {
+            throw new ForbiddenPathError("URI escapes workspace root");
+          }
+          relPath = rel;
+        } catch (err) {
+          if (err instanceof ForbiddenPathError) throw err;
+          throw new ForbiddenPathError("Invalid file URI");
+        }
+      }
+    }
+
+    if (relPath !== null) {
+      const abs = await workspace.resolveWorkspaceFile(relPath);
+      return pathToFileURL(abs).href;
+    }
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (const item of value) {
+      out.push(await rewriteIncomingLspParams(item, workspace));
+    }
+    return out;
+  }
+
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === "assetBaseUrl" && typeof v === "string") {
+        // Force web-safe asset base URL on HTTP server
+        out[k] = v.startsWith("/") ? v : "/api/files/";
+      } else {
+        out[k] = await rewriteIncomingLspParams(v, workspace);
+      }
+    }
+    return out;
+  }
+
+  return value;
+}
+
+function resolveDefaultWebRoot(): string | null {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, "../web"),
+    resolve(here, "../../out/web"),
+    resolve(process.cwd(), "out/web"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function isWriteMethod(method: string): boolean {
+  const m = method.toUpperCase();
+  return m === "POST" || m === "PUT" || m === "PATCH" || m === "DELETE";
+}
+
+function isWriteFsRoute(pathname: string, method: string): boolean {
+  const upper = method.toUpperCase();
+  if (
+    pathname === "/api/fs/write" ||
+    pathname === "/api/fs/create" ||
+    pathname === "/api/fs/mkdir" ||
+    pathname === "/api/fs/rename" ||
+    pathname === "/api/fs/delete" ||
+    pathname === "/api/fs/import" ||
+    pathname === "/api/fs/paste-image" ||
+    pathname === "/api/workspace/settings"
+  ) {
+    return true;
+  }
+  if (pathname.startsWith("/api/fs/") && isWriteMethod(upper)) {
+    return true;
+  }
+  if (pathname.startsWith("/api/files/") && isWriteMethod(upper)) {
+    return true;
+  }
+  return false;
+}
+
+export async function startCelestiteServer(
+  options: CelestiteServerOptions,
+): Promise<RunningCelestiteServer> {
+  const host = options.host ?? "127.0.0.1";
+  const port = options.port ?? 4711;
+  const readOnly = options.readOnly ?? true;
+  const enableGit = options.enableGit ?? false;
+  const webRoot = options.webRoot ?? resolveDefaultWebRoot();
+
+  const auth = new ServerAuthManager({
+    ...options.auth,
+    host,
+  });
+
+  const allowedServerIds =
+    options.allowedLspServers ?? (readOnly ? ["notist"] : undefined);
+
+  const sseHub = new SseHub({
+    onMergedWatchedDirsChanged: async (mergedDirs) => {
+      await workspace.setWatchedDirs(mergedDirs);
+    },
+  });
+
+  const lspManager = new LspManager(
+    {
+      onStatusChanged: (status) => {
+        sseHub.broadcastLspStatus(sanitizeLspStatusForHttp(status));
+      },
+      onNotification: (event) => {
+        const root = workspace.getRootPath();
+        const safeParams = root
+          ? scrubHostPathsFromPayload(event.params, root, "virtualUri")
+          : event.params;
+        sseHub.broadcastLspNotification({
+          serverId: event.serverId,
+          method: event.method,
+          params: safeParams,
+        });
+      },
+    },
+    {
+      disableDirenv: options.disableDirenv ?? false,
+      notistBin: options.notistBin,
+      allowedServerIds,
+    },
+  );
+
+  const workspace = new WorkspaceCore({
+    lspManager,
+    dataDir: options.dataDir,
+    readOnly,
+    enableGit,
+    blockSensitivePaths: true,
+    emitter: {
+      onWorkspaceChanged: (event) => {
+        sseHub.broadcastWorkspaceChanged(event);
+      },
+      onGitChanged: () => {
+        sseHub.broadcastGitChanged();
+      },
+    },
+  });
+
+  const initialSnapshot = await workspace.openWorkspace(options.vaultPath);
+  if (!initialSnapshot) {
+    workspace.dispose();
+    lspManager.dispose();
+    sseHub.dispose();
+    throw new Error(`Vault directory not found: ${options.vaultPath}`);
+  }
+
+  const rootRealPath = workspace.getRootPath()!;
+  const capabilities = createWebCapabilities({
+    readOnly,
+    git: enableGit,
+    notistRender: true,
+    lspFull: false,
+    search: true,
+  });
+
+  if (options.prewarmNotist !== false) {
+    void lspManager.ensureStarted("notist").catch(() => undefined);
+  }
+
+  const buildSanitizedWorkspaceInit =
+    async (): Promise<WorkspaceInitResult> => {
+      const [entries, git] = await Promise.all([
+        workspace.listDir(""),
+        enableGit
+          ? workspace.getGitStatus()
+          : Promise.resolve(EMPTY_GIT_STATUS),
+      ]);
+      const sanitized: WorkspaceSnapshot = {
+        rootPath: VIRTUAL_VAULT_ROOT,
+        name: initialSnapshot.name,
+        displayPath: initialSnapshot.name,
+        entries,
+        git,
+        settings: workspace.getSettings(),
+        sessionState: { ...EMPTY_WORKSPACE_SESSION_STATE },
+        recent: [],
+        railItems: [],
+      };
+      return {
+        workspace: sanitized,
+        recent: [],
+        railItems: [],
+      };
+    };
+
+  const serveStaticFile = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<void> => {
+    if (!webRoot) {
+      sendText(
+        res,
+        404,
+        "Web UI bundle not found. Run `bun run build:web` first.",
+      );
+      return;
+    }
+
+    const cleanPath = pathname.replace(/^\/+/, "");
+    const segments = cleanPath ? cleanPath.split("/") : [];
+    if (
+      segments.some(
+        (seg) => !seg || seg === "." || seg === ".." || seg.includes("\\"),
+      )
+    ) {
+      sendText(res, 400, "Bad Request");
+      return;
+    }
+
+    const resolvedRoot = resolve(webRoot);
+    let candidate =
+      segments.length > 0
+        ? resolve(resolvedRoot, ...segments)
+        : join(resolvedRoot, "index.html");
+
+    if (
+      candidate !== resolvedRoot &&
+      !candidate.startsWith(resolvedRoot + sep)
+    ) {
+      sendText(res, 403, "Forbidden");
+      return;
+    }
+
+    let fileStat;
+    try {
+      fileStat = await stat(candidate);
+      if (fileStat.isDirectory()) {
+        candidate = join(candidate, "index.html");
+        fileStat = await stat(candidate);
+      }
+    } catch {
+      // SPA fallback for client routes (only if not asking for an asset extension)
+      if (!cleanPath.includes(".") || cleanPath === "index.html") {
+        candidate = join(resolvedRoot, "index.html");
+        try {
+          fileStat = await stat(candidate);
+        } catch {
+          sendText(res, 404, "Not Found");
+          return;
+        }
+      } else {
+        sendText(res, 404, "Not Found");
+        return;
+      }
+    }
+
+    const contentType = getMimeType(candidate);
+    const isHtml = contentType.startsWith("text/html");
+    setSecurityHeaders(res, isHtml);
+    const cacheControl =
+      cleanPath.startsWith("assets/") ||
+      cleanPath.startsWith("pdfjs/") ||
+      cleanPath.startsWith("ooxml/") ||
+      cleanPath.startsWith("grammars/")
+        ? "public, max-age=31536000, immutable"
+        : "no-cache";
+
+    if (req.method?.toUpperCase() === "HEAD") {
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Content-Length": String(fileStat.size),
+        "Cache-Control": cacheControl,
+      });
+      res.end();
+      return;
+    }
+
+    const bytes = await readFile(candidate);
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Length": String(bytes.length),
+      "Cache-Control": cacheControl,
+    });
+    res.end(bytes);
+  };
+
+  const handleRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> => {
+    const method = (req.method ?? "GET").toUpperCase();
+    const url = new URL(
+      req.url ?? "/",
+      `http://${req.headers.host ?? "localhost"}`,
+    );
+    const pathname = url.pathname;
+
+    // 1. Public health & auth endpoints
+    if (pathname === "/api/health" && method === "GET") {
+      sendJson(res, 200, {
+        ok: true,
+        mode: "headless",
+        readOnly,
+        authMode: auth.mode,
+        node: process.versions.node,
+        platform: process.platform,
+      });
+      return;
+    }
+
+    if (pathname === "/api/auth/status" && method === "GET") {
+      const check = await auth.authenticate(req);
+      sendJson(res, 200, {
+        authenticated: check.authenticated,
+        mode: auth.mode,
+        ...(check.principal ? { user: check.principal } : {}),
+        ...(auth.authPortalUrl ? { authPortalUrl: auth.authPortalUrl } : {}),
+      });
+      return;
+    }
+
+    if (pathname === "/api/auth/login" && method === "POST") {
+      let body: Record<string, unknown>;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        sendJson(res, 400, { error: "Invalid JSON body" });
+        return;
+      }
+      const submittedToken =
+        typeof body.token === "string" ? body.token.trim() : "";
+
+      if (auth.mode === "token") {
+        if (!submittedToken || !auth.verifyRawToken(submittedToken)) {
+          sendJson(res, 401, { error: "Invalid access token" });
+          return;
+        }
+        const principal = { mode: "token" as const, subject: "token-user" };
+        auth.setSessionCookie(req, res, principal);
+        sendJson(res, 200, { ok: true, mode: "token", user: principal });
+        return;
+      }
+
+      if (auth.mode === "jwks") {
+        if (!submittedToken) {
+          sendJson(res, 401, { error: "Missing JWT token" });
+          return;
+        }
+        try {
+          const principal = await auth.verifyEd25519Jwt(submittedToken);
+          auth.setSessionCookie(req, res, principal);
+          sendJson(res, 200, { ok: true, mode: "jwks", user: principal });
+          return;
+        } catch (err) {
+          sendJson(res, 401, {
+            error: err instanceof Error ? err.message : "Invalid JWT",
+          });
+          return;
+        }
+      }
+
+      if (auth.mode === "none") {
+        sendJson(res, 200, { ok: true, mode: "none" });
+        return;
+      }
+
+      sendJson(res, 400, {
+        error: `Interactive login is not used in --auth=${auth.mode} mode`,
+      });
+      return;
+    }
+
+    if (pathname === "/api/auth/logout" && method === "POST") {
+      auth.clearSessionCookie(req, res);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === "/auth/exchange" && method === "GET") {
+      if (auth.mode !== "token") {
+        sendText(res, 404, "Not Found");
+        return;
+      }
+      const code = url.searchParams.get("code") ?? "";
+      if (!auth.consumeExchangeCode(code)) {
+        sendText(
+          res,
+          401,
+          renderLoginPageHtml({
+            mode: auth.mode,
+            error: "Login link has expired or already been used.",
+          }),
+          "text/html; charset=utf-8",
+        );
+        return;
+      }
+      auth.setSessionCookie(req, res, { mode: "token", subject: "token-user" });
+      setSecurityHeaders(res, false);
+      res.writeHead(302, {
+        Location: "/",
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
+    // 2. Enforce authentication on all remaining routes
+    const authCheck = await auth.authenticate(req);
+    if (!authCheck.authenticated) {
+      const statusCode = authCheck.statusCode ?? 401;
+      if (wantsHtml(req, pathname)) {
+        if (auth.mode === "jwks" && auth.authPortalUrl) {
+          setSecurityHeaders(res, false);
+          res.writeHead(302, {
+            Location: auth.authPortalUrl,
+            "Cache-Control": "no-store",
+          });
+          res.end();
+          return;
+        }
+        sendText(
+          res,
+          statusCode,
+          renderLoginPageHtml({
+            mode: auth.mode,
+            authPortalUrl: auth.authPortalUrl,
+          }),
+          "text/html; charset=utf-8",
+        );
+        return;
+      }
+      sendJson(res, statusCode, { error: authCheck.error ?? "Unauthorized" });
+      return;
+    }
+
+    // 3. Hard read-only route interception
+    if (readOnly && isWriteFsRoute(pathname, method)) {
+      sendJson(res, 403, { error: "Server is running in read-only mode" });
+      return;
+    }
+
+    // 4. API routes
+    try {
+      if (pathname === "/api/capabilities" && method === "GET") {
+        sendJson(res, 200, capabilities);
+        return;
+      }
+
+      if (pathname === "/api/workspace" && method === "GET") {
+        const snapshot = await buildSanitizedWorkspaceInit();
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (pathname === "/api/git/status" && method === "GET") {
+        const git = enableGit
+          ? await workspace.getGitStatus()
+          : EMPTY_GIT_STATUS;
+        sendJson(res, 200, git);
+        return;
+      }
+
+      if (pathname === "/api/fs/list" && method === "GET") {
+        const relFolder = url.searchParams.get("path") ?? "";
+        const entries = await workspace.listDir(relFolder);
+        sendJson(res, 200, entries);
+        return;
+      }
+
+      if (pathname === "/api/fs/stat" && method === "GET") {
+        const relPath = url.searchParams.get("path") ?? "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing path parameter" });
+          return;
+        }
+        const info = await workspace.statFile(relPath);
+        sendJson(res, 200, info);
+        return;
+      }
+
+      if (pathname === "/api/fs/read" && method === "GET") {
+        const relPath = url.searchParams.get("path") ?? "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing path parameter" });
+          return;
+        }
+        const content = await workspace.readFileContent(relPath);
+        sendText(res, 200, content, "text/plain; charset=utf-8");
+        return;
+      }
+
+      if (pathname === "/api/fs/index" && method === "GET") {
+        const scope = url.searchParams.get("scope") ?? undefined;
+        const files = await workspace.listAllFiles(scope);
+        sendJson(res, 200, files);
+        return;
+      }
+
+      if (pathname === "/api/search" && method === "GET") {
+        const q = url.searchParams.get("q") ?? "";
+        const scope = url.searchParams.get("scope") ?? undefined;
+        const caseSensitive =
+          url.searchParams.get("caseSensitive") === "1" ||
+          url.searchParams.get("caseSensitive") === "true";
+        const maxResultsRaw = url.searchParams.get("maxResults");
+        const maxMatchesRaw = url.searchParams.get("maxMatchesPerFile");
+        const maxResults = maxResultsRaw
+          ? Number.parseInt(maxResultsRaw, 10)
+          : undefined;
+        const maxMatchesPerFile = maxMatchesRaw
+          ? Number.parseInt(maxMatchesRaw, 10)
+          : undefined;
+        const result = await workspace.searchVault(q, {
+          scope,
+          caseSensitive,
+          ...(maxResults && Number.isFinite(maxResults) ? { maxResults } : {}),
+          ...(maxMatchesPerFile && Number.isFinite(maxMatchesPerFile)
+            ? { maxMatchesPerFile }
+            : {}),
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname.startsWith("/api/files/")) {
+        const rawAssetPath = pathname.slice("/api/files/".length);
+        const rangeHeader =
+          typeof req.headers.range === "string" ? req.headers.range : null;
+        const webRes = await handleWorkspaceAssetRequest(
+          workspace,
+          rawAssetPath,
+          method,
+          rangeHeader,
+        );
+        await pipeWebResponse(webRes, res);
+        return;
+      }
+
+      if (pathname === "/api/watch/dirs" && method === "POST") {
+        const body = await readJsonBody(req);
+        const clientId =
+          typeof body.clientId === "string" ? body.clientId : "default";
+        const dirs = Array.isArray(body.dirs)
+          ? body.dirs.filter((d): d is string => typeof d === "string")
+          : [];
+        const merged = await sseHub.setClientWatchedDirs(clientId, dirs);
+        sendJson(res, 200, { ok: true, count: merged.length });
+        return;
+      }
+
+      if (pathname === "/api/events" && method === "GET") {
+        const clientId =
+          url.searchParams.get("clientId") ?? `web-${Date.now()}`;
+        setSecurityHeaders(res, false);
+        sseHub.handleConnection(req, res, clientId);
+        return;
+      }
+
+      if (pathname === "/api/lsp/status" && method === "GET") {
+        const statuses = lspManager.listStatus().map(sanitizeLspStatusForHttp);
+        sendJson(res, 200, statuses);
+        return;
+      }
+
+      if (pathname === "/api/notist/render" && method === "POST") {
+        const body = await readJsonBody(req);
+        const relPath =
+          typeof body.relPath === "string" ? body.relPath.trim() : "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing relPath" });
+          return;
+        }
+        const absPath = await workspace.resolveWorkspaceFile(relPath);
+        const status = await lspManager.ensureStarted("notist");
+        if (status.state !== "ready") {
+          sendJson(res, 503, {
+            error: status.message || "Notist LSP is not available",
+          });
+          return;
+        }
+        const uri = pathToFileURL(absPath).href;
+        const rawAssetBase =
+          typeof body.assetBaseUrl === "string" &&
+          body.assetBaseUrl.startsWith("/")
+            ? body.assetBaseUrl
+            : "/api/files/";
+        const mathMode =
+          typeof body.mathMode === "string" ? body.mathMode : "raw";
+        const text = typeof body.text === "string" ? body.text : undefined;
+        const sourceMap = Boolean(body.sourceMap);
+
+        const rendered = await lspManager.request(
+          "notist",
+          "notist/renderDocument",
+          {
+            uri,
+            ...(text !== undefined ? { text } : {}),
+            render: {
+              assetBaseUrl: rawAssetBase,
+              mathMode,
+            },
+            ...(sourceMap ? { sourceMap: true } : {}),
+          },
+        );
+        const scrubbed = scrubHostPathsFromPayload(
+          rendered,
+          rootRealPath,
+          "relPath",
+        );
+        sendJson(res, 200, scrubbed);
+        return;
+      }
+
+      if (pathname === "/api/outline" && method === "GET") {
+        const relPath = url.searchParams.get("path")?.trim() ?? "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing path parameter" });
+          return;
+        }
+        const absPath = await workspace.resolveWorkspaceFile(relPath);
+        const uri = pathToFileURL(absPath).href;
+        const serverCfg = lspManager.getServerConfigForPath(relPath);
+        if (!serverCfg) {
+          sendJson(res, 200, { relPath, headings: [], symbols: [] });
+          return;
+        }
+        const status = await lspManager.ensureStarted(serverCfg.id);
+        if (status.state !== "ready") {
+          sendJson(res, 200, { relPath, headings: [], symbols: [] });
+          return;
+        }
+        if (serverCfg.id === "notist") {
+          try {
+            const rendered = (await lspManager.request(
+              "notist",
+              "notist/renderDocument",
+              {
+                uri,
+                render: { assetBaseUrl: "/api/files/", mathMode: "raw" },
+              },
+            )) as { headings?: unknown[] } | null;
+            const headings = Array.isArray(rendered?.headings)
+              ? scrubHostPathsFromPayload(
+                  rendered.headings,
+                  rootRealPath,
+                  "relPath",
+                )
+              : [];
+            sendJson(res, 200, { relPath, headings, symbols: [] });
+            return;
+          } catch {
+            // Fall through to documentSymbol
+          }
+        }
+        try {
+          const symbols = await lspManager.request(
+            serverCfg.id,
+            "textDocument/documentSymbol",
+            { textDocument: { uri } },
+          );
+          sendJson(res, 200, {
+            relPath,
+            headings: [],
+            symbols: scrubHostPathsFromPayload(
+              symbols ?? [],
+              rootRealPath,
+              "relPath",
+            ),
+          });
+        } catch {
+          sendJson(res, 200, { relPath, headings: [], symbols: [] });
+        }
+        return;
+      }
+
+      if (pathname === "/api/lsp/request" && method === "POST") {
+        const body = await readJsonBody(req);
+        const serverId =
+          typeof body.serverId === "string" ? body.serverId.trim() : "";
+        const lspMethod =
+          typeof body.method === "string" ? body.method.trim() : "";
+        if (!serverId || !lspMethod) {
+          sendJson(res, 400, { error: "Missing serverId or method" });
+          return;
+        }
+        if (readOnly && !READ_ONLY_LSP_METHODS.has(lspMethod)) {
+          sendJson(res, 403, {
+            error: `LSP method "${lspMethod}" is not permitted in read-only mode`,
+          });
+          return;
+        }
+        const status = await lspManager.ensureStarted(serverId);
+        if (status.state !== "ready") {
+          sendJson(res, 503, {
+            error: status.message || `LSP server "${serverId}" is not ready`,
+          });
+          return;
+        }
+        const safeParams = await rewriteIncomingLspParams(
+          body.params,
+          workspace,
+        );
+        const result = await lspManager.request(
+          serverId,
+          lspMethod,
+          safeParams,
+        );
+        const scrubbed = scrubHostPathsFromPayload(
+          result,
+          rootRealPath,
+          "virtualUri",
+        );
+        sendJson(res, 200, scrubbed ?? null);
+        return;
+      }
+
+      if (pathname.startsWith("/api/")) {
+        sendJson(res, 404, { error: "API route not found" });
+        return;
+      }
+
+      // 5. Static web assets + SPA fallback
+      if (method === "GET" || method === "HEAD") {
+        await serveStaticFile(req, res, pathname);
+        return;
+      }
+
+      sendText(res, 405, "Method Not Allowed");
+    } catch (err) {
+      if (
+        err instanceof ForbiddenPathError ||
+        err instanceof ReadOnlyWorkspaceError
+      ) {
+        sendJson(res, err.statusCode, { error: err.message });
+        return;
+      }
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : "";
+      if (code === "ENOENT") {
+        sendJson(res, 404, { error: "Not found" });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const statusCode =
+        msg.includes("Invalid relative path") ||
+        msg.includes("Unsafe relative path") ||
+        msg.includes("escapes workspace root") ||
+        msg.includes("Invalid search scope")
+          ? 400
+          : 500;
+      sendJson(res, statusCode, { error: msg });
+    }
+  };
+
+  const server = createServer((req, res) => {
+    void handleRequest(req, res).catch((err) => {
+      if (!res.headersSent) {
+        sendJson(res, 500, {
+          error: err instanceof Error ? err.message : "Internal Server Error",
+        });
+      } else {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      }
+    });
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(port, host, () => {
+      server.off("error", rejectListen);
+      resolveListen();
+    });
+  });
+
+  const address = server.address();
+  const actualPort =
+    address && typeof address === "object" ? address.port : port;
+  const displayHost = host.includes(":") ? `[${host}]` : host;
+  const baseUrl = `http://${displayHost}:${actualPort}`;
+
+  let closed = false;
+  const close = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    sseHub.dispose();
+    workspace.dispose();
+    lspManager.dispose();
+    await new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+    });
+  };
+
+  return {
+    server,
+    host,
+    port: actualPort,
+    baseUrl,
+    auth,
+    capabilities,
+    workspace,
+    lspManager,
+    sseHub,
+    close,
+  };
+}

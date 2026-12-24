@@ -3,6 +3,7 @@ import type {
   OrcaBotChatSummary,
   OrcaSavedAttachment,
 } from "@shared/orca";
+import { getTransport } from "../transport";
 
 export const MAX_SELECTION_LINES = 120;
 export const MAX_SELECTION_BYTES = 6 * 1024;
@@ -503,7 +504,7 @@ export function deriveAttachmentPreviewUrl(absPath: string): string | null {
   const trimmed = absPath.trim();
   const match = ORCA_ATTACHMENT_PATH_RE.exec(trimmed);
   if (!match) return null;
-  return `celestite-file://orca-attachment/${encodeURIComponent(match[1]!)}`;
+  return getTransport().assets.orcaAttachmentUrl(match[1]!);
 }
 
 export function parseUserMessagePayload(

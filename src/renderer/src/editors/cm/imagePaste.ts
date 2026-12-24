@@ -2,6 +2,7 @@ import { EditorSelection, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { getFileExtension } from "../../../../shared/languages";
 import { pastedImageExtension } from "../../../../shared/pastedImage";
+import { getTransport } from "../../transport";
 import {
   formatExternalImportNotice,
   hasExternalFiles,
@@ -131,8 +132,13 @@ export function createImagePasteExtension(
           event.preventDefault();
           event.stopPropagation();
 
-          const snapshotted = snapshotDroppedFiles(event.dataTransfer, (file) =>
-            window.celestite.getPathForFile(file),
+          const transport = getTransport();
+          const snapshotted = snapshotDroppedFiles(
+            event.dataTransfer,
+            (file) =>
+              transport.capabilities.nativeFilePaths
+                ? transport.getPathForFile(file)
+                : "",
           );
           if (!snapshotted.length) return;
 
@@ -197,7 +203,7 @@ export function createImagePasteExtension(
             try {
               const bytes = new Uint8Array(await file.arrayBuffer());
               if (!this.pending.has(paste)) return;
-              const saved = await window.celestite.savePastedImage(
+              const saved = await getTransport().savePastedImage(
                 root,
                 folder,
                 file.type,
@@ -259,7 +265,7 @@ export function createImagePasteExtension(
             root,
             folder,
             snapshotted,
-            window.celestite,
+            getTransport(),
             { allowDirectories: false },
           );
           if (

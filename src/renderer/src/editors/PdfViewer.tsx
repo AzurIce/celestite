@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { CloseIcon } from "../components/Icons";
 import { getDocPath } from "../store/workspace";
+import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
 import { buildWorkspaceFileUrl, formatFileSize } from "./media";
 import {
@@ -309,7 +310,7 @@ export function PdfViewer(props: PdfViewerProps) {
 
       if (!path) return;
       let cancelled = false;
-      void window.celestite
+      void getTransport()
         .statFile(path)
         .then((info) => {
           if (!cancelled) {
@@ -329,7 +330,7 @@ export function PdfViewer(props: PdfViewerProps) {
   const checkDiskStatAndReload = () => {
     const path = filePath();
     if (!path) return;
-    void window.celestite
+    void getTransport()
       .statFile(path)
       .then((info) => {
         if (
@@ -358,8 +359,8 @@ export function PdfViewer(props: PdfViewerProps) {
   );
 
   onSettled(() => {
-    if (!window.celestite?.onWorkspaceChanged) return;
-    const unsubscribe = window.celestite.onWorkspaceChanged(() => {
+    const transport = getTransport();
+    const unsubscribe = transport.onWorkspaceChanged(() => {
       checkDiskStatAndReload();
     });
     return () => {

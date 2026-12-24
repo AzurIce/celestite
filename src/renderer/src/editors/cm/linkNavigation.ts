@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { WorkspaceState } from "../../store/workspace";
+import { getTransport } from "../../transport";
 import { lookupNotistAnchor } from "../../highlighting/client";
 
 import { noteExtensions, languages } from "../../../../shared/languages";
@@ -449,7 +450,8 @@ async function findWorkspaceDocumentBySuffix(
   );
   if (loaded) return loaded;
 
-  if (typeof window === "undefined" || !window.celestite?.listDir) {
+  const transport = getTransport();
+  if (!transport?.listDir) {
     return null;
   }
 
@@ -466,7 +468,7 @@ async function findWorkspaceDocumentBySuffix(
     visited.add(folder);
     searched += 1;
 
-    const entries = await window.celestite.listDir(folder);
+    const entries = await transport.listDir(folder);
     if (workspace.rootPath() !== rootPath) return null;
 
     const fileMatch = entries
@@ -575,7 +577,7 @@ export async function openEditorLink(
     content = options.currentContent;
   } else if (!resolved.loaded) {
     try {
-      content = await window.celestite.readFile(resolved.path);
+      content = await getTransport().readFile(resolved.path);
     } catch {
       content = "";
     }

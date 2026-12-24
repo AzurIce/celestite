@@ -33,6 +33,7 @@ import { getLspClient } from "../lsp/client";
 import { parseNotistVirtualUri } from "../lsp/virtualUri";
 import { isNotistDependencyPath } from "../notist/protocol";
 import { getNotistClient } from "../notist/client";
+import { getTransport } from "../transport";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 import {
   decideDraftRestore,
@@ -603,7 +604,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         const activeRoot = rootPath();
         if (!activeRoot) break;
         try {
-          const next = await window.celestite.getGitStatus();
+          const next = await getTransport().getGitStatus();
           if (rootPath() === activeRoot) {
             setGitStatus((prev) => (sameGitStatus(prev, next) ? prev : next));
           }
@@ -799,7 +800,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     if (inflight) return inflight;
 
     const expectedRoot = rootPath();
-    const task = window.celestite
+    const task = getTransport()
       .listDir(folderPath)
       .then((entries) => {
         if (rootPath() !== expectedRoot) return;
@@ -928,7 +929,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     if (!rootPath()) return;
     const hadConfigDir = folders().includes(".celestite");
     try {
-      await window.celestite.saveWorkspaceSettings(next);
+      await getTransport().saveWorkspaceSettings(next);
       if (!hadConfigDir) {
         void loadFolder("", true);
         void refreshGitStatus();
@@ -940,7 +941,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
 
   const initialize = async () => {
     try {
-      const result = await window.celestite.getInitialWorkspace();
+      const result = await getTransport().getInitialWorkspace();
       setRecentWorkspaces(result.recent);
       setVaultRailItems(
         normalizeVaultRailItems(result.railItems, result.recent),
@@ -954,14 +955,14 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   };
 
   const pickWorkspaceFolder = async (): Promise<boolean> => {
-    const snapshot = await window.celestite.pickWorkspaceFolder();
+    const snapshot = await getTransport().pickWorkspaceFolder();
     if (!snapshot) return false;
     applyWorkspaceSnapshot(snapshot);
     return true;
   };
 
   const openWorkspace = async (dirPath: string): Promise<boolean> => {
-    const snapshot = await window.celestite.openWorkspace(dirPath);
+    const snapshot = await getTransport().openWorkspace(dirPath);
     if (!snapshot) return false;
     applyWorkspaceSnapshot(snapshot);
     return true;
@@ -985,7 +986,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   };
 
   const removeRecentWorkspace = async (dirPath: string): Promise<void> => {
-    const updated = await window.celestite.removeRecentWorkspace(dirPath);
+    const updated = await getTransport().removeRecentWorkspace(dirPath);
     applyVaultRailSnapshot(updated);
   };
 
@@ -1022,7 +1023,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       }
     }
     try {
-      const updated = await window.celestite.updateVaultAppearance(
+      const updated = await getTransport().updateVaultAppearance(
         dirPath,
         appearance,
       );
@@ -1038,7 +1039,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     const normalized = normalizeVaultRailItems(nextItems, recentWorkspaces());
     setVaultRailItems(normalized);
     try {
-      const updated = await window.celestite.saveVaultRailItems(normalized);
+      const updated = await getTransport().saveVaultRailItems(normalized);
       applyVaultRailSnapshot(updated);
     } catch (err) {
       console.error("Failed to save vault rail items:", err);
@@ -1046,7 +1047,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   };
 
   const pickVaultIconImage = async (): Promise<PickVaultIconResult> => {
-    return window.celestite.pickVaultIconImage();
+    return getTransport().pickVaultIconImage();
   };
 
   const closeWorkspace = async (): Promise<void> => {
@@ -1061,7 +1062,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     lastKnownMediaStat.clear();
     loadedFolders.clear();
     setDirLoadTick((n) => n + 1);
-    await window.celestite.closeWorkspace();
+    await getTransport().closeWorkspace();
     setRootPath(null);
     setWorkspaceName("");
     setWorkspaceDisplayPath("");
@@ -1254,7 +1255,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
 
           let diskContent: string;
           try {
-            diskContent = await window.celestite.readFile(relPath);
+            diskContent = await getTransport().readFile(relPath);
           } catch (err) {
             if (rootPath() !== expectedRoot) break;
             if (isFileNotFoundError(err)) {
@@ -1395,7 +1396,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
           }
         } else if (isDocOpenInTab(docId)) {
           try {
-            const info = await window.celestite.statFile(relPath);
+            const info = await getTransport().statFile(relPath);
             if (rootPath() !== expectedRoot) break;
             const prev = lastKnownMediaStat.get(docId);
             lastKnownMediaStat.set(docId, info);
@@ -1475,7 +1476,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     const relPath = getDocPath(doc);
     let diskContent: string;
     try {
-      diskContent = await window.celestite.readFile(relPath);
+      diskContent = await getTransport().readFile(relPath);
     } catch (err) {
       if (isFileNotFoundError(err)) {
         setDocuments((draft) => {
@@ -1682,7 +1683,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
 
     const expectedRoot = rootPath();
     const relPath = getDocPath(doc);
-    const task = window.celestite
+    const task = getTransport()
       .readFile(relPath)
       .then((diskContent) => {
         if (expectedRoot && rootPath() !== expectedRoot) return;
@@ -1781,7 +1782,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
 
     const relPath = folder ? `${folder}/${name}` : name;
     try {
-      await window.celestite.createFile(relPath);
+      await getTransport().createFile(relPath);
     } catch {
       return null;
     }
@@ -1819,7 +1820,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     if (hasFolderCollision(nextPath)) return false;
 
     try {
-      await window.celestite.createFolder(nextPath);
+      await getTransport().createFolder(nextPath);
     } catch {
       return false;
     }
@@ -1848,7 +1849,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     const newPath = target.folder ? `${target.folder}/${cleaned}` : cleaned;
 
     try {
-      await window.celestite.renameEntry(oldPath, newPath);
+      await getTransport().renameEntry(oldPath, newPath);
     } catch {
       return false;
     }
@@ -1947,7 +1948,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     if (hasFolderCollision(newPath, oldPath)) return false;
 
     try {
-      await window.celestite.renameEntry(oldPath, newPath);
+      await getTransport().renameEntry(oldPath, newPath);
     } catch {
       return false;
     }
@@ -1973,7 +1974,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
 
     const relPath = getDocPath(target);
     try {
-      await window.celestite.deleteEntry(relPath);
+      await getTransport().deleteEntry(relPath);
     } catch {
       return [];
     }
@@ -1990,7 +1991,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   const deleteFolder = async (folderPath: string): Promise<string[]> => {
     if (!rootPath()) return [];
     try {
-      await window.celestite.deleteEntry(folderPath);
+      await getTransport().deleteEntry(folderPath);
     } catch {
       return [];
     }
@@ -2073,7 +2074,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       const oldPath = getDocPath(doc);
       const newPath = targetFolder ? `${targetFolder}/${doc.name}` : doc.name;
       try {
-        await window.celestite.renameEntry(oldPath, newPath);
+        await getTransport().renameEntry(oldPath, newPath);
       } catch {
         return false;
       }
@@ -2094,7 +2095,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     const folderName = getBaseName(oldPath);
     const newPath = targetFolder ? `${targetFolder}/${folderName}` : folderName;
     try {
-      await window.celestite.renameEntry(oldPath, newPath);
+      await getTransport().renameEntry(oldPath, newPath);
     } catch {
       return false;
     }
@@ -2300,7 +2301,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       const relPath = getDocPath(doc);
       const wasDeleted = Boolean(doc.deletedOnDisk);
       try {
-        await window.celestite.writeFile(relPath, contentToSave);
+        await getTransport().writeFile(relPath, contentToSave);
       } catch (err) {
         console.error("Failed to save file:", relPath, err);
         return false;

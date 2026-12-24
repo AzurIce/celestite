@@ -8,6 +8,7 @@ import {
 } from "solid-js";
 import { renderFileTypeIcon } from "../components/FileIcons";
 import { getDocPath } from "../store/workspace";
+import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
 import { AttachmentPreviewModal } from "./eml/AttachmentPreviewModal";
 import {
@@ -274,7 +275,7 @@ export function EmlViewer(props: EmlViewerProps) {
       setZoom(1);
       if (!path) return;
       let cancelled = false;
-      void window.celestite
+      void getTransport()
         .statFile(path)
         .then((info) => {
           if (!cancelled) {
@@ -293,7 +294,7 @@ export function EmlViewer(props: EmlViewerProps) {
   const checkDiskStatAndReload = () => {
     const path = filePath();
     if (!path) return;
-    void window.celestite
+    void getTransport()
       .statFile(path)
       .then((info) => {
         if (
@@ -321,8 +322,8 @@ export function EmlViewer(props: EmlViewerProps) {
   );
 
   onSettled(() => {
-    if (!window.celestite?.onWorkspaceChanged) return;
-    const unsubscribe = window.celestite.onWorkspaceChanged(() => {
+    const transport = getTransport();
+    const unsubscribe = transport.onWorkspaceChanged(() => {
       checkDiskStatAndReload();
     });
     return () => unsubscribe();

@@ -1,5 +1,5 @@
 {
-  description = "Celestite Electron + Rust development environment";
+  description = "Celestite Electron + headless server development environment";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -38,19 +38,33 @@
             "rust-src"
           ];
         };
+
+        headlessPackages = with pkgs; [
+          bun
+          nodejs
+          ripgrep
+          notist.packages.${system}.notist
+        ];
       in
       {
         formatter = pkgs.nixfmt;
 
+        # Pure headless development & build shell: zero Electron, zero Rust, zero GUI libraries.
+        # Note: Full sandboxed `packages.server` / `packages.desktop` derivations require an
+        # offline Fixed-Output Derivation (FOD) for bun `node_modules` and can be layered on
+        # top of `headlessPackages` once a vendored lockfile FOD hash is pinned.
+        devShells.headless = pkgs.mkShell {
+          packages = headlessPackages;
+        };
+
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
-            rustToolchain
-            pkg-config
-            bun
-            nodejs
-            electron
-            notist.packages.${system}.notist
-          ];
+          packages =
+            headlessPackages
+            ++ (with pkgs; [
+              rustToolchain
+              pkg-config
+              electron
+            ]);
 
           env = {
             ELECTRON_SKIP_BINARY_DOWNLOAD = "1";

@@ -1,4 +1,5 @@
 import type { ContextMenuItem } from "../components/ContextMenu";
+import { getTransport } from "../transport";
 
 const PLATFORM_HINT =
   typeof navigator !== "undefined"
@@ -61,13 +62,17 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function openEntryWithDefaultApp(relPath: string): void {
-  void window.celestite?.openExternal?.(relPath)?.catch((err) => {
+  const transport = getTransport();
+  if (!transport.capabilities.shellIntegration) return;
+  void transport.openExternal?.(relPath)?.catch((err) => {
     console.error("[celestite] Failed to open with default app:", err);
   });
 }
 
 export function revealEntryInFileManager(relPath: string): void {
-  void window.celestite?.revealInFileManager?.(relPath)?.catch((err) => {
+  const transport = getTransport();
+  if (!transport.capabilities.shellIntegration) return;
+  void transport.revealInFileManager?.(relPath)?.catch((err) => {
     console.error("[celestite] Failed to reveal in file manager:", err);
   });
 }
@@ -87,21 +92,24 @@ export function createFilePathMenuItems(
   options: FilePathMenuOptions,
 ): ContextMenuItem[] {
   const { rootPath, relPath, kind, separatorBefore = true } = options;
-  const items: ContextMenuItem[] = [
-    {
+  const { shellIntegration } = getTransport().capabilities;
+  const items: ContextMenuItem[] = [];
+
+  if (shellIntegration) {
+    items.push({
       id: "reveal-in-file-manager",
       label: REVEAL_IN_FILE_MANAGER_LABEL,
       separatorBefore,
       onSelect: () => revealEntryInFileManager(relPath),
-    },
-  ];
-
-  if (kind === "file") {
-    items.push({
-      id: "open-with-default-app",
-      label: OPEN_WITH_DEFAULT_APP_LABEL,
-      onSelect: () => openEntryWithDefaultApp(relPath),
     });
+
+    if (kind === "file") {
+      items.push({
+        id: "open-with-default-app",
+        label: OPEN_WITH_DEFAULT_APP_LABEL,
+        onSelect: () => openEntryWithDefaultApp(relPath),
+      });
+    }
   }
 
   if (rootPath) {
@@ -109,7 +117,7 @@ export function createFilePathMenuItems(
     items.push({
       id: "copy-path",
       label: "Copy Path",
-      separatorBefore: true,
+      separatorBefore: shellIntegration ? true : separatorBefore,
       onSelect: () => void copyTextToClipboard(absPath),
     });
   }
@@ -118,7 +126,7 @@ export function createFilePathMenuItems(
     items.push({
       id: "copy-relative-path",
       label: "Copy Relative Path",
-      separatorBefore: !rootPath,
+      separatorBefore: !rootPath && (shellIntegration ? true : separatorBefore),
       onSelect: () => void copyTextToClipboard(relPath),
     });
   }

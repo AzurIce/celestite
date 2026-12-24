@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./.cache/tsconfig.server.tsbuildinfo",
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "types": ["node"],
+    "paths": {
+      "@shared/*": ["./src/shared/*"]
+    }
+  },
+  "include": [
+    "vite.web.config.ts",
+    "vite.server.config.ts",
+    "scripts/**/*.ts",
+    "src/shared/**/*",
+    "src/core/**/*",
+    "src/server/**/*"
+  ],
+  "exclude": ["**/*.test.ts"]
+}

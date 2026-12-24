@@ -83,6 +83,8 @@ export interface OrcaBridgeApi {
   ) => () => void;
 }
 
+import { getTransport } from "../transport";
+
 export interface CreateOrcaControllerOptions {
   api?: () => OrcaBridgeApi | undefined;
   fastPollIntervalMs?: number;
@@ -269,8 +271,11 @@ export function createOrcaController(
 ) {
   const getApi =
     options.api ??
-    (() =>
-      typeof window !== "undefined" ? window.celestite?.orca : undefined);
+    (() => {
+      if (typeof window === "undefined") return undefined;
+      const transport = getTransport();
+      return transport.capabilities.orca ? transport.orca : undefined;
+    });
   const fastPollIntervalMs = options.fastPollIntervalMs ?? DEFAULT_FAST_POLL_MS;
   const idlePollIntervalMs = options.idlePollIntervalMs ?? DEFAULT_IDLE_POLL_MS;
   const mcpNoticeAutoDismissMs =

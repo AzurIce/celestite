@@ -1,8 +1,11 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import type { SlidesState } from "@shared/ipc";
 import { isSlideDocument } from "@shared/languages";
+import { getTransport } from "../transport";
 
 export function SlidesControl(props: { path?: string }) {
+  const transport = getTransport();
+  if (!transport.capabilities.slides) return null;
   const [state, setState] = createSignal<SlidesState>({ status: "idle" });
   const [visible, setVisible] = createSignal(false);
   const [reason, setReason] = createSignal<string | null>(
@@ -13,7 +16,7 @@ export function SlidesControl(props: { path?: string }) {
   async function checkTool() {
     if (active() || !isSlideDocument(props.path ?? "")) return;
     const current = ++generation;
-    const message = await window.celestite
+    const message = await transport
       .slidesUnavailable()
       .catch(() => "Could not check notist slide dev.");
     if (current === generation) setReason(message);
@@ -26,7 +29,7 @@ export function SlidesControl(props: { path?: string }) {
   );
   let toggle: HTMLButtonElement | undefined;
   onSettled(() => {
-    const unsubscribe = window.celestite.onSlidesState(setState);
+    const unsubscribe = transport.onSlidesState(setState);
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && visible()) {
         event.stopPropagation();
@@ -85,8 +88,8 @@ export function SlidesControl(props: { path?: string }) {
           aria-expanded={visible() ? "true" : "false"}
           onClick={() =>
             active()
-              ? void window.celestite.stopSlides()
-              : void window.celestite.startSlides(props.path!)
+              ? void transport.stopSlides()
+              : void transport.startSlides(props.path!)
           }
         >
           <svg
@@ -140,7 +143,7 @@ export function SlidesControl(props: { path?: string }) {
                     onAuxClick={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.preventDefault();
-                      void window.celestite.openSlides();
+                      void transport.openSlides();
                     }}
                   >
                     {href}

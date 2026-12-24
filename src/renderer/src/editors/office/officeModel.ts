@@ -1,5 +1,6 @@
 import type { FileStatInfo } from "@shared/ipc";
 import { getFileExtension } from "../../../../shared/languages";
+import { getTransport } from "../../transport";
 
 export type OfficeFormat = "docx" | "pptx" | "xlsx";
 
@@ -48,7 +49,7 @@ export function getOfficeFormatNoun(format: OfficeFormat): string {
 }
 
 export function getOfficeWasmUrl(format: OfficeFormat): string {
-  return `celestite-file://ooxml/${format}_parser_bg.wasm`;
+  return getTransport().assets.ooxmlWasmUrl(format);
 }
 
 export function clampOfficeZoom(scale: number): number {

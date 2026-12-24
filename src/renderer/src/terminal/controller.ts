@@ -7,6 +7,7 @@ import type {
   PersistedTerminalLayout,
   TerminalSessionInfo,
 } from "@shared/terminal";
+import { getTransport } from "../transport";
 import { IS_MAC, matchesShortcut } from "../workbench/shortcuts";
 import {
   getTerminalFontFamily,
@@ -80,7 +81,10 @@ export function createTerminalController(
   const runtimes = new Map<string, TerminalRuntime>();
   let currentThemeMode: ResolvedThemeMode = resolveDocumentThemeMode();
 
-  const api = () => window.celestite?.terminal;
+  const api = () => {
+    const t = getTransport();
+    return t.capabilities.terminal ? t.terminal : undefined;
+  };
 
   const scheduleFit = (sessionId: string, focusAfter = false) => {
     const rt = runtimes.get(sessionId);

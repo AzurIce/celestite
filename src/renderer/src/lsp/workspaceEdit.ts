@@ -1,5 +1,6 @@
 import type { LspWorkspaceEdit } from "@shared/lsp";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
+import { getTransport } from "../transport";
 import { fileUriToRelPath } from "./client";
 import { applyLspTextEdits, extractEditsByUri } from "./textEdits";
 
@@ -57,10 +58,11 @@ export async function applyWorkspaceEdit(
     }
 
     try {
-      const diskText = await window.celestite.readFile(relPath);
+      const transport = getTransport();
+      const diskText = await transport.readFile(relPath);
       const nextContent = applyLspTextEdits(diskText, edits);
       if (nextContent !== diskText) {
-        await window.celestite.writeFile(relPath, nextContent);
+        await transport.writeFile(relPath, nextContent);
         wroteToDisk = true;
         result.filesChanged += 1;
         result.editsApplied += edits.length;

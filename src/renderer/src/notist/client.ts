@@ -2,10 +2,12 @@ import type { WorkspaceChangeEvent } from "../../../shared/ipc";
 import { buildWorkspaceFileUrl } from "../editors/media";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
 import { isNotistVirtualUri } from "../lsp/virtualUri";
+import { getTransport } from "../transport";
 import {
   buildNotistComponentCandidates,
   buildNotistRevisionRelPath,
   extractNotistLivePreviewCaps,
+  getWorkspaceAssetBaseUrl,
   isNotistBroadComponentAssetPath,
   isNotistComponentAssetPath,
   isNotistDependencyPath,
@@ -295,14 +297,11 @@ export class NotistClient {
   }
 
   private ensureWorkspaceListener(): void {
-    if (
-      this.unsubscribeFs ||
-      typeof window === "undefined" ||
-      !window.celestite
-    ) {
+    if (this.unsubscribeFs || typeof window === "undefined") {
       return;
     }
-    this.unsubscribeFs = window.celestite.onWorkspaceChanged((event) => {
+    const transport = getTransport();
+    this.unsubscribeFs = transport.onWorkspaceChanged((event) => {
       this.handleWorkspaceChanged(event);
     });
   }
@@ -505,7 +504,7 @@ export class NotistClient {
 
     const uri = relPathToFileUri(rootPath, relPath);
     try {
-      const res = await window.celestite.lsp.request(
+      const res = await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/editorDecor",
         content !== undefined ? { uri, text: content } : { uri },
@@ -535,13 +534,13 @@ export class NotistClient {
       // Ensure `textDocument/didOpen` (and any pending `didChange`) has been
       // dispatched to `notist lsp` before requesting `notist/evalWidgets`.
       await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
-      const res = (await window.celestite.lsp.request(
+      const res = (await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/evalWidgets",
         {
           uri,
           render: {
-            assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
+            assetBaseUrl: getWorkspaceAssetBaseUrl(),
             mathMode: "raw",
           },
         },
@@ -588,14 +587,14 @@ export class NotistClient {
       if (options.text === undefined) {
         await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
       }
-      const res = (await window.celestite.lsp.request(
+      const res = (await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/renderDocument",
         {
           uri,
           ...(options.text !== undefined ? { text: options.text } : {}),
           render: {
-            assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
+            assetBaseUrl: getWorkspaceAssetBaseUrl(),
             mathMode: options.mathMode ?? "raw",
           },
           ...(options.sourceMap ? { sourceMap: true } : {}),
@@ -633,7 +632,7 @@ export class NotistClient {
     if (!caps?.readPackageAsset) return null;
 
     try {
-      const res = await window.celestite.lsp.request(
+      const res = await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/readPackageAsset",
         docUri ? { uri: docUri, assetPath } : { assetPath },
@@ -662,7 +661,7 @@ export class NotistClient {
     if (!caps?.readVirtualDocument) return null;
 
     try {
-      const res = await window.celestite.lsp.request(
+      const res = await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/readVirtualDocument",
         { uri },

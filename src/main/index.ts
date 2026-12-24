@@ -10,6 +10,10 @@ import {
   protocol,
   shell,
 } from "electron";
+import {
+  DESKTOP_LOCAL_CAPABILITIES,
+  type TransportCapabilities,
+} from "@shared/capabilities";
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
 import { isAllowedAppNavigation } from "./externalImport";
 import { LspManager, registerLspIpc } from "./lsp";
@@ -92,6 +96,11 @@ function registerIpcHandlers(): void {
       platform: process.platform,
     };
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.GET_CAPABILITIES,
+    (): TransportCapabilities => DESKTOP_LOCAL_CAPABILITIES,
+  );
 
   ipcMain.handle(IPC_CHANNELS.SLIDES_START, (_, path: string) =>
     slides.start(path),

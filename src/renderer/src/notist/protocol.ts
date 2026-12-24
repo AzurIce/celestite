@@ -1,11 +1,16 @@
 import type { LspServerStatus } from "@shared/lsp";
+import { getTransport } from "../transport";
 import type { NotistLspLivePreviewCaps, RequiredComponent } from "./types";
 
 /**
- * Safe scheme explicitly listed in Notist's `assetBaseUrl` allowlist.
- * Requests under `_notist/pkgs/<slug>/...` are served via `notist/readPackageAsset`.
+ * Default desktop scheme explicitly listed in Notist's `assetBaseUrl` allowlist.
+ * Runtime callers should use `getWorkspaceAssetBaseUrl()` / `getTransport().assets.notistAssetBaseUrl()`.
  */
 export const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
+
+export function getWorkspaceAssetBaseUrl(): string {
+  return getTransport().assets.notistAssetBaseUrl();
+}
 export const NOTIST_PKG_MOUNT_PREFIX = "_notist/pkgs/";
 export const NOTIST_REVISION_MOUNT_PREFIX = "_notist/rev/";
 

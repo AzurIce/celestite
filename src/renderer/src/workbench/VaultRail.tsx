@@ -34,6 +34,7 @@ import {
   VaultPresetIconGlyph,
 } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
+import { getTransport } from "../transport";
 import type { WorkbenchLayout } from "./layout";
 import { withShortcutHint } from "./shortcuts";
 import {
@@ -1062,38 +1063,40 @@ export function VaultRailSection(props: VaultRailSectionProps) {
           )}
         </For>
 
-        <div class="vault-rail-slot vault-rail-add-slot">
-          <button
-            type="button"
-            class="vault-rail-add"
-            aria-label="Add vault"
-            onClick={() => props.onRequestAddVault()}
-            onMouseEnter={(e) =>
-              showTooltipForElement(
-                e.currentTarget,
-                "Add vault…",
-                withShortcutHint(
-                  "Open local folder",
-                  props.workspace.settings().shortcuts.openFolder,
-                ),
-              )
-            }
-            onMouseLeave={clearTooltip}
-            onFocus={(e) =>
-              showTooltipForElement(
-                e.currentTarget,
-                "Add vault…",
-                withShortcutHint(
-                  "Open local folder",
-                  props.workspace.settings().shortcuts.openFolder,
-                ),
-              )
-            }
-            onBlur={clearTooltip}
-          >
-            <PlusIcon size={14} />
-          </button>
-        </div>
+        <Show when={getTransport().capabilities.nativeDialogs}>
+          <div class="vault-rail-slot vault-rail-add-slot">
+            <button
+              type="button"
+              class="vault-rail-add"
+              aria-label="Add vault"
+              onClick={() => props.onRequestAddVault()}
+              onMouseEnter={(e) =>
+                showTooltipForElement(
+                  e.currentTarget,
+                  "Add vault…",
+                  withShortcutHint(
+                    "Open local folder",
+                    props.workspace.settings().shortcuts.openFolder,
+                  ),
+                )
+              }
+              onMouseLeave={clearTooltip}
+              onFocus={(e) =>
+                showTooltipForElement(
+                  e.currentTarget,
+                  "Add vault…",
+                  withShortcutHint(
+                    "Open local folder",
+                    props.workspace.settings().shortcuts.openFolder,
+                  ),
+                )
+              }
+              onBlur={clearTooltip}
+            >
+              <PlusIcon size={14} />
+            </button>
+          </div>
+        </Show>
       </div>
 
       <div class="vault-rail-footer">

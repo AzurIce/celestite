@@ -5,6 +5,7 @@ import { getLspClient, type LspReferenceItem } from "../lsp/client";
 import { isNotistVirtualUri } from "../lsp/virtualUri";
 import { getNotistClient } from "../notist/client";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
+import { getTransport } from "../transport";
 import { DockViewHeader } from "../workbench/DockViewHeader";
 import type { TabManager } from "../workbench/tabs";
 
@@ -88,7 +89,7 @@ export function ReferencesView(props: ReferencesViewProps) {
             content = vdoc?.text ?? null;
           } else {
             try {
-              content = await window.celestite.readFile(group.relPath);
+              content = await getTransport().readFile(group.relPath);
             } catch {
               content = null;
             }

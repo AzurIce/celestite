@@ -46,6 +46,7 @@ const api: CelestiteApi = {
   },
   ping: (message) => ipcRenderer.invoke(IPC_CHANNELS.PING, message),
   getVersions: () => ipcRenderer.invoke(IPC_CHANNELS.GET_VERSIONS),
+  getCapabilities: () => ipcRenderer.invoke(IPC_CHANNELS.GET_CAPABILITIES),
   onCloseRequested: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IPC_CHANNELS.APP_CLOSE_REQUESTED, handler);
@@ -101,6 +102,10 @@ const api: CelestiteApi = {
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WATCH_DIRS, relDirs),
   listDir: (relFolder) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, relFolder),
+  listAllFiles: (scope) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_ALL_FILES, scope),
+  searchVault: (query, options) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_SEARCH_VAULT, query, options),
   statFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_STAT_FILE, relPath),
   readFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, relPath),
   savePastedImage: (rootPath, folder, mime, bytes) =>

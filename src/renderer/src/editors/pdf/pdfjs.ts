@@ -8,6 +8,7 @@ import {
   type PDFPageProxy,
 } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { getTransport } from "../../transport";
 
 let workerConfigured = false;
 
@@ -40,13 +41,14 @@ export function createPdfLoadingTask(
   password?: string,
 ): PDFDocumentLoadingTask {
   ensurePdfWorker();
+  const assets = getTransport().assets;
   return getDocument({
     url,
-    cMapUrl: "celestite-file://pdfjs/cmaps/",
+    cMapUrl: assets.pdfjsAssetBaseUrl("cmaps"),
     cMapPacked: true,
-    standardFontDataUrl: "celestite-file://pdfjs/standard_fonts/",
-    wasmUrl: "celestite-file://pdfjs/wasm/",
-    iccUrl: "celestite-file://pdfjs/iccs/",
+    standardFontDataUrl: assets.pdfjsAssetBaseUrl("standard_fonts"),
+    wasmUrl: assets.pdfjsAssetBaseUrl("wasm"),
+    iccUrl: assets.pdfjsAssetBaseUrl("iccs"),
     password,
   });
 }

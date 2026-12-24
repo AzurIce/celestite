@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import type { SlidesState } from "@shared/ipc";
+import { getTransport } from "../../transport";
 
 // CodeMirror and the snapshot both use LF. Keep a single edited row in
 // place and skip ambiguous multi-line replacements until the next build.
@@ -21,8 +22,10 @@ export function mapLine(from: string, to: string, line: number) {
 }
 
 export function connectSlides(view: EditorView, path: () => string) {
+  const transport = getTransport();
+  if (!transport.capabilities.slides) return () => {};
   let state: SlidesState = { status: "idle" };
-  const stopState = window.celestite.onSlidesState((s) => {
+  const stopState = transport.onSlidesState((s) => {
     state = s;
   });
   const snapshot = () =>
@@ -68,7 +71,7 @@ export function connectSlides(view: EditorView, path: () => string) {
       doc.lineAt(pos).number - 1,
     );
     if (line !== undefined)
-      window.celestite.slideCursor({
+      transport.slideCursor({
         path: path(),
         revision: saved.revision,
         line,
@@ -79,7 +82,7 @@ export function connectSlides(view: EditorView, path: () => string) {
   view.contentDOM.addEventListener("click", click);
   let flash: Animation | undefined;
   let frame = 0;
-  const stopCursor = window.celestite.onSlideCursor((cursor) => {
+  const stopCursor = transport.onSlideCursor((cursor) => {
     const saved = snapshot();
     if (
       !saved ||

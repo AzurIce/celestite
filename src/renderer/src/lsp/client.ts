@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { WorkspaceSettings } from "../../../shared/ipc";
+import { getTransport } from "../transport";
 import {
   findMatchingLspServer,
   getLspLanguageId,
@@ -272,18 +273,20 @@ export class LspClient {
 
   init(): void {
     if (this.initializedIpc) return;
-    if (typeof window === "undefined" || !window.celestite?.lsp) return;
+    if (typeof window === "undefined") return;
+    const lsp = getTransport().lsp;
+    if (!lsp) return;
     this.initializedIpc = true;
 
     const [, setDiagnostics] = this.diagnosticsSignal;
     const [, setLogs] = this.logsSignal;
     const [, setProgress] = this.progressSignal;
 
-    window.celestite.lsp.onStatusChanged((status) => {
+    lsp.onStatusChanged((status) => {
       this.applyServerStatus(status);
     });
 
-    window.celestite.lsp.onNotification((event) => {
+    lsp.onNotification((event) => {
       if (event.method === "workspace/semanticTokens/refresh") {
         this.refreshSemanticTokens(event.serverId);
       } else if (event.method === "textDocument/publishDiagnostics") {
@@ -355,7 +358,7 @@ export class LspClient {
       }
     });
 
-    window.celestite.lsp.onLog?.((entry) => {
+    lsp.onLog?.((entry) => {
       setLogs((prev) => {
         if (prev.length > 0 && prev[prev.length - 1].id >= entry.id) {
           return prev;
@@ -372,9 +375,10 @@ export class LspClient {
   }
 
   async loadLogs(): Promise<void> {
-    if (!window.celestite?.lsp?.getLogs) return;
+    const lsp = getTransport().lsp;
+    if (!lsp?.getLogs) return;
     try {
-      const entries = await window.celestite.lsp.getLogs();
+      const entries = await lsp.getLogs();
       this.logsSignal[1](entries);
     } catch {
       // Ignore if IPC not ready
@@ -382,8 +386,9 @@ export class LspClient {
   }
 
   async clearLogs(serverId?: string): Promise<void> {
-    if (!window.celestite?.lsp?.clearLogs) return;
-    await window.celestite.lsp.clearLogs(serverId);
+    const lsp = getTransport().lsp;
+    if (!lsp?.clearLogs) return;
+    await lsp.clearLogs(serverId);
     if (!serverId) {
       this.logsSignal[1]([]);
     } else {
@@ -394,10 +399,11 @@ export class LspClient {
   }
 
   async refreshStatuses(): Promise<void> {
-    if (!window.celestite?.lsp) return;
+    const lsp = getTransport().lsp;
+    if (!lsp) return;
     const myEpoch = this.statusEpoch;
     try {
-      const list = await window.celestite.lsp.listStatus();
+      const list = await lsp.listStatus();
       // Never overwrite newer live status events with an older listStatus snapshot
       if (this.statusEpoch !== myEpoch) return;
       const map: Record<string, LspServerStatus> = {};
@@ -430,9 +436,10 @@ export class LspClient {
 
   async ensureStarted(serverId: string): Promise<LspServerStatus | undefined> {
     this.init();
-    if (!window.celestite?.lsp) return undefined;
+    const lsp = getTransport().lsp;
+    if (!lsp) return undefined;
     try {
-      const status = await window.celestite.lsp.ensureStarted(serverId);
+      const status = await lsp.ensureStarted(serverId);
       if (status) {
         this.applyServerStatus(status);
       }
@@ -646,7 +653,7 @@ export class LspClient {
       doc.syncedReady = true;
       doc.version += 1;
       doc.didOpenPromise =
-        window.celestite?.lsp.notify(serverId, "textDocument/didOpen", {
+        getTransport().lsp.notify(serverId, "textDocument/didOpen", {
           textDocument: {
             uri: doc.uri,
             languageId: doc.languageId,
@@ -693,7 +700,7 @@ export class LspClient {
     const syncTask = (async () => {
       let status = this.getStatus(server.id);
       if (status?.state !== "ready") {
-        status = await window.celestite?.lsp.ensureStarted(server.id);
+        status = await getTransport().lsp.ensureStarted(server.id);
         if (status) {
           this.applyServerStatus(status);
         }
@@ -702,7 +709,7 @@ export class LspClient {
         if (!tracked.syncedReady) {
           tracked.syncedReady = true;
           tracked.didOpenPromise =
-            window.celestite?.lsp.notify(server.id, "textDocument/didOpen", {
+            getTransport().lsp.notify(server.id, "textDocument/didOpen", {
               textDocument: {
                 uri,
                 languageId,
@@ -756,7 +763,7 @@ export class LspClient {
       await tracked.didOpenPromise;
       await prevChange;
       if (this.openDocs.get(key) !== tracked) return;
-      await window.celestite?.lsp.notify(serverId, "textDocument/didChange", {
+      await getTransport().lsp.notify(serverId, "textDocument/didChange", {
         textDocument: {
           uri,
           version: targetVersion,
@@ -796,7 +803,7 @@ export class LspClient {
       await tracked.didOpenPromise;
       await tracked.lastChangePromise;
       if (this.openDocs.get(key) !== tracked) return;
-      await window.celestite?.lsp.notify(server.id, "textDocument/didSave", {
+      await getTransport().lsp.notify(server.id, "textDocument/didSave", {
         textDocument: { uri },
         ...(includeText ? { text } : {}),
       });
@@ -839,7 +846,7 @@ export class LspClient {
     this.openDocs.delete(key);
     const status = this.getStatus(serverId);
     if (status?.state === "ready" && tracked.syncedReady) {
-      void window.celestite?.lsp.notify(serverId, "textDocument/didClose", {
+      void getTransport().lsp.notify(serverId, "textDocument/didClose", {
         textDocument: { uri },
       });
     }
@@ -855,7 +862,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/hover",
         {
@@ -880,7 +887,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/completion",
         {
@@ -907,7 +914,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/definition",
         {
@@ -933,7 +940,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/documentSymbol",
         {
@@ -957,7 +964,7 @@ export class LspClient {
       return [];
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/references",
         {
@@ -984,7 +991,7 @@ export class LspClient {
       return [];
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "workspace/symbol",
         { query },
@@ -1010,7 +1017,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/signatureHelp",
         {
@@ -1039,7 +1046,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/semanticTokens/full",
         {
@@ -1072,7 +1079,7 @@ export class LspClient {
       return null;
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/prepareRename",
         {
@@ -1096,7 +1103,7 @@ export class LspClient {
     if (status?.state !== "ready" || !status.capabilities?.renameProvider) {
       return null;
     }
-    const res = await window.celestite?.lsp.request(
+    const res = await getTransport().lsp.request(
       serverId,
       "textDocument/rename",
       {
@@ -1119,7 +1126,7 @@ export class LspClient {
       return [];
     }
     try {
-      const res = await window.celestite?.lsp.request(
+      const res = await getTransport().lsp.request(
         serverId,
         "textDocument/codeAction",
         {
@@ -1136,7 +1143,7 @@ export class LspClient {
 
   async restartServer(serverId: string): Promise<LspServerStatus | undefined> {
     this.init();
-    const status = await window.celestite?.lsp.restart(serverId);
+    const status = await getTransport().lsp.restart(serverId);
     if (status) {
       this.applyServerStatus(status);
     }
@@ -1145,7 +1152,7 @@ export class LspClient {
 
   async stopServer(serverId: string): Promise<void> {
     this.init();
-    await window.celestite?.lsp.stop(serverId);
+    await getTransport().lsp.stop(serverId);
   }
 }
 

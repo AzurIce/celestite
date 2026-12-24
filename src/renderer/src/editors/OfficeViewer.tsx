@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import { CloseIcon } from "../components/Icons";
 import { getDocPath } from "../store/workspace";
+import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
 import { buildWorkspaceFileUrl, formatFileSize } from "./media";
 import {
@@ -145,8 +146,9 @@ export function OfficeViewer(props: OfficeViewerProps) {
 
   const handleOpenExternal = () => {
     const path = filePath();
-    if (!path || !window.celestite?.openExternal) return;
-    void window.celestite.openExternal(path).catch(() => undefined);
+    const transport = getTransport();
+    if (!path || !transport.openExternal) return;
+    void transport.openExternal(path).catch(() => undefined);
   };
 
   const goToIndex = (targetIndex: number, smooth = true) => {
@@ -291,7 +293,7 @@ export function OfficeViewer(props: OfficeViewerProps) {
 
       if (!path) return;
       let cancelled = false;
-      void window.celestite
+      void getTransport()
         .statFile(path)
         .then((info) => {
           if (!cancelled) {
@@ -311,7 +313,7 @@ export function OfficeViewer(props: OfficeViewerProps) {
   const checkDiskStatAndReload = () => {
     const path = filePath();
     if (!path) return;
-    void window.celestite
+    void getTransport()
       .statFile(path)
       .then((info) => {
         if (shouldReloadForStatChange(lastFileStat, info)) {
@@ -337,8 +339,8 @@ export function OfficeViewer(props: OfficeViewerProps) {
   );
 
   onSettled(() => {
-    if (!window.celestite?.onWorkspaceChanged) return;
-    const unsubscribe = window.celestite.onWorkspaceChanged(() => {
+    const transport = getTransport();
+    const unsubscribe = transport.onWorkspaceChanged(() => {
       checkDiskStatAndReload();
     });
     return () => unsubscribe();

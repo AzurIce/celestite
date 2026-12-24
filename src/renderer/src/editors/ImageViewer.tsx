@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { getDocPath } from "../store/workspace";
+import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
 import { buildWorkspaceFileUrl, formatFileSize } from "./media";
 
@@ -55,7 +56,7 @@ export function ImageViewer(props: ImageViewerProps) {
       setFailed(false);
       if (!path) return;
       let cancelled = false;
-      void window.celestite
+      void getTransport()
         .statFile(path)
         .then((info) => {
           if (!cancelled) setFileSize(info.size);

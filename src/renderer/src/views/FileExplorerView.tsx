@@ -19,6 +19,7 @@ import {
   getParentFolder,
   type WorkspaceState,
 } from "../store/workspace";
+import { getTransport } from "../transport";
 import type {
   ContextMenuState,
   ContextMenuTarget,
@@ -600,15 +601,19 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       e.preventDefault();
       e.stopPropagation();
       setDropTarget(null);
+      const transport = getTransport();
+      if (transport.capabilities.readOnly) return;
       const snapshotted = snapshotDroppedFiles(e.dataTransfer, (file) =>
-        window.celestite.getPathForFile(file),
+        transport.capabilities.nativeFilePaths
+          ? transport.getPathForFile(file)
+          : "",
       );
       if (snapshotted.length === 0) return;
       void importSnapshottedExternalFiles(
         root,
         folderPath,
         snapshotted,
-        window.celestite,
+        transport,
       )
         .then(async (result) => {
           if (props.workspace.rootPath() !== root) return;
@@ -924,24 +929,26 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     <div class="view-container">
       <DockViewHeader title="Files" badge={selectionBadge()}>
         <Show when={hasWorkspace()}>
-          <button
-            type="button"
-            class="icon-btn"
-            title="New file"
-            aria-label="New file"
-            onClick={() => startCreate("file")}
-          >
-            <FilePlusIcon size={14} />
-          </button>
-          <button
-            type="button"
-            class="icon-btn"
-            title="New folder"
-            aria-label="New folder"
-            onClick={() => startCreate("folder")}
-          >
-            <FolderPlusIcon size={14} />
-          </button>
+          <Show when={!getTransport().capabilities.readOnly}>
+            <button
+              type="button"
+              class="icon-btn"
+              title="New file"
+              aria-label="New file"
+              onClick={() => startCreate("file")}
+            >
+              <FilePlusIcon size={14} />
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              title="New folder"
+              aria-label="New folder"
+              onClick={() => startCreate("folder")}
+            >
+              <FolderPlusIcon size={14} />
+            </button>
+          </Show>
           <button
             type="button"
             class="icon-btn"

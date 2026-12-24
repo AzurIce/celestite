@@ -1,3 +1,4 @@
+import type { TransportCapabilities } from "./capabilities";
 import type {
   LspLogEntry,
   LspNotificationEvent,
@@ -75,6 +76,7 @@ export type {
   TerminalExitEvent,
   TerminalHostStatusEvent,
   TerminalSessionInfo,
+  TransportCapabilities,
   VaultAppearance,
   VaultColorId,
   VaultIconSpec,
@@ -106,6 +108,7 @@ export const IPC_CHANNELS = {
   SLIDES_STATE: "slides:state",
   PING: "app:ping",
   GET_VERSIONS: "app:get-versions",
+  GET_CAPABILITIES: "app:get-capabilities",
   APP_CLOSE_REQUESTED: "app:close-requested",
   APP_CONFIRM_CLOSE: "app:confirm-close",
   WORKSPACE_INIT: "workspace:init",
@@ -123,6 +126,8 @@ export const IPC_CHANNELS = {
   WORKSPACE_CHANGED: "workspace:changed",
   WORKSPACE_GIT_CHANGED: "workspace:git-changed",
   FS_LIST_DIR: "fs:list-dir",
+  FS_LIST_ALL_FILES: "fs:list-all-files",
+  FS_SEARCH_VAULT: "fs:search-vault",
   FS_STAT_FILE: "fs:stat-file",
   FS_READ_FILE: "fs:read-file",
   FS_SAVE_PASTED_IMAGE: "fs:save-pasted-image",
@@ -411,6 +416,41 @@ export interface FileStatInfo {
   mtimeMs: number;
 }
 
+export interface VaultSearchOptions {
+  /** Optional vault-relative subdirectory to restrict search to */
+  scope?: string;
+  /** Case-sensitive literal match (defaults to false) */
+  caseSensitive?: boolean;
+  /** Maximum total matches returned (defaults to 200) */
+  maxResults?: number;
+  /** Maximum matches per file (defaults to 20) */
+  maxMatchesPerFile?: number;
+  /** Include dotfiles other than blocked sensitive paths (defaults to false) */
+  includeHidden?: boolean;
+}
+
+export interface VaultSearchMatch {
+  /** Vault-relative POSIX file path */
+  path: string;
+  /** 1-based line number */
+  line: number;
+  /** 1-based column number (UTF-16 / char offset) */
+  column: number;
+  /** Line snippet (trimmed/bounded for display) */
+  lineText: string;
+  /** 0-based start offset within `lineText` */
+  matchStart: number;
+  /** 0-based end offset within `lineText` */
+  matchEnd: number;
+}
+
+export interface VaultSearchResult {
+  query: string;
+  matches: VaultSearchMatch[];
+  truncated: boolean;
+  engine: "rg" | "node";
+}
+
 export const MAX_EXTERNAL_MEMORY_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_EXTERNAL_MEMORY_TOTAL_BYTES = 100 * 1024 * 1024;
 
@@ -468,6 +508,7 @@ export interface CelestiteApi {
   onSlidesState: (listener: (state: SlidesState) => void) => () => void;
   ping: (message: string) => Promise<string>;
   getVersions: () => Promise<AppVersions>;
+  getCapabilities?: () => Promise<TransportCapabilities>;
   onCloseRequested: (listener: () => void) => () => void;
   confirmCloseWindow: () => Promise<void>;
   getInitialWorkspace: () => Promise<WorkspaceInitResult>;
@@ -499,6 +540,11 @@ export interface CelestiteApi {
   onGitChanged: (listener: () => void) => () => void;
   setWatchedDirs: (relDirs: string[]) => Promise<void>;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
+  listAllFiles?: (scope?: string) => Promise<string[]>;
+  searchVault?: (
+    query: string,
+    options?: VaultSearchOptions,
+  ) => Promise<VaultSearchResult>;
   statFile: (relPath: string) => Promise<FileStatInfo>;
   readFile: (relPath: string) => Promise<string>;
   savePastedImage: (

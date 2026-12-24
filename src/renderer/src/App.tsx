@@ -17,6 +17,7 @@ import {
 } from "./store/workspace";
 import { createTerminalController } from "./terminal/controller";
 import { TerminalPanel } from "./terminal/TerminalPanel";
+import { getTransport } from "./transport";
 import { WORKBENCH_VIEWS } from "./views";
 import { buildDiagnosticsChipForActiveDoc } from "./views/OrcaBotView";
 import { DockDropZone } from "./workbench/DockDropZone";
@@ -42,11 +43,17 @@ interface PendingUnsavedGuard {
 }
 
 export default function App() {
+  const transport = getTransport();
+  const caps = () => transport.capabilities;
   const workspace = createWorkspaceState();
   const resolver = createEditorResolver(EDITOR_PROVIDERS);
   const tabs = createTabManager(resolver, workspace);
   workspace.setOpenDocIdsProvider(() => tabs.getOpenDocIds());
-  const layout = createWorkbenchLayout(WORKBENCH_VIEWS);
+  const availableViews = WORKBENCH_VIEWS.filter((view) => {
+    if (view.id === "orca" && !caps().orca) return false;
+    return true;
+  });
+  const layout = createWorkbenchLayout(availableViews);
   const terminal = createTerminalController({
     getDefaultCwd: () => {
       const root = workspace.rootPath();
@@ -140,11 +147,11 @@ export default function App() {
     fireAndForget = false,
   ): Promise<void> => {
     if (fireAndForget) {
-      window.celestite.saveWorkspaceStateSync?.(rootPath, state);
+      transport.saveWorkspaceStateSync?.(rootPath, state);
       return Promise.resolve();
     }
     return (
-      window.celestite.saveWorkspaceState?.(rootPath, state)?.catch((err) => {
+      transport.saveWorkspaceState?.(rootPath, state)?.catch((err) => {
         console.error("Failed to save workspace session state:", err);
       }) ?? Promise.resolve()
     );
@@ -246,7 +253,7 @@ export default function App() {
     },
     (dirs) => {
       if (!dirs) return;
-      void window.celestite.setWatchedDirs?.(dirs);
+      void transport.setWatchedDirs?.(dirs);
     },
   );
 
@@ -442,87 +449,93 @@ export default function App() {
     const unsubEdited = workspace.onDocEdited((docId) => {
       tabs.pinTabsForDoc(docId);
     });
-    const unsubWatch = window.celestite.onWorkspaceChanged((event) => {
+    const unsubWatch = transport.onWorkspaceChanged((event) => {
       void workspace.refreshFromDisk(event);
     });
-    const unsubGitWatch = window.celestite.onGitChanged?.(() => {
-      void workspace.refreshGitStatus();
-      void workspace.reconcileLoadedDocumentsFromDisk();
-    });
-    const unsubCloseRequest = window.celestite.onCloseRequested?.(() => {
-      const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-      guardDirtyDocs(dirtyIds, async () => {
-        await flushPendingSessionSave(false);
-        await window.celestite.confirmCloseWindow();
-      });
-    });
+    const unsubGitWatch = caps().git
+      ? transport.onGitChanged?.(() => {
+          void workspace.refreshGitStatus();
+          void workspace.reconcileLoadedDocumentsFromDisk();
+        })
+      : undefined;
+    const unsubCloseRequest = caps().windowCloseGuard
+      ? transport.onCloseRequested?.(() => {
+          const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+          guardDirtyDocs(dirtyIds, async () => {
+            await flushPendingSessionSave(false);
+            await transport.confirmCloseWindow();
+          });
+        })
+      : undefined;
 
-    const unsubMcpContext = window.celestite.orca?.onMcpContextRequest?.(
-      (requestId) => {
-        const openTabs: McpOpenTabSummary[] = [];
-        for (const paneId of tabs.paneIds()) {
-          const pane = tabs.getPane(paneId);
-          if (!pane) continue;
-          for (const tab of pane.tabs) {
-            const doc = workspace.getDocument(tab.target.docId);
-            if (!doc) continue;
-            openTabs.push({
-              tabId: tab.id,
-              paneId,
-              active:
-                tabs.activePaneId() === paneId && pane.activeTabId === tab.id,
-              relPath: getDocPath(doc),
-              ...(doc.virtualUri ? { virtualUri: doc.virtualUri } : {}),
+    const unsubMcpContext = caps().orca
+      ? transport.orca?.onMcpContextRequest?.((requestId) => {
+          const openTabs: McpOpenTabSummary[] = [];
+          for (const paneId of tabs.paneIds()) {
+            const pane = tabs.getPane(paneId);
+            if (!pane) continue;
+            for (const tab of pane.tabs) {
+              const doc = workspace.getDocument(tab.target.docId);
+              if (!doc) continue;
+              openTabs.push({
+                tabId: tab.id,
+                paneId,
+                active:
+                  tabs.activePaneId() === paneId && pane.activeTabId === tab.id,
+                relPath: getDocPath(doc),
+                ...(doc.virtualUri ? { virtualUri: doc.virtualUri } : {}),
+                dirty: isDocDirty(doc),
+                readOnly: Boolean(doc.readOnly || doc.virtualUri),
+                editorId: tab.editorId,
+              });
+            }
+          }
+          transport.orca?.sendMcpContextResponse(requestId, {
+            vaultRoot: workspace.rootPath(),
+            activeScope: workspace.activeScopePath(),
+            activePaneId: tabs.activePaneId(),
+            activeEditor: activeEditorSnapshot(),
+            openTabs,
+            activeOrcaSessionId: orca.activeSessionId(),
+            activeOrcaTurnIndex: orca.currentTurnIndex(),
+          });
+        })
+      : undefined;
+
+    const unsubMcpReadBuffer = caps().orca
+      ? transport.orca?.onMcpReadBufferRequest?.(({ requestId, relPath }) => {
+          const doc = workspace.documents.find(
+            (d) => d.loaded && !d.virtualUri && getDocPath(d) === relPath,
+          );
+          if (doc) {
+            transport.orca?.sendMcpReadBufferResponse(requestId, {
+              found: true,
+              relPath,
+              content: doc.content,
+              savedContent: doc.savedContent,
               dirty: isDocDirty(doc),
-              readOnly: Boolean(doc.readOnly || doc.virtualUri),
-              editorId: tab.editorId,
+              readOnly: Boolean(doc.readOnly),
+            });
+          } else {
+            transport.orca?.sendMcpReadBufferResponse(requestId, {
+              found: false,
+              relPath,
             });
           }
-        }
-        window.celestite.orca?.sendMcpContextResponse(requestId, {
-          vaultRoot: workspace.rootPath(),
-          activeScope: workspace.activeScopePath(),
-          activePaneId: tabs.activePaneId(),
-          activeEditor: activeEditorSnapshot(),
-          openTabs,
-          activeOrcaSessionId: orca.activeSessionId(),
-          activeOrcaTurnIndex: orca.currentTurnIndex(),
-        });
-      },
-    );
+        })
+      : undefined;
 
-    const unsubMcpReadBuffer = window.celestite.orca?.onMcpReadBufferRequest?.(
-      ({ requestId, relPath }) => {
-        const doc = workspace.documents.find(
-          (d) => d.loaded && !d.virtualUri && getDocPath(d) === relPath,
-        );
-        if (doc) {
-          window.celestite.orca?.sendMcpReadBufferResponse(requestId, {
-            found: true,
-            relPath,
-            content: doc.content,
-            savedContent: doc.savedContent,
-            dirty: isDocDirty(doc),
-            readOnly: Boolean(doc.readOnly),
-          });
-        } else {
-          window.celestite.orca?.sendMcpReadBufferResponse(requestId, {
-            found: false,
-            relPath,
-          });
-        }
-      },
-    );
-
-    const unsubMcpNavigate = window.celestite.orca?.onMcpNavigate?.((req) => {
-      const lineZero = Math.max(0, req.line - 1);
-      const charZero = Math.max(0, (req.character ?? 1) - 1);
-      if (req.virtualUri) {
-        tabs.openVirtualLocation(req.virtualUri, lineZero, charZero);
-      } else if (req.relPath) {
-        tabs.openLocation(req.relPath, lineZero, charZero);
-      }
-    });
+    const unsubMcpNavigate = caps().orca
+      ? transport.orca?.onMcpNavigate?.((req) => {
+          const lineZero = Math.max(0, req.line - 1);
+          const charZero = Math.max(0, (req.character ?? 1) - 1);
+          if (req.virtualUri) {
+            tabs.openVirtualLocation(req.virtualUri, lineZero, charZero);
+          } else if (req.relPath) {
+            tabs.openLocation(req.relPath, lineZero, charZero);
+          }
+        })
+      : undefined;
 
     void workspace.initialize();
 
@@ -607,16 +620,19 @@ export default function App() {
 
       switch (action) {
         case "toggleTerminal":
+          if (!caps().terminal) break;
           e.preventDefault();
           e.stopPropagation();
           terminal.togglePanel();
           break;
         case "save":
+          if (caps().readOnly) break;
           e.preventDefault();
           e.stopPropagation();
           tabs.saveActiveTab();
           break;
         case "saveAll":
+          if (caps().readOnly) break;
           e.preventDefault();
           e.stopPropagation();
           void workspace.saveAllDirtyDocuments();
@@ -631,6 +647,7 @@ export default function App() {
           break;
         }
         case "openFolder":
+          if (!caps().nativeDialogs) break;
           e.preventDefault();
           e.stopPropagation();
           requestOpenFolder();
@@ -658,6 +675,7 @@ export default function App() {
           }
           break;
         case "askBot":
+          if (!caps().orca) break;
           e.preventDefault();
           e.stopPropagation();
           openOrcaWithContext();
@@ -762,15 +780,17 @@ export default function App() {
             onAskBot={(snap) => openOrcaWithContext(snap)}
           />
 
-          <TerminalPanel
-            terminal={terminal}
-            toggleShortcut={workspace.settings().shortcuts.toggleTerminal}
-            onFocusTerminal={() => {
-              if (workspace.settings().autoSave === "onBlur") {
-                void workspace.saveAllDirtyDocuments({ skipConflicts: true });
-              }
-            }}
-          />
+          <Show when={caps().terminal}>
+            <TerminalPanel
+              terminal={terminal}
+              toggleShortcut={workspace.settings().shortcuts.toggleTerminal}
+              onFocusTerminal={() => {
+                if (workspace.settings().autoSave === "onBlur") {
+                  void workspace.saveAllDirtyDocuments({ skipConflicts: true });
+                }
+              }}
+            />
+          </Show>
         </div>
 
         <DockPanel
@@ -804,7 +824,9 @@ export default function App() {
         workspace={workspace}
         terminalOpen={terminal.open()}
         terminalCount={terminal.sessions().length}
-        onToggleTerminal={() => terminal.togglePanel()}
+        onToggleTerminal={
+          caps().terminal ? () => terminal.togglePanel() : undefined
+        }
         onOpenProblems={() => layout.openView("problems")}
         onOpenLspLogs={(serverId) => openLspLogs(serverId)}
         onOpenLspSettings={() => openSettings("lsp")}

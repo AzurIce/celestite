@@ -6,5 +6,7 @@ import "./styles/shell.css";
 import "./styles/terminal.css";
 import "./styles/orca.css";
 import App from "./App";
+import { initTransport } from "./transport";
 
+initTransport();
 render(() => <App />, document.getElementById("root")!);

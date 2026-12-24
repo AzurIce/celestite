@@ -1,9 +1,7 @@
+import { getTransport } from "../transport";
+
 export function buildWorkspaceFileUrl(relPath: string): string {
-  const encoded = relPath
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-  return `celestite-file://workspace/${encoded}`;
+  return getTransport().assets.workspaceFileUrl(relPath);
 }
 
 function normalizeRelativePath(raw: string): string | null {
@@ -43,8 +41,8 @@ export function resolveMarkdownAssetUrl(
   if (
     lower.startsWith("https://") ||
     lower.startsWith("http://") ||
-    lower.startsWith("celestite-file://") ||
-    lower.startsWith("data:image/")
+    lower.startsWith("data:image/") ||
+    getTransport().assets.isWorkspaceAssetUrl(unwrapped)
   ) {
     return unwrapped;
   }

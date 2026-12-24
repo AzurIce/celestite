@@ -1,0 +1,75 @@
+import type {
+  AssetUrlResolver,
+  OfficeWasmFormat,
+  PdfJsAssetCategory,
+} from "./types";
+
+export function encodeRelPathForUrl(relPath: string): string {
+  return relPath
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function appendQuery(url: string, query?: string): string {
+  if (!query) return url;
+  const clean = query.startsWith("?") ? query : `?${query}`;
+  return `${url}${clean}`;
+}
+
+export function createElectronAssetUrlResolver(): AssetUrlResolver {
+  return {
+    workspaceFileUrl(relPath: string, query?: string): string {
+      const url = `celestite-file://workspace/${encodeRelPathForUrl(relPath)}`;
+      return appendQuery(url, query);
+    },
+    notistAssetBaseUrl(): string {
+      return "celestite-file://workspace/";
+    },
+    pdfjsAssetBaseUrl(category: PdfJsAssetCategory): string {
+      return `celestite-file://pdfjs/${category}/`;
+    },
+    ooxmlWasmUrl(format: OfficeWasmFormat): string {
+      return `celestite-file://ooxml/${format}_parser_bg.wasm`;
+    },
+    orcaAttachmentUrl(filename: string): string {
+      return `celestite-file://orca-attachment/${encodeURIComponent(filename)}`;
+    },
+    isWorkspaceAssetUrl(url: string): boolean {
+      return url.trim().toLowerCase().startsWith("celestite-file://");
+    },
+  };
+}
+
+export function createHttpAssetUrlResolver(baseUrl = ""): AssetUrlResolver {
+  const prefix = baseUrl.trim().replace(/\/+$/, "");
+  const filesPrefix = `${prefix}/api/files/`;
+
+  return {
+    workspaceFileUrl(relPath: string, query?: string): string {
+      const url = `${filesPrefix}${encodeRelPathForUrl(relPath)}`;
+      return appendQuery(url, query);
+    },
+    notistAssetBaseUrl(): string {
+      return filesPrefix;
+    },
+    pdfjsAssetBaseUrl(category: PdfJsAssetCategory): string {
+      return `${prefix}/pdfjs/${category}/`;
+    },
+    ooxmlWasmUrl(format: OfficeWasmFormat): string {
+      return `${prefix}/ooxml/${format}_parser_bg.wasm`;
+    },
+    orcaAttachmentUrl(filename: string): string {
+      return `${prefix}/api/orca/attachments/${encodeURIComponent(filename)}`;
+    },
+    isWorkspaceAssetUrl(url: string): boolean {
+      const trimmed = url.trim();
+      const lower = trimmed.toLowerCase();
+      if (lower.startsWith("celestite-file://")) return true;
+      if (trimmed.startsWith("/api/files/")) return true;
+      if (prefix && trimmed.startsWith(filesPrefix)) return true;
+      return false;
+    },
+  };
+}
