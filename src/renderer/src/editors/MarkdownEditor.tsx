@@ -13,6 +13,7 @@ import { semanticMode } from "../highlighting/semantic";
 import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import { createImagePasteExtension } from "./cm/imagePaste";
 import { markdownEditing, type TextMetrics } from "./cm/extensions";
+import { listEditing } from "./cm/listEditing";
 import {
   createLspExtension,
   gotoLspDefinitionAtOffset,
@@ -31,6 +32,7 @@ interface MarkdownEditorProps {
 
 const baseMarkdownExtensions = [
   markdownEditing,
+  listEditing(),
   syntaxLanguage.of("markdown"),
   EditorView.lineWrapping,
   markdownEditorTheme,

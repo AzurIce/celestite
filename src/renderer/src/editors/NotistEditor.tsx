@@ -22,6 +22,7 @@ import {
   openEditorLink,
   type EditorLinkClickContext,
 } from "./cm/linkNavigation";
+import { listEditing } from "./cm/listEditing";
 import { createMarkdownCommentSourceExtension } from "./cm/markdownComments";
 import { createMermaidPreviewExtension } from "./cm/mermaidPreview";
 import { createNotistLivePreviewExtension } from "./cm/notistPreview";
@@ -29,6 +30,7 @@ import { markdownEditorTheme } from "./cm/theme";
 
 const baseNotistMermaidExtension = createMermaidPreviewExtension();
 const baseNotistCommentSourceExtension = createMarkdownCommentSourceExtension();
+const baseNotistListEditingExtension = listEditing();
 
 interface NotistEditorProps {
   ctx: EditorContext;
@@ -179,6 +181,7 @@ export function NotistEditor(props: NotistEditorProps) {
       ...previewExtensions(),
       syntaxLanguage.of("notist_markdown"),
       baseNotistMermaidExtension,
+      baseNotistListEditingExtension,
       EditorView.lineWrapping,
       markdownEditorTheme,
       EditorState.tabSize.of(size),
