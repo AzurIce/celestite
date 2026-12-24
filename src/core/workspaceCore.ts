@@ -881,8 +881,12 @@ export interface WorkspaceEventEmitter {
 
 export interface WorkspaceCoreOptions {
   lspManager?: LspManager;
-  /** Optional directory to persist recent-workspaces.json and workspace-state.json */
-  dataDir?: string;
+  /**
+   * Optional directory (or lazy getter) to persist `recent-workspaces.json`
+   * and `workspace-state.json`. A lazy getter avoids reading `app.getPath("userData")`
+   * before Electron's `app.whenReady()`.
+   */
+  dataDir?: string | (() => string | null | undefined);
   emitter?: WorkspaceEventEmitter;
   onRootChange?: () => void;
   /** Optional platform trash helper (falls back to `rm -rf` when omitted or on error) */
@@ -901,7 +905,8 @@ export interface WorkspaceCoreOptions {
  */
 export class WorkspaceCore {
   protected readonly lspManager: LspManager | null;
-  protected readonly dataDir: string | null;
+  private readonly dataDirSource:
+    string | (() => string | null | undefined) | null;
   protected readonly emitter: WorkspaceEventEmitter;
   protected readonly onRootChange?: () => void;
   protected readonly trashFn?: (absPath: string) => Promise<void>;
@@ -930,7 +935,7 @@ export class WorkspaceCore {
 
   constructor(options: WorkspaceCoreOptions = {}) {
     this.lspManager = options.lspManager ?? null;
-    this.dataDir = options.dataDir ?? null;
+    this.dataDirSource = options.dataDir ?? null;
     this.emitter = options.emitter ?? {};
     this.onRootChange = options.onRootChange;
     this.trashFn = options.trashFn;
@@ -975,12 +980,22 @@ export class WorkspaceCore {
     }
   }
 
+  protected resolveDataDir(): string | null {
+    const raw =
+      typeof this.dataDirSource === "function"
+        ? this.dataDirSource()
+        : this.dataDirSource;
+    return typeof raw === "string" && raw.trim() ? raw : null;
+  }
+
   private getStateFilePath(): string | null {
-    return this.dataDir ? join(this.dataDir, "recent-workspaces.json") : null;
+    const dir = this.resolveDataDir();
+    return dir ? join(dir, "recent-workspaces.json") : null;
   }
 
   private getSessionStateFilePath(): string | null {
-    return this.dataDir ? join(this.dataDir, "workspace-state.json") : null;
+    const dir = this.resolveDataDir();
+    return dir ? join(dir, "workspace-state.json") : null;
   }
 
   protected async loadPersistedState(): Promise<PersistedWorkspaceState> {
@@ -1478,7 +1493,7 @@ export class WorkspaceCore {
     rootPath: string,
     state: WorkspaceSessionState,
   ): Promise<void> {
-    if (!rootPath || !this.dataDir) return Promise.resolve();
+    if (!rootPath || !this.resolveDataDir()) return Promise.resolve();
     const clean = sanitizeSessionState(state);
     this.sessionWriteQueue = this.sessionWriteQueue
       .catch(() => undefined)
@@ -1505,7 +1520,7 @@ export class WorkspaceCore {
   }
 
   private deleteWorkspaceSession(rootPath: string): Promise<void> {
-    if (!this.dataDir) return Promise.resolve();
+    if (!this.resolveDataDir()) return Promise.resolve();
     this.sessionWriteQueue = this.sessionWriteQueue
       .catch(() => undefined)
       .then(async () => {

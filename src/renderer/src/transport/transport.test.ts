@@ -1,12 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createRoot } from "solid-js";
+import { DESKTOP_LOCAL_CAPABILITIES } from "../../../shared/capabilities";
+import {
+  DEFAULT_WORKSPACE_SETTINGS,
+  type CelestiteApi,
+  type RecentWorkspace,
+  type VaultRailItem,
+  type WorkspaceChangeEvent,
+  type WorkspaceInitResult,
+  type WorkspaceSessionState,
+} from "../../../shared/ipc";
 import {
   buildWorkspaceFileUrl,
   resolveMarkdownAssetUrl,
 } from "../editors/media";
 import { getOfficeWasmUrl } from "../editors/office/officeModel";
 import { getWorkspaceAssetBaseUrl } from "../notist/protocol";
+import { createWorkspaceState } from "../store/workspace";
 import {
   createElectronAssetUrlResolver,
+  createElectronTransport,
   createHttpAssetUrlResolver,
   createHttpTransport,
   setTransport,
@@ -244,5 +257,195 @@ describe("HttpTransport fetch & EventSource behavior", () => {
     expect(closed).toBe(false);
     unsubLsp();
     expect(closed).toBe(true);
+  });
+});
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object") {
+    Object.freeze(value);
+    for (const key of Reflect.ownKeys(value)) {
+      deepFreeze((value as Record<PropertyKey, unknown>)[key]);
+    }
+  }
+  return value;
+}
+
+describe("ElectronTransport with contextBridge-frozen window.celestite", () => {
+  test("never violates Proxy [[Get]] invariants on frozen contextBridge API and restores initial workspace", async () => {
+    const recent: RecentWorkspace[] = [
+      {
+        path: "/vaults/primary",
+        name: "primary",
+        displayPath: "~/vaults/primary",
+        lastOpenedAt: 1700000002000,
+      },
+      {
+        path: "/vaults/archive",
+        name: "archive",
+        displayPath: "~/vaults/archive",
+        lastOpenedAt: 1700000001000,
+      },
+    ];
+    const railItems: VaultRailItem[] = [
+      { kind: "vault", path: "/vaults/primary" },
+      { kind: "vault", path: "/vaults/archive" },
+    ];
+    const sessionState: WorkspaceSessionState = {
+      expandedFolders: ["notes"],
+      tabs: [{ path: "notes/index.md", editorId: "markdown", preview: false }],
+      activeTabPath: "notes/index.md",
+      activeScopePath: "",
+      scopeViewMode: "pills",
+      scopeTreeCollapsed: false,
+    };
+    const initResult: WorkspaceInitResult = {
+      workspace: {
+        rootPath: "/vaults/primary",
+        name: "primary",
+        displayPath: "~/vaults/primary",
+        entries: [
+          { kind: "folder", path: "notes", name: "notes", folder: "" },
+          { kind: "file", path: "README.md", name: "README.md", folder: "" },
+        ],
+        git: {
+          isRepo: true,
+          statuses: {},
+          ignoredDirs: [],
+          untrackedDirs: [],
+        },
+        settings: { ...DEFAULT_WORKSPACE_SETTINGS },
+        sessionState,
+        recent,
+        railItems,
+      },
+      recent,
+      railItems,
+    };
+
+    const workspaceListeners = new Set<
+      (event?: WorkspaceChangeEvent) => void
+    >();
+    const savedStates: Array<{
+      rootPath: string;
+      state: WorkspaceSessionState;
+    }> = [];
+
+    // Simulates Electron's contextBridge.exposeInMainWorld("celestite", api),
+    // which freezes the exposed object and its nested sub-objects so every
+    // property descriptor is { writable: false, configurable: false }.
+    const frozenApi = deepFreeze({
+      ping: async (msg: string) => `pong: ${msg}`,
+      getCapabilities: async () => ({ ...DESKTOP_LOCAL_CAPABILITIES }),
+      getInitialWorkspace: async () => initResult,
+      openWorkspace: async () => initResult.workspace,
+      saveWorkspaceState: async (
+        rootPath: string,
+        state: WorkspaceSessionState,
+      ) => {
+        savedStates.push({ rootPath, state });
+      },
+      saveWorkspaceStateSync: (
+        rootPath: string,
+        state: WorkspaceSessionState,
+      ) => {
+        savedStates.push({ rootPath, state });
+      },
+      onWorkspaceChanged: (
+        listener: (event?: WorkspaceChangeEvent) => void,
+      ) => {
+        workspaceListeners.add(listener);
+        return () => {
+          workspaceListeners.delete(listener);
+        };
+      },
+      onGitChanged: () => () => {},
+      onCloseRequested: () => () => {},
+      listDir: async () => [],
+      listAllFiles: async () => ["README.md", "notes/index.md"],
+      searchVault: async (query: string) => ({
+        query,
+        matches: [],
+        truncated: false,
+        engine: "rg" as const,
+      }),
+      lsp: {
+        listStatus: async () => [],
+        onStatusChanged: () => () => {},
+        onNotification: () => () => {},
+        onLog: () => () => {},
+      },
+      terminal: {
+        list: async () => [],
+      },
+      orca: {
+        getStatus: async () => ({ available: false }),
+      },
+    } as unknown as CelestiteApi);
+
+    const transport = createElectronTransport(frozenApi);
+
+    // Verify overridden and forwarded frozen properties do not throw TypeError
+    expect(transport.capabilities.mode).toBe("desktop-local");
+    expect(transport.assets.workspaceFileUrl("notes/index.md")).toBe(
+      "celestite-file://workspace/notes/index.md",
+    );
+    expect(await transport.getCapabilities()).toEqual(
+      DESKTOP_LOCAL_CAPABILITIES,
+    );
+    expect(await transport.listAllFiles()).toEqual([
+      "README.md",
+      "notes/index.md",
+    ]);
+    expect((await transport.searchVault("hello")).engine).toBe("rg");
+    expect(await transport.ping("hi")).toBe("pong: hi");
+    expect(transport.getInitialWorkspace).toBe(transport.getInitialWorkspace);
+    expect("getInitialWorkspace" in transport).toBe(true);
+    expect("capabilities" in transport).toBe(true);
+    expect(Object.keys(transport)).toContain("getInitialWorkspace");
+    expect(Object.keys(transport)).toContain("capabilities");
+
+    // Destructuring and nested frozen namespaces work cleanly
+    const { getInitialWorkspace, onWorkspaceChanged } = transport;
+    expect((await getInitialWorkspace()).recent.length).toBe(2);
+    expect(await transport.lsp.listStatus()).toEqual([]);
+    expect(await transport.terminal.list()).toEqual([]);
+
+    const receivedEvents: Array<WorkspaceChangeEvent | undefined> = [];
+    const unsub = onWorkspaceChanged((evt) => receivedEvents.push(evt));
+    for (const fn of workspaceListeners) {
+      fn({
+        changes: [{ path: "README.md", kind: "changed" }],
+        hasUnknownChanges: false,
+      });
+    }
+    expect(receivedEvents.length).toBe(1);
+    unsub();
+    expect(workspaceListeners.size).toBe(0);
+
+    await transport.saveWorkspaceState("/vaults/primary", sessionState);
+    transport.saveWorkspaceStateSync("/vaults/primary", sessionState);
+    expect(savedStates.length).toBe(2);
+
+    // End-to-end renderer store bootstrap restores vaults, rail items, and session state
+    setTransport(transport);
+    let disposeRoot: (() => void) | undefined;
+    let switchedSession: WorkspaceSessionState | null = null;
+    await createRoot(async (dispose) => {
+      disposeRoot = dispose;
+      const store = createWorkspaceState({ draftStorage: null });
+      store.onWorkspaceSwitched((payload) => {
+        switchedSession = payload.sessionState;
+      });
+      await store.initialize();
+      expect(store.initialized()).toBe(true);
+      expect(store.rootPath()).toBe("/vaults/primary");
+      expect(store.recentWorkspaces().map((v) => v.path)).toEqual([
+        "/vaults/primary",
+        "/vaults/archive",
+      ]);
+      expect(store.vaultRailItems()).toEqual(railItems);
+      expect(switchedSession).toEqual(sessionState);
+    });
+    disposeRoot?.();
   });
 });

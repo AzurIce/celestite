@@ -38,7 +38,7 @@ export class WorkspaceService extends WorkspaceCore {
   constructor(lspManager?: LspManager, onRootChange?: () => void) {
     super({
       lspManager,
-      dataDir: app.getPath("userData"),
+      dataDir: () => app.getPath("userData"),
       onRootChange,
       trashFn: (abs) => shell.trashItem(abs),
       readOnly: false,
