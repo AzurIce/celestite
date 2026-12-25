@@ -7420,6 +7420,8 @@ body.is-col-resizing * {
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .ir-inspector-view.is-split .ir-segmented {
@@ -7429,6 +7431,7 @@ body.is-col-resizing * {
 .ir-seg-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   height: 20px;
   padding: 0 7px;
@@ -7440,9 +7443,38 @@ body.is-col-resizing * {
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 0;
   transition:
     color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease);
+}
+
+@container (max-width: 280px) {
+  .ir-toolbar {
+    padding: 5px 6px;
+    gap: 4px;
+  }
+
+  .ir-segmented {
+    width: 100%;
+    gap: 1px;
+  }
+
+  .ir-seg-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 4px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+}
+
+@container (max-width: 230px) {
+  .ir-seg-btn {
+    padding: 0 3px;
+    font-size: 10px;
+    letter-spacing: -0.01em;
+  }
 }
 
 .ir-seg-btn:hover {

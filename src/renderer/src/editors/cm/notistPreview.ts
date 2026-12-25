@@ -2155,8 +2155,10 @@ export function createNotistLivePreviewExtension(
         }
         this.widgetTimer = window.setTimeout(() => {
           this.widgetTimer = null;
+          if (this.destroyed || version !== this.docVersion) return;
+          const text = this.view.state.doc.toString();
           void options.client
-            .evalWidgets(options.rootPath, options.path)
+            .evalWidgets(options.rootPath, options.path, text)
             .then((res) => {
               if (this.destroyed || version !== this.docVersion || !res) return;
               this.view.dispatch({

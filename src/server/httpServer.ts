@@ -479,6 +479,40 @@ export async function startCelestiteServer(
     },
   );
 
+  const MAX_TRACKED_FILE_FINGERPRINTS = 2048;
+  const fileDiskFingerprints = new Map<string, string>();
+  const recordOrNotifyDiskFingerprint = (
+    absPath: string,
+    mtimeMs: number,
+    size: number,
+  ): boolean => {
+    const fp = `${mtimeMs}:${size}`;
+    const prev = fileDiskFingerprints.get(absPath);
+    if (prev === fp) return false;
+    if (fileDiskFingerprints.size >= MAX_TRACKED_FILE_FINGERPRINTS) {
+      const oldestKey = fileDiskFingerprints.keys().next().value;
+      if (oldestKey !== undefined) fileDiskFingerprints.delete(oldestKey);
+    }
+    fileDiskFingerprints.set(absPath, fp);
+    if (prev !== undefined) {
+      lspManager.notifyWatchedFilesChanged([
+        { uri: pathToFileURL(absPath).href, type: 2 },
+      ]);
+      return true;
+    }
+    return false;
+  };
+  const syncDiskFingerprintForPath = async (absPath: string): Promise<void> => {
+    try {
+      const info = await stat(absPath);
+      if (info.isFile()) {
+        recordOrNotifyDiskFingerprint(absPath, info.mtimeMs, info.size);
+      }
+    } catch {
+      fileDiskFingerprints.delete(absPath);
+    }
+  };
+
   const workspace = new WorkspaceCore({
     lspManager,
     dataDir: options.dataDir,
@@ -487,6 +521,21 @@ export async function startCelestiteServer(
     blockSensitivePaths: true,
     emitter: {
       onWorkspaceChanged: (event) => {
+        // WorkspaceCore already forwards workspace/didChangeWatchedFiles to
+        // lspManager before emitting onWorkspaceChanged; keep our unwatched
+        // disk fingerprint cache synchronized to avoid stale or duplicate
+        // invalidations.
+        if (event.hasUnknownChanges) {
+          fileDiskFingerprints.clear();
+        } else {
+          const root = workspace.getRootPath();
+          if (root) {
+            for (const change of event.changes) {
+              const abs = resolve(root, change.path);
+              fileDiskFingerprints.delete(abs);
+            }
+          }
+        }
         sseHub.broadcastWorkspaceChanged(event);
         wsHub?.broadcastWorkspaceChanged(event);
       },
@@ -938,7 +987,9 @@ export async function startCelestiteServer(
           sendJson(res, 400, { error: "Missing path parameter" });
           return;
         }
+        const absPath = await workspace.resolveWorkspaceFile(relPath);
         const file = await workspace.readFileWithMeta(relPath);
+        recordOrNotifyDiskFingerprint(absPath, file.mtimeMs, file.size);
         const metaHeaders = {
           "X-Celestite-Sha256": file.sha256,
           "X-Celestite-Mtime-Ms": String(file.mtimeMs),
@@ -1291,6 +1342,10 @@ export async function startCelestiteServer(
           });
           return;
         }
+        const text = typeof body.text === "string" ? body.text : undefined;
+        if (text === undefined) {
+          await syncDiskFingerprintForPath(absPath);
+        }
         const uri = pathToFileURL(absPath).href;
         const trimmedAssetBase =
           typeof body.assetBaseUrl === "string" ? body.assetBaseUrl.trim() : "";
@@ -1302,7 +1357,6 @@ export async function startCelestiteServer(
             : "/api/files/";
         const mathMode =
           typeof body.mathMode === "string" ? body.mathMode : "raw";
-        const text = typeof body.text === "string" ? body.text : undefined;
         const sourceMap = Boolean(body.sourceMap);
 
         const rendered = await lspManager.request(
@@ -1345,6 +1399,7 @@ export async function startCelestiteServer(
           sendJson(res, 200, { relPath, headings: [], symbols: [] });
           return;
         }
+        await syncDiskFingerprintForPath(absPath);
         if (serverCfg.id === "notist") {
           try {
             const rendered = (await lspManager.request(
@@ -1417,6 +1472,25 @@ export async function startCelestiteServer(
           rootRealPath,
           { blockSensitivePaths: true },
         );
+        if (
+          serverId === "notist" &&
+          safeParams &&
+          typeof safeParams === "object" &&
+          !Array.isArray(safeParams)
+        ) {
+          const rec = safeParams as Record<string, unknown>;
+          if (
+            typeof rec.uri === "string" &&
+            rec.uri.startsWith("file://") &&
+            rec.text === undefined
+          ) {
+            try {
+              await syncDiskFingerprintForPath(fileURLToPath(rec.uri));
+            } catch {
+              // ignore invalid URI
+            }
+          }
+        }
         const result = await lspManager.request(
           serverId,
           lspMethod,

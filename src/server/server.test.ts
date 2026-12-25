@@ -996,3 +996,186 @@ describe("Headless server — --enable-orca flag, auth, 403 disabled state, atta
     expect(delRes.status).toBe(200);
   });
 });
+
+describe("Headless server — workspace/didChangeWatchedFiles invalidation for notist LSP", () => {
+  test("invalidates notist/renderDocument cache on external disk edits for both watched root files and unwatched subdirectories", async () => {
+    const vault = await createTempVault();
+    await writeFile(join(vault, "README.md"), "# Original Root\n\n$a + b$\n");
+    await writeFile(
+      join(vault, "docs/nested.md"),
+      "# Original Nested\n\n$x + y$\n",
+    );
+
+    // Create a deterministic mock `notist` binary that caches files by URI
+    // until `workspace/didChangeWatchedFiles` invalidates them (mirroring real
+    // `notist lsp` project-graph caching).
+    const mockBinDir = await mkdtemp(join(tmpdir(), "celestite-mock-notist-"));
+    tempDirs.push(mockBinDir);
+    const mockNotistPath = join(mockBinDir, "mock-notist.sh");
+    const mockScriptPath = join(mockBinDir, "mock-notist.ts");
+    await writeFile(
+      mockScriptPath,
+      [
+        'import { readFileSync } from "node:fs";',
+        'import { fileURLToPath } from "node:url";',
+        "",
+        "const cache = new Map<string, string>();",
+        "let watchedNotifyCount = 0;",
+        "let buffer = Buffer.alloc(0);",
+        "",
+        "function send(msg: unknown): void {",
+        "  const json = JSON.stringify(msg);",
+        '  const payload = `Content-Length: ${Buffer.byteLength(json, "utf8")}\\r\\n\\r\\n${json}`;',
+        "  process.stdout.write(payload);",
+        "}",
+        "",
+        "function handleMessage(msg: any): void {",
+        '  if (msg.method === "initialize") {',
+        "    send({",
+        '      jsonrpc: "2.0",',
+        "      id: msg.id,",
+        "      result: {",
+        "        capabilities: {",
+        "          experimental: {",
+        "            notist: {",
+        "              renderDocument: true,",
+        "              evalWidgets: true,",
+        "              editorDecor: true,",
+        "            },",
+        "          },",
+        "        },",
+        "      },",
+        "    });",
+        "    return;",
+        "  }",
+        '  if (msg.method === "workspace/didChangeWatchedFiles") {',
+        "    watchedNotifyCount += 1;",
+        "    const changes = Array.isArray(msg.params?.changes) ? msg.params.changes : [];",
+        "    for (const c of changes) {",
+        '      if (typeof c?.uri === "string") {',
+        "        cache.delete(c.uri);",
+        "        for (const key of Array.from(cache.keys())) {",
+        "          if (key.startsWith(`${c.uri}/`)) cache.delete(key);",
+        "        }",
+        "      }",
+        "    }",
+        "    return;",
+        "  }",
+        '  if (msg.method === "notist/renderDocument") {',
+        '    const uri = String(msg.params?.uri ?? "");',
+        '    const text = typeof msg.params?.text === "string" ? msg.params.text : undefined;',
+        "    let content = text;",
+        "    if (content === undefined) {",
+        "      if (!cache.has(uri)) {",
+        '        cache.set(uri, readFileSync(fileURLToPath(uri), "utf8"));',
+        "      }",
+        '      content = cache.get(uri) ?? "";',
+        "    }",
+        "    send({",
+        '      jsonrpc: "2.0",',
+        "      id: msg.id,",
+        "      result: {",
+        '        html: `<article data-notifies="${watchedNotifyCount}">${content}</article>`,',
+        "        headings: [],",
+        "        components: [],",
+        "      },",
+        "    });",
+        "    return;",
+        "  }",
+        '  if (msg.method === "shutdown") {',
+        '    send({ jsonrpc: "2.0", id: msg.id, result: null });',
+        "    return;",
+        "  }",
+        '  if (msg.method === "exit") {',
+        "    process.exit(0);",
+        "  }",
+        "}",
+        "",
+        'process.stdin.on("data", (chunk: Buffer) => {',
+        "  buffer = Buffer.concat([buffer, chunk]);",
+        "  while (true) {",
+        '    const sep = buffer.indexOf("\\r\\n\\r\\n");',
+        "    if (sep === -1) break;",
+        '    const header = buffer.subarray(0, sep).toString("utf8");',
+        "    const m = /Content-Length:\\s*(\\d+)/i.exec(header);",
+        "    if (!m) break;",
+        "    const len = Number.parseInt(m[1]!, 10);",
+        "    const total = sep + 4 + len;",
+        "    if (buffer.length < total) break;",
+        '    const body = buffer.subarray(sep + 4, total).toString("utf8");',
+        "    buffer = buffer.subarray(total);",
+        "    handleMessage(JSON.parse(body));",
+        "  }",
+        "});",
+      ].join("\n"),
+      "utf8",
+    );
+    await writeFile(
+      mockNotistPath,
+      `#!/usr/bin/env bash\nexec "${process.execPath}" "${mockScriptPath}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const srv = await startCelestiteServer({
+      vaultPath: vault,
+      host: "127.0.0.1",
+      port: 0,
+      readOnly: true,
+      enableGit: false,
+      disableDirenv: true,
+      notistBin: mockNotistPath,
+      prewarmNotist: false,
+      auth: { mode: "none" },
+    });
+    activeServers.push(srv);
+
+    const renderDoc = async (relPath: string): Promise<{ html: string }> => {
+      const res = await fetch(`${srv.baseUrl}/api/notist/render`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ relPath }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { html: string };
+    };
+
+    // 1. Prime cache for watched root file README.md
+    const rootV1 = await renderDoc("README.md");
+    expect(rootV1.html).toContain("Original Root");
+
+    // External edit on disk inserts 230+ CJK chars in front of README.md
+    const cjkPrefix =
+      "外部进程修改磁盘文件以验证服务端转发了变更通知给语言服务器。".repeat(9);
+    await writeFile(
+      join(vault, "README.md"),
+      `${cjkPrefix}\n\n# Updated Root\n\n$a + b$\n`,
+    );
+
+    // Wait for WorkspaceWatcher debounce to forward workspace/didChangeWatchedFiles
+    let rootHtml = "";
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 80));
+      rootHtml = (await renderDoc("README.md")).html;
+      if (rootHtml.includes("Updated Root")) break;
+    }
+    expect(rootHtml).toContain("Updated Root");
+    expect(rootHtml).not.toContain("Original Root");
+
+    // 2. Prime cache for unwatched subdirectory file docs/nested.md
+    const nestedV1 = await renderDoc("docs/nested.md");
+    expect(nestedV1.html).toContain("Original Nested");
+
+    // Modify docs/nested.md externally while `docs/` is NOT watched
+    await new Promise((r) => setTimeout(r, 25));
+    await writeFile(
+      join(vault, "docs/nested.md"),
+      `${cjkPrefix}\n\n# Updated Nested\n\n$x + y$\n`,
+    );
+
+    // Next /api/notist/render detects changed (mtimeMs, size) and sends
+    // workspace/didChangeWatchedFiles before notist/renderDocument!
+    const nestedV2 = await renderDoc("docs/nested.md");
+    expect(nestedV2.html).toContain("Updated Nested");
+    expect(nestedV2.html).not.toContain("Original Nested");
+  });
+});

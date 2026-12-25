@@ -425,11 +425,7 @@ export function IrInspectorView(props: IrInspectorViewProps) {
               ? notistClient.parseDecor(ctx.rootPath, ctx.relPath, ctx.content)
               : Promise.resolve(null),
             ctx.supportsEvalWidgets
-              ? notistClient.evalWidgets(
-                  ctx.rootPath,
-                  ctx.relPath,
-                  transientText,
-                )
+              ? notistClient.evalWidgets(ctx.rootPath, ctx.relPath, ctx.content)
               : Promise.resolve(null),
           ]).then(([decor, widgets]) => {
             if (mySeq !== reqSeq) return;

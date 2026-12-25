@@ -1,0 +1,412 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  EditorState,
+  type Extension,
+  type TransactionSpec,
+} from "@codemirror/state";
+import type { EditorView, ViewPlugin } from "@codemirror/view";
+import type { NotistClient } from "../../notist/client";
+import type { EditorDocument, PreviewWidgetsOutput } from "../../notist/types";
+import { createNotistLivePreviewExtension } from "./notistPreview";
+
+interface RecordedCall {
+  rootPath: string;
+  relPath: string;
+  content: string | undefined;
+}
+
+function findFormulaRange(
+  doc: string,
+  needle: string,
+): { from: number; to: number } {
+  const from = doc.indexOf(needle);
+  if (from === -1) {
+    throw new Error(`Needle not found in doc: ${needle}`);
+  }
+  return { from, to: from + needle.length };
+}
+
+function installMockWindow() {
+  const originalWindow = (globalThis as Record<string, unknown>).window;
+  const originalDocument = (globalThis as Record<string, unknown>).document;
+  const timers = new Map<number, () => void>();
+  let nextTimerId = 1;
+
+  const mockWindow = {
+    setTimeout(fn: () => void, _ms?: number): number {
+      const id = nextTimerId++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout(id: number): void {
+      timers.delete(id);
+    },
+    addEventListener(): void {},
+    removeEventListener(): void {},
+  };
+
+  (globalThis as Record<string, unknown>).window = mockWindow;
+  (globalThis as Record<string, unknown>).document = {
+    hasFocus: () => true,
+    activeElement: null,
+  };
+
+  return {
+    flushTimers() {
+      const pending = Array.from(timers.entries());
+      timers.clear();
+      for (const [, fn] of pending) {
+        fn();
+      }
+    },
+    restore() {
+      timers.clear();
+      if (originalWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = originalWindow;
+      }
+      if (originalDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = originalDocument;
+      }
+    },
+  };
+}
+
+function extractCoordinatorPlugin(exts: Extension): ViewPlugin<unknown> {
+  const stack: unknown[] = [exts];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!item) continue;
+    if (Array.isArray(item)) {
+      stack.push(...item);
+      continue;
+    }
+    if (
+      typeof item === "object" &&
+      "create" in item &&
+      typeof (item as { create?: unknown }).create === "function"
+    ) {
+      return item as ViewPlugin<unknown>;
+    }
+  }
+  throw new Error(
+    "Coordinator ViewPlugin not found in notistPreview extension",
+  );
+}
+
+describe("notistPreview live text & offset alignment", () => {
+  let restoreWindow: (() => void) | null = null;
+
+  afterEach(() => {
+    restoreWindow?.();
+    restoreWindow = null;
+  });
+
+  test("passes live CM6 document text to evalWidgets after external 200+ CJK char insertion (zero formula offset shift)", async () => {
+    const env = installMockWindow();
+    restoreWindow = env.restore;
+
+    const formula = "$a^2 + b^2 = c^2$";
+    const initialDoc = `# Heading\n\nFormula: ${formula}\n`;
+    const cjkPrefix =
+      "这是一段由外部进程在文档最前面插入的超过两百个中文字符的前缀内容，用来回归验证公式和装饰偏移绝不串位。".repeat(
+        6,
+      ) + "\n\n";
+    expect(cjkPrefix.length).toBeGreaterThan(227);
+    const updatedDoc = `${cjkPrefix}${initialDoc}`;
+
+    const parseDecorCalls: RecordedCall[] = [];
+    const evalWidgetsCalls: RecordedCall[] = [];
+    let depListener: (() => void) | null = null;
+
+    const fakeClient = {
+      onDependencyChanged(cb: () => void) {
+        depListener = cb;
+        return () => {
+          if (depListener === cb) depListener = null;
+        };
+      },
+      async parseDecor(
+        rootPath: string,
+        relPath: string,
+        content?: string,
+      ): Promise<EditorDocument> {
+        parseDecorCalls.push({ rootPath, relPath, content });
+        return { version: 1, decors: [] };
+      },
+      async evalWidgets(
+        rootPath: string,
+        relPath: string,
+        content?: string,
+      ): Promise<PreviewWidgetsOutput> {
+        evalWidgetsCalls.push({ rootPath, relPath, content });
+        // Simulate real `notist lsp` behavior: if `content` is omitted, return
+        // stale offsets from the old disk snapshot (`initialDoc`); when
+        // `content` is provided, compute exact offsets against `content`.
+        const source = content ?? initialDoc;
+        const range = findFormulaRange(source, formula);
+        return {
+          version: 1,
+          components: [],
+          widgets: [
+            {
+              slotId: "math-1",
+              from: range.from,
+              to: range.to,
+              isBlock: false,
+              kind: "math",
+              html: '<span class="notist-math">a^2 + b^2 = c^2</span>',
+              error: null,
+              stale: false,
+            },
+          ],
+        };
+      },
+    } as unknown as NotistClient;
+
+    const exts = createNotistLivePreviewExtension({
+      rootPath: "/vault",
+      path: "README.md",
+      client: fakeClient,
+      onNavigate: () => {},
+    });
+
+    const coordinatorPlugin = extractCoordinatorPlugin(exts);
+    const dispatchedEffects: unknown[] = [];
+
+    let state = EditorState.create({
+      doc: initialDoc,
+      extensions: exts,
+    });
+
+    const mockView = {
+      get state() {
+        return state;
+      },
+      hasFocus: false,
+      dom: {
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      scrollDOM: {
+        clientHeight: 600,
+        scrollTop: 0,
+      },
+      dispatch(spec: TransactionSpec) {
+        if (spec.effects) {
+          const list = Array.isArray(spec.effects)
+            ? spec.effects
+            : [spec.effects];
+          dispatchedEffects.push(...list);
+        }
+        state = state.update(spec).state;
+      },
+      requestMeasure() {},
+    } as unknown as EditorView;
+
+    const pluginInstance = coordinatorPlugin.create(mockView) as {
+      update: (u: unknown) => void;
+      destroy: () => void;
+    };
+
+    // Initial mount fires parseDecor + immediate evalWidgets with initialDoc
+    env.flushTimers();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(parseDecorCalls).toHaveLength(1);
+    expect(evalWidgetsCalls).toHaveLength(1);
+    expect(evalWidgetsCalls[0]?.content).toBe(initialDoc);
+
+    // Simulate external reload inserting 270+ CJK chars before the formula
+    const prevState = state;
+    const tr = state.update({
+      changes: { from: 0, to: state.doc.length, insert: updatedDoc },
+    });
+    state = tr.state;
+
+    pluginInstance.update({
+      docChanged: true,
+      selectionSet: false,
+      startState: prevState,
+      state,
+      view: mockView,
+    });
+
+    env.flushTimers();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(parseDecorCalls).toHaveLength(2);
+    expect(evalWidgetsCalls).toHaveLength(2);
+    expect(parseDecorCalls[1]?.content).toBe(updatedDoc);
+    expect(evalWidgetsCalls[1]?.content).toBe(updatedDoc);
+
+    // Verify the widget effect applied to CM6 aligns with the EXACT formula
+    // slice in the updated document (zero -227 char offset drift).
+    const widgetEffectValues = dispatchedEffects
+      .map(
+        (e) =>
+          (
+            e as {
+              value?: {
+                widgets?: Array<{ from: number; to: number; slotId: string }>;
+              };
+            }
+          ).value,
+      )
+      .filter(
+        (
+          v,
+        ): v is {
+          widgets: Array<{ from: number; to: number; slotId: string }>;
+        } => Boolean(v && Array.isArray(v.widgets)),
+      );
+    const latestWidgets = widgetEffectValues.at(-1)?.widgets ?? [];
+    expect(latestWidgets).toHaveLength(1);
+    const w = latestWidgets[0]!;
+    expect(state.doc.sliceString(w.from, w.to)).toBe(formula);
+
+    // Also verify dependency-triggered re-evaluation passes the live doc text
+    depListener?.();
+    env.flushTimers();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(evalWidgetsCalls).toHaveLength(3);
+    expect(evalWidgetsCalls[2]?.content).toBe(updatedDoc);
+
+    pluginInstance.destroy();
+  });
+
+  test("drops stale evalWidgets results when docVersion advances before the promise resolves", async () => {
+    const env = installMockWindow();
+    restoreWindow = env.restore;
+
+    const docV1 = "Line 1 $x$\n";
+    const docV2 = "Inserted prefix before line 1\nLine 1 $x$\n";
+
+    let resolveV1!: (value: PreviewWidgetsOutput) => void;
+    let callCount = 0;
+
+    const fakeClient = {
+      onDependencyChanged: () => () => {},
+      parseDecor: async () => ({ version: 1, decors: [] }),
+      evalWidgets: async (
+        _rootPath: string,
+        _relPath: string,
+        content?: string,
+      ): Promise<PreviewWidgetsOutput> => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<PreviewWidgetsOutput>((resolve) => {
+            resolveV1 = resolve;
+          });
+        }
+        const range = findFormulaRange(content ?? "", "$x$");
+        return {
+          version: 2,
+          components: [],
+          widgets: [
+            {
+              slotId: "math-v2",
+              from: range.from,
+              to: range.to,
+              isBlock: false,
+              kind: "math",
+              html: "<span>x</span>",
+              error: null,
+              stale: false,
+            },
+          ],
+        };
+      },
+    } as unknown as NotistClient;
+
+    const exts = createNotistLivePreviewExtension({
+      rootPath: "/vault",
+      path: "README.md",
+      client: fakeClient,
+      onNavigate: () => {},
+    });
+    const coordinatorPlugin = extractCoordinatorPlugin(exts);
+    const appliedSlotIds: string[] = [];
+
+    let state = EditorState.create({ doc: docV1, extensions: exts });
+    const mockView = {
+      get state() {
+        return state;
+      },
+      hasFocus: false,
+      dom: { addEventListener() {}, removeEventListener() {} },
+      scrollDOM: { clientHeight: 600, scrollTop: 0 },
+      dispatch(spec: TransactionSpec) {
+        if (spec.effects) {
+          const list = Array.isArray(spec.effects)
+            ? spec.effects
+            : [spec.effects];
+          for (const eff of list) {
+            const val = (
+              eff as { value?: { widgets?: Array<{ slotId: string }> } }
+            ).value;
+            if (val?.widgets) {
+              appliedSlotIds.push(...val.widgets.map((w) => w.slotId));
+            }
+          }
+        }
+        state = state.update(spec).state;
+      },
+      requestMeasure() {},
+    } as unknown as EditorView;
+
+    const pluginInstance = coordinatorPlugin.create(mockView) as {
+      update: (u: unknown) => void;
+      destroy: () => void;
+    };
+
+    // Start V1 evalWidgets (in-flight)
+    env.flushTimers();
+    expect(callCount).toBe(1);
+
+    // Advance document to V2 before V1 resolves
+    const prev = state;
+    state = state.update({
+      changes: { from: 0, to: state.doc.length, insert: docV2 },
+    }).state;
+    pluginInstance.update({
+      docChanged: true,
+      selectionSet: false,
+      startState: prev,
+      state,
+      view: mockView,
+    });
+    env.flushTimers();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Now resolve stale V1 response — must be ignored!
+    resolveV1({
+      version: 1,
+      components: [],
+      widgets: [
+        {
+          slotId: "stale-v1",
+          from: 7,
+          to: 10,
+          isBlock: false,
+          kind: "math",
+          html: "<span>stale</span>",
+          error: null,
+          stale: false,
+        },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(appliedSlotIds).toEqual(["math-v2"]);
+    pluginInstance.destroy();
+  });
+});
