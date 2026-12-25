@@ -2,6 +2,13 @@ import type { Mermaid, MermaidConfig } from "mermaid";
 
 export type MermaidThemeMode = "light" | "dark";
 
+export function isMermaidInfoString(info: string): boolean {
+  const trimmed = info.trim();
+  if (!trimmed) return false;
+  const lang = trimmed.split(/[\s{]/, 1)[0]?.toLowerCase() ?? "";
+  return lang === "mermaid";
+}
+
 export interface MermaidRenderResult {
   svg: string | null;
   error: string | null;

@@ -16,14 +16,30 @@ import { OutlineRailIcon } from "../components/Icons";
 import { getNotistClient } from "../notist/client";
 import { scrollNotistHostToHeading } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
+import { getOrcaController } from "../orca/controller";
 import "../styles/notist-document.css";
 import { getTransport, isAuthStatusError } from "../transport";
 import type { AuthStatusInfo } from "../transport/types";
 import { MobileDocumentView } from "./MobileDocumentView";
 import { MobileDrawer } from "./MobileDrawer";
 import { MobileLoginView } from "./MobileLoginView";
+import { MobileOrcaView } from "./MobileOrcaView";
 import { MobileOutlineSheet, type OutlineEntry } from "./MobileOutlineSheet";
 import { MobileSearchSheet } from "./MobileSearchSheet";
+import {
+  buildBlockSelectionPayload,
+  buildMobileFileSnapshot,
+  buildMobileSelectionSnapshot,
+  collectSelectableBlocks,
+  computeBlockSelectionTransition,
+  extractNativeTextSelection,
+  formatLineRangeLabel,
+  hitTestSelectableBlock,
+  syncBlockSelectionDomClasses,
+  type BlockSelectionRange,
+  type NativeTextSelection,
+  type SelectableBlock,
+} from "./mobileSelection";
 import {
   buildReaderUrl,
   buildShellModeUrl,
@@ -115,8 +131,63 @@ function AppearanceIcon() {
   );
 }
 
+function BlockSelectIcon() {
+  return (
+    <svg
+      width="17"
+      height="17"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <rect x="3" y="3.25" width="12" height="4.25" rx="1.2" />
+      <rect x="3" y="10.25" width="7.5" height="4.25" rx="1.2" />
+      <path d="M13 10.5v4.25M10.875 12.625h4.25" />
+    </svg>
+  );
+}
+
+function ReaderTabIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3 4.25A1.75 1.75 0 0 1 4.75 2.5H9v12.25H4.75A1.75 1.75 0 0 0 3 16.5V4.25Z" />
+      <path d="M15 4.25A1.75 1.75 0 0 0 13.25 2.5H9v12.25h4.25A1.75 1.75 0 0 1 15 16.5V4.25Z" />
+    </svg>
+  );
+}
+
+function ChatTabIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M3.25 4.5A1.75 1.75 0 0 1 5 2.75h8A1.75 1.75 0 0 1 14.75 4.5v6.25A1.75 1.75 0 0 1 13 12.5H7.25L4 15.25V12.5h-.25A1.75 1.75 0 0 1 3.25 10.75V4.5Z" />
+    </svg>
+  );
+}
+
 export default function MobileReaderApp() {
   const transport = getTransport();
+  const orcaController = getOrcaController();
   const initialLoc = parseReaderLocation(
     window.location.search,
     window.location.hash,
@@ -132,10 +203,16 @@ export default function MobileReaderApp() {
   const [workspace, setWorkspace] = createSignal<WorkspaceSnapshot | null>(
     null,
   );
+  const [orcaEnabled, setOrcaEnabled] = createSignal(
+    Boolean(transport.capabilities.orca),
+  );
+  const [activeTab, setActiveTab] = createSignal<"reader" | "chat">("reader");
+  const [chatInputFocused, setChatInputFocused] = createSignal(false);
 
   const [currentPath, setCurrentPath] = createSignal<string | null>(
     initialLoc.path,
   );
+  const [currentRawText, setCurrentRawText] = createSignal<string | null>(null);
   const [pendingAnchor, setPendingAnchor] = createSignal<string | null>(
     initialLoc.anchor,
   );
@@ -151,6 +228,16 @@ export default function MobileReaderApp() {
 
   const [headings, setHeadings] = createSignal<RenderedHeading[]>([]);
   const [refreshTick, setRefreshTick] = createSignal(0);
+  const [contentRenderedTick, setContentRenderedTick] = createSignal(0);
+
+  const [blockSelectMode, setBlockSelectMode] = createSignal(false);
+  const [selectableBlocks, setSelectableBlocks] = createSignal<
+    SelectableBlock[]
+  >([]);
+  const [blockSelectionRange, setBlockSelectionRange] =
+    createSignal<BlockSelectionRange | null>(null);
+  const [nativeSelection, setNativeSelection] =
+    createSignal<NativeTextSelection | null>(null);
 
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [searchOpen, setSearchOpen] = createSignal(false);
@@ -165,8 +252,12 @@ export default function MobileReaderApp() {
   const [fromOfflineCache, setFromOfflineCache] = createSignal(false);
 
   let scrollEl: HTMLElement | undefined;
+  let chatScrollEl: HTMLDivElement | undefined;
   let articleHostEl: HTMLDivElement | undefined;
   let lastScrollTop = 0;
+  let savedReaderScrollTop = 0;
+  let savedChatScrollTop = 0;
+  let rawTextReqSeq = 0;
 
   const vaultKey = createMemo(
     () => workspace()?.name || workspace()?.rootPath || "default",
@@ -204,6 +295,111 @@ export default function MobileReaderApp() {
     const kind = currentDocKind();
     return kind === "notist" || kind === "code";
   });
+
+  const showBlockSelectButton = createMemo(() => {
+    const kind = currentDocKind();
+    return (
+      orcaEnabled() &&
+      Boolean(currentPath()) &&
+      (kind === "notist" || kind === "code")
+    );
+  });
+
+  const blockSelectionPayload = createMemo(() => {
+    const range = blockSelectionRange();
+    const blocks = selectableBlocks();
+    if (!range || blocks.length === 0) return null;
+    return buildBlockSelectionPayload(blocks, range, currentRawText());
+  });
+
+  const showNativeSelectionBar = createMemo(
+    () =>
+      orcaEnabled() &&
+      activeTab() === "reader" &&
+      !blockSelectMode() &&
+      nativeSelection() !== null,
+  );
+
+  const showBlockSelectBar = createMemo(
+    () => orcaEnabled() && activeTab() === "reader" && blockSelectMode(),
+  );
+
+  const showBottomTabBar = createMemo(() => {
+    if (!orcaEnabled()) return false;
+    if (showBlockSelectBar() || showNativeSelectionBar()) return false;
+    if (activeTab() === "chat" && chatInputFocused()) return false;
+    return true;
+  });
+
+  const askBotLabel = createMemo(() => `问 ${orcaController.selectedBot()}`);
+
+  const switchTab = (next: "reader" | "chat") => {
+    const prev = activeTab();
+    if (prev === next) return;
+    if (prev === "reader" && scrollEl) {
+      savedReaderScrollTop = scrollEl.scrollTop;
+    } else if (prev === "chat" && chatScrollEl) {
+      savedChatScrollTop = chatScrollEl.scrollTop;
+    }
+    setAppearanceOpen(false);
+    setBreadcrumbOpen(false);
+    setActiveTab(next);
+    if (next === "reader") {
+      setChatInputFocused(false);
+      requestAnimationFrame(() => {
+        if (scrollEl) scrollEl.scrollTop = savedReaderScrollTop;
+      });
+    } else {
+      requestAnimationFrame(() => {
+        if (chatScrollEl && savedChatScrollTop > 0) {
+          chatScrollEl.scrollTop = savedChatScrollTop;
+        }
+      });
+    }
+  };
+
+  const exitBlockSelectMode = () => {
+    syncBlockSelectionDomClasses(selectableBlocks(), null, false);
+    setBlockSelectMode(false);
+    setBlockSelectionRange(null);
+    setSelectableBlocks([]);
+  };
+
+  const enterBlockSelectMode = () => {
+    if (!showBlockSelectButton()) return;
+    window.getSelection()?.removeAllRanges();
+    setNativeSelection(null);
+    setAppearanceOpen(false);
+    setBreadcrumbOpen(false);
+    setTopBarHidden(false);
+    setBlockSelectionRange(null);
+    setBlockSelectMode(true);
+  };
+
+  const toggleBlockSelectMode = () => {
+    if (blockSelectMode()) {
+      exitBlockSelectMode();
+    } else {
+      enterBlockSelectMode();
+    }
+  };
+
+  const sendSelectionToOrca = (sel: {
+    text: string;
+    startLine: number | null;
+    endLine: number | null;
+  }) => {
+    const relPath = currentPath();
+    if (!relPath || !sel.text.trim()) return;
+    const snap = buildMobileSelectionSnapshot(relPath, sel, currentRawText());
+    orcaController.attachFromEditor(snap);
+    window.getSelection()?.removeAllRanges();
+    setNativeSelection(null);
+    if (blockSelectMode()) {
+      exitBlockSelectMode();
+    }
+    switchTab("chat");
+  };
 
   const applyTheme = (mode: ReaderThemeMode) => {
     const prefersDark = window.matchMedia(
@@ -283,6 +479,7 @@ export default function MobileReaderApp() {
 
       setAuthRequired(false);
       setWorkspace(init.workspace);
+      setOrcaEnabled(Boolean(transport.capabilities.orca));
       getNotistClient().setComponentsDir(
         init.workspace.settings.notistComponentsDir,
       );
@@ -322,6 +519,10 @@ export default function MobileReaderApp() {
     setBreadcrumbOpen(false);
     setAppearanceOpen(false);
     setTopBarHidden(false);
+    setNativeSelection(null);
+    if (blockSelectMode()) {
+      exitBlockSelectMode();
+    }
 
     if (relPath && relPath === prevPath) {
       if (options.anchor) {
@@ -412,6 +613,7 @@ export default function MobileReaderApp() {
 
     if (
       !currentPath() ||
+      blockSelectMode() ||
       drawerOpen() ||
       searchOpen() ||
       outlineOpen() ||
@@ -430,6 +632,135 @@ export default function MobileReaderApp() {
       setTopBarHidden(false);
     }
   };
+
+  // Fetch raw source text for lossless Mode A/B source-line slicing and sync active file to OrcaController
+  createEffect(
+    () => ({
+      enabled: orcaEnabled(),
+      ws: workspace(),
+      path: currentPath(),
+      kind: currentDocKind(),
+      tick: refreshTick(),
+    }),
+    ({ enabled, ws, path, kind }) => {
+      if (!enabled || !ws) return;
+      const seq = ++rawTextReqSeq;
+      setCurrentRawText(null);
+      orcaController.syncFromActiveEditor(buildMobileFileSnapshot(path, null));
+
+      if (!path || (kind !== "notist" && kind !== "code")) {
+        return;
+      }
+
+      void transport
+        .readFile(path)
+        .then((text) => {
+          if (seq !== rawTextReqSeq || currentPath() !== path) return;
+          setCurrentRawText(text);
+          orcaController.syncFromActiveEditor(
+            buildMobileFileSnapshot(path, text),
+          );
+        })
+        .catch(() => {
+          // Graceful fallback to DOM text when raw text is unavailable offline
+        });
+    },
+  );
+
+  // Mode B: collect selectable blocks, apply highlight classes, and capture tap hits cleanly
+  createEffect(
+    () => ({
+      active: blockSelectMode(),
+      rendered: contentRenderedTick(),
+      rawText: currentRawText(),
+      path: currentPath(),
+    }),
+    ({ active, rawText }) => {
+      if (!active || !articleHostEl) {
+        return;
+      }
+      const host = articleHostEl;
+      const blocks = collectSelectableBlocks(host, rawText);
+      setSelectableBlocks(blocks);
+      syncBlockSelectionDomClasses(blocks, blockSelectionRange(), true);
+
+      const handleCaptureClick = (event: MouseEvent) => {
+        const currentBlocks = selectableBlocks();
+        const composed =
+          typeof event.composedPath === "function"
+            ? event.composedPath()
+            : undefined;
+        const hit = hitTestSelectableBlock(
+          event.target,
+          composed,
+          currentBlocks,
+          host,
+        );
+        if (!hit) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setBlockSelectionRange((prev) => {
+          const nextRange = computeBlockSelectionTransition(prev, hit.index);
+          syncBlockSelectionDomClasses(currentBlocks, nextRange, true);
+          return nextRange;
+        });
+      };
+
+      host.addEventListener("click", handleCaptureClick, true);
+      return () => {
+        host.removeEventListener("click", handleCaptureClick, true);
+        syncBlockSelectionDomClasses(blocks, null, false);
+      };
+    },
+  );
+
+  // Keep DOM classes synced when block selection range is cleared externally
+  createEffect(
+    () => ({
+      active: blockSelectMode(),
+      range: blockSelectionRange(),
+      blocks: selectableBlocks(),
+    }),
+    ({ active, range, blocks }) => {
+      if (!active || blocks.length === 0) return;
+      syncBlockSelectionDomClasses(blocks, range, true);
+    },
+  );
+
+  // Mode A: track native text selection inside the reading container
+  createEffect(
+    () => ({
+      enabled: orcaEnabled(),
+      tab: activeTab(),
+      blockMode: blockSelectMode(),
+      path: currentPath(),
+    }),
+    ({ enabled, tab, blockMode, path }) => {
+      if (!enabled || tab !== "reader" || blockMode || !path) {
+        setNativeSelection(null);
+        return;
+      }
+
+      const syncNativeSelection = () => {
+        const container = articleHostEl ?? scrollEl;
+        if (!container) {
+          setNativeSelection(null);
+          return;
+        }
+        const sel = extractNativeTextSelection(
+          window.getSelection(),
+          container,
+          currentRawText(),
+        );
+        setNativeSelection(sel);
+      };
+
+      document.addEventListener("selectionchange", syncNativeSelection);
+      return () => {
+        document.removeEventListener("selectionchange", syncNativeSelection);
+      };
+    },
+  );
 
   // Keep server watched dirs synced for the currently viewed document's directory
   createEffect(
@@ -567,366 +898,576 @@ export default function MobileReaderApp() {
         />
       }
     >
-      <div class="mobile-shell">
-        <header
+      <div
+        class={{
+          "mobile-shell": true,
+          "has-bottom-tabs": showBottomTabBar(),
+        }}
+      >
+        <div
           class={{
-            "mobile-topbar": true,
-            "is-hidden": topBarHidden(),
+            "mobile-tab-panel": true,
+            "is-reader": true,
+            "is-hidden-tab": orcaEnabled() && activeTab() !== "reader",
           }}
         >
-          <div class="mobile-topbar-left">
-            <button
-              type="button"
-              class="mobile-icon-btn"
-              aria-label="打开目录抽屉"
-              onClick={() => {
-                setAppearanceOpen(false);
-                setBreadcrumbOpen(false);
-                setDrawerOpen(true);
-              }}
-            >
-              <MenuIcon />
-            </button>
-            <Show when={canGoBack()}>
-              <button
-                type="button"
-                class="mobile-icon-btn"
-                aria-label="返回上一页"
-                onClick={handleBack}
-              >
-                <BackArrowIcon />
-              </button>
-            </Show>
-          </div>
-
-          <button
-            type="button"
-            class="mobile-topbar-title-btn"
-            disabled={!currentPath()}
-            title={currentPath() ?? topbarTitle()}
-            onClick={() => {
-              if (!currentPath()) return;
-              setAppearanceOpen(false);
-              setBreadcrumbOpen((prev) => !prev);
+          <header
+            class={{
+              "mobile-topbar": true,
+              "is-hidden": topBarHidden(),
             }}
           >
-            <span class="mobile-topbar-title">{topbarTitle()}</span>
-            <Show when={showOfflineBadge()}>
-              <span class="mobile-offline-pill">离线缓存</span>
-            </Show>
-          </button>
-
-          <div class="mobile-topbar-right">
-            <button
-              type="button"
-              class="mobile-icon-btn"
-              aria-label="搜索"
-              onClick={() => {
-                setAppearanceOpen(false);
-                setBreadcrumbOpen(false);
-                setSearchOpen(true);
-              }}
-            >
-              <SearchIcon />
-            </button>
-
-            <Show when={showOutlineButton()}>
+            <div class="mobile-topbar-left">
               <button
                 type="button"
                 class="mobile-icon-btn"
-                aria-label="大纲"
+                aria-label="打开目录抽屉"
                 onClick={() => {
                   setAppearanceOpen(false);
                   setBreadcrumbOpen(false);
-                  setOutlineOpen(true);
+                  setDrawerOpen(true);
                 }}
               >
-                <OutlineRailIcon size={17} />
+                <MenuIcon />
               </button>
+              <Show when={canGoBack()}>
+                <button
+                  type="button"
+                  class="mobile-icon-btn"
+                  aria-label="返回上一页"
+                  onClick={handleBack}
+                >
+                  <BackArrowIcon />
+                </button>
+              </Show>
+            </div>
+
+            <button
+              type="button"
+              class="mobile-topbar-title-btn"
+              disabled={!currentPath()}
+              title={currentPath() ?? topbarTitle()}
+              onClick={() => {
+                if (!currentPath()) return;
+                setAppearanceOpen(false);
+                setBreadcrumbOpen((prev) => !prev);
+              }}
+            >
+              <span class="mobile-topbar-title">{topbarTitle()}</span>
+              <Show when={showOfflineBadge()}>
+                <span class="mobile-offline-pill">离线缓存</span>
+              </Show>
+            </button>
+
+            <div class="mobile-topbar-right">
+              <Show when={showBlockSelectButton()}>
+                <button
+                  type="button"
+                  class={{
+                    "mobile-icon-btn": true,
+                    "is-active": blockSelectMode(),
+                  }}
+                  aria-label="选块引用"
+                  aria-pressed={blockSelectMode() ? "true" : "false"}
+                  title={blockSelectMode() ? "退出选块模式" : "选块引用"}
+                  onClick={toggleBlockSelectMode}
+                >
+                  <BlockSelectIcon />
+                </button>
+              </Show>
+
+              <button
+                type="button"
+                class="mobile-icon-btn"
+                aria-label="搜索"
+                onClick={() => {
+                  setAppearanceOpen(false);
+                  setBreadcrumbOpen(false);
+                  setSearchOpen(true);
+                }}
+              >
+                <SearchIcon />
+              </button>
+
+              <Show when={showOutlineButton()}>
+                <button
+                  type="button"
+                  class="mobile-icon-btn"
+                  aria-label="大纲"
+                  onClick={() => {
+                    setAppearanceOpen(false);
+                    setBreadcrumbOpen(false);
+                    setOutlineOpen(true);
+                  }}
+                >
+                  <OutlineRailIcon size={17} />
+                </button>
+              </Show>
+
+              <button
+                type="button"
+                class={{
+                  "mobile-icon-btn": true,
+                  "is-active": appearanceOpen(),
+                }}
+                aria-label="外观与字号"
+                aria-expanded={appearanceOpen() ? "true" : "false"}
+                onClick={() => {
+                  setBreadcrumbOpen(false);
+                  setAppearanceOpen((prev) => !prev);
+                }}
+              >
+                <AppearanceIcon />
+              </button>
+            </div>
+          </header>
+
+          <Show when={breadcrumbOpen() && currentPath()}>
+            <div
+              class="mobile-breadcrumb-bar"
+              role="region"
+              aria-label="文件路径"
+            >
+              <button
+                type="button"
+                class="mobile-breadcrumb-seg"
+                onClick={() => openFile(null)}
+              >
+                {workspace()?.name || "Vault"}
+              </button>
+              <For each={breadcrumbSegments()}>
+                {(seg) => (
+                  <>
+                    <span class="mobile-breadcrumb-sep">/</span>
+                    <span
+                      class={{
+                        "mobile-breadcrumb-seg": true,
+                        "is-current": seg.isLast,
+                      }}
+                    >
+                      {seg.label}
+                    </span>
+                  </>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={appearanceOpen()}>
+            <div
+              class="mobile-popover-backdrop"
+              onClick={() => setAppearanceOpen(false)}
+            />
+            <div
+              class="mobile-appearance-popover"
+              role="dialog"
+              aria-label="主题与字号设置"
+            >
+              <div class="mobile-pref-group">
+                <span class="mobile-pref-label">主题</span>
+                <div class="mobile-segmented">
+                  {(
+                    [
+                      ["light", "浅色"],
+                      ["dark", "深色"],
+                      ["system", "跟随系统"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      type="button"
+                      class={{
+                        "mobile-seg-btn": true,
+                        "is-active": prefs().theme === value,
+                      }}
+                      onClick={() => updateTheme(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div class="mobile-pref-group">
+                <span class="mobile-pref-label">字号</span>
+                <div class="mobile-segmented">
+                  {(
+                    [
+                      ["sm", "小"],
+                      ["md", "中"],
+                      ["lg", "大"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      type="button"
+                      class={{
+                        "mobile-seg-btn": true,
+                        "is-active": prefs().fontSize === value,
+                      }}
+                      onClick={() => updateFontSize(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </Show>
+
+          <main
+            ref={(el) => {
+              scrollEl = el;
+            }}
+            class={{
+              "mobile-main": true,
+              "is-block-select": blockSelectMode(),
+              "is-fullbleed-viewer":
+                currentDocKind() !== null &&
+                currentDocKind() !== "notist" &&
+                currentDocKind() !== "code" &&
+                currentDocKind() !== "unsupported",
+            }}
+            onScroll={handleMainScroll}
+          >
+            <Show when={booting()}>
+              <div class="mobile-reader-status">正在连接 Vault…</div>
             </Show>
 
+            <Show when={!booting() && bootError()}>
+              {(err) => (
+                <div class="mobile-reader-error">
+                  <p class="mobile-reader-error-title">无法加载 Vault</p>
+                  <p class="mobile-reader-error-detail">{err()}</p>
+                  <button
+                    type="button"
+                    class="mobile-retry-btn"
+                    onClick={() => void bootstrapWorkspace()}
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
+            </Show>
+
+            <Show when={!booting() && !bootError() && workspace()}>
+              {(ws) => (
+                <Show
+                  when={currentPath()}
+                  fallback={
+                    <div class="mobile-home">
+                      <div class="mobile-home-hero">
+                        <h1 class="mobile-home-title">{ws().name}</h1>
+                        <p class="mobile-home-meta">
+                          只读阅读模式
+                          <Show when={allFiles().length > 0}>
+                            {" "}
+                            · {allFiles().length} 个文件
+                          </Show>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        class="mobile-home-search-trigger"
+                        onClick={() => setSearchOpen(true)}
+                      >
+                        <SearchIcon />
+                        <span>搜索文件名或 Vault 全文…</span>
+                      </button>
+
+                      <Show when={scopes().length > 0}>
+                        <section class="mobile-home-section">
+                          <div class="mobile-home-section-header">
+                            <h2 class="mobile-home-section-title">
+                              Scope 快捷入口
+                            </h2>
+                          </div>
+                          <div class="mobile-scope-grid">
+                            <For each={scopes()}>
+                              {(scope) => (
+                                <button
+                                  type="button"
+                                  class={{
+                                    "mobile-scope-card": true,
+                                    "is-active":
+                                      activeScopePath() === scope.path,
+                                  }}
+                                  onClick={() => {
+                                    setActiveScopePath(scope.path);
+                                    setDrawerOpen(true);
+                                  }}
+                                >
+                                  <span class="mobile-scope-card-name">
+                                    {scope.name}
+                                  </span>
+                                  <span class="mobile-scope-card-path">
+                                    {scope.path}
+                                  </span>
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </section>
+                      </Show>
+
+                      <section class="mobile-home-section">
+                        <div class="mobile-home-section-header">
+                          <h2 class="mobile-home-section-title">最近阅读</h2>
+                          <button
+                            type="button"
+                            class="mobile-home-browse-link"
+                            onClick={() => setDrawerOpen(true)}
+                          >
+                            浏览目录
+                          </button>
+                        </div>
+                        <Show
+                          when={recentReads().length > 0}
+                          fallback={
+                            <div class="mobile-home-empty">
+                              暂无阅读记录，可从左上角目录或上方搜索打开文档。
+                            </div>
+                          }
+                        >
+                          <div class="mobile-recent-list">
+                            <For each={recentReads()}>
+                              {(entry) => (
+                                <button
+                                  type="button"
+                                  class="mobile-recent-card"
+                                  onClick={() => openFile(entry.path)}
+                                >
+                                  <span
+                                    class="mobile-tree-icon"
+                                    aria-hidden="true"
+                                  >
+                                    {renderFileTypeIcon(entry.name)}
+                                  </span>
+                                  <span class="mobile-recent-info">
+                                    <span class="mobile-recent-name">
+                                      {entry.name}
+                                    </span>
+                                    <Show when={getParentDir(entry.path)}>
+                                      {(dir) => (
+                                        <span class="mobile-recent-dir">
+                                          {dir()}
+                                        </span>
+                                      )}
+                                    </Show>
+                                  </span>
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </section>
+                    </div>
+                  }
+                >
+                  {(relPath) => (
+                    <MobileDocumentView
+                      relPath={relPath()}
+                      vaultRoot={ws().rootPath}
+                      refreshTick={refreshTick()}
+                      pendingAnchor={pendingAnchor()}
+                      targetLine={targetLine()}
+                      onConsumeAnchor={() => setPendingAnchor(null)}
+                      onHeadingsChange={setHeadings}
+                      onNavigateLink={handleNavigateLink}
+                      onOpenLocation={(path, line) =>
+                        openFile(path, { line: line ?? null })
+                      }
+                      onAuthRequired={handleAuthRequired}
+                      onOfflineCacheState={setFromOfflineCache}
+                      getScrollContainer={() => scrollEl}
+                      onArticleHostRef={(el) => {
+                        articleHostEl = el;
+                      }}
+                      onContentRendered={() =>
+                        setContentRenderedTick((t) => t + 1)
+                      }
+                    />
+                  )}
+                </Show>
+              )}
+            </Show>
+          </main>
+        </div>
+
+        <Show when={orcaEnabled() && workspace()}>
+          {(ws) => (
+            <div
+              class={{
+                "mobile-tab-panel": true,
+                "is-chat": true,
+                "is-hidden-tab": activeTab() !== "chat",
+              }}
+            >
+              <MobileOrcaView
+                vaultRoot={ws().rootPath}
+                activeScopePath={activeScopePath()}
+                currentFilePath={currentPath()}
+                allFiles={allFiles()}
+                active={activeTab() === "chat"}
+                controller={orcaController}
+                onOpenDocument={(relPath, opts) => {
+                  switchTab("reader");
+                  openFile(relPath, {
+                    line: opts?.line ?? null,
+                    anchor: opts?.anchor ?? null,
+                  });
+                }}
+                onInputFocusChange={setChatInputFocused}
+                onScrollContainerRef={(el) => {
+                  chatScrollEl = el;
+                }}
+              />
+            </div>
+          )}
+        </Show>
+
+        <Show when={showNativeSelectionBar() && nativeSelection()}>
+          {(sel) => {
+            const lineLabel = () =>
+              formatLineRangeLabel(sel().startLine, sel().endLine);
+            return (
+              <div
+                class="mobile-selection-bar"
+                role="region"
+                aria-label="划选引用操作栏"
+              >
+                <div class="mobile-selection-summary">
+                  <span>已选 {sel().charCount} 字</span>
+                  <Show when={lineLabel()}>
+                    {(lbl) => (
+                      <span class="mobile-selection-lines">· {lbl()}</span>
+                    )}
+                  </Show>
+                </div>
+                <div class="mobile-selection-actions">
+                  <button
+                    type="button"
+                    class="mobile-selection-btn"
+                    onClick={() => {
+                      window.getSelection()?.removeAllRanges();
+                      setNativeSelection(null);
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="mobile-selection-btn is-primary"
+                    onClick={() => sendSelectionToOrca(sel())}
+                  >
+                    {askBotLabel()}
+                  </button>
+                </div>
+              </div>
+            );
+          }}
+        </Show>
+
+        <Show when={showBlockSelectBar()}>
+          <div
+            class="mobile-selection-bar is-block-mode"
+            role="region"
+            aria-label="选块引用操作栏"
+          >
+            <div class="mobile-selection-summary">
+              <Show
+                when={blockSelectionPayload()}
+                fallback={
+                  <span class="mobile-selection-hint">
+                    轻点选块，再点另一块连选区间
+                  </span>
+                }
+              >
+                {(payload) => {
+                  const lineLabel = () =>
+                    formatLineRangeLabel(
+                      payload().startLine,
+                      payload().endLine,
+                    );
+                  return (
+                    <>
+                      <span>已选 {payload().blockCount} 块</span>
+                      <Show when={lineLabel()}>
+                        {(lbl) => (
+                          <span class="mobile-selection-lines">· {lbl()}</span>
+                        )}
+                      </Show>
+                    </>
+                  );
+                }}
+              </Show>
+            </div>
+            <div class="mobile-selection-actions">
+              <Show when={blockSelectionRange() !== null}>
+                <button
+                  type="button"
+                  class="mobile-selection-btn"
+                  onClick={() => setBlockSelectionRange(null)}
+                >
+                  清空
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="mobile-selection-btn"
+                onClick={exitBlockSelectMode}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="mobile-selection-btn is-primary"
+                disabled={!blockSelectionPayload()}
+                onClick={() => {
+                  const payload = blockSelectionPayload();
+                  if (payload) {
+                    sendSelectionToOrca(payload);
+                  }
+                }}
+              >
+                {askBotLabel()}
+              </button>
+            </div>
+          </div>
+        </Show>
+
+        <Show when={showBottomTabBar()}>
+          <nav class="mobile-bottom-tabs" aria-label="主功能切换">
             <button
               type="button"
               class={{
-                "mobile-icon-btn": true,
-                "is-active": appearanceOpen(),
+                "mobile-bottom-tab": true,
+                "is-active": activeTab() === "reader",
               }}
-              aria-label="外观与字号"
-              aria-expanded={appearanceOpen() ? "true" : "false"}
-              onClick={() => {
-                setBreadcrumbOpen(false);
-                setAppearanceOpen((prev) => !prev);
-              }}
+              aria-current={activeTab() === "reader" ? "page" : undefined}
+              onClick={() => switchTab("reader")}
             >
-              <AppearanceIcon />
+              <ReaderTabIcon />
+              <span>阅读</span>
             </button>
-          </div>
-        </header>
-
-        <Show when={breadcrumbOpen() && currentPath()}>
-          <div
-            class="mobile-breadcrumb-bar"
-            role="region"
-            aria-label="文件路径"
-          >
             <button
               type="button"
-              class="mobile-breadcrumb-seg"
-              onClick={() => openFile(null)}
+              class={{
+                "mobile-bottom-tab": true,
+                "is-active": activeTab() === "chat",
+              }}
+              aria-current={activeTab() === "chat" ? "page" : undefined}
+              onClick={() => switchTab("chat")}
             >
-              {workspace()?.name || "Vault"}
+              <span class="mobile-bottom-tab-icon-wrap">
+                <ChatTabIcon />
+                <Show when={orcaController.working()}>
+                  <span class="mobile-bottom-tab-pulse" aria-hidden="true" />
+                </Show>
+              </span>
+              <span>对话</span>
             </button>
-            <For each={breadcrumbSegments()}>
-              {(seg) => (
-                <>
-                  <span class="mobile-breadcrumb-sep">/</span>
-                  <span
-                    class={{
-                      "mobile-breadcrumb-seg": true,
-                      "is-current": seg.isLast,
-                    }}
-                  >
-                    {seg.label}
-                  </span>
-                </>
-              )}
-            </For>
-          </div>
+          </nav>
         </Show>
-
-        <Show when={appearanceOpen()}>
-          <div
-            class="mobile-popover-backdrop"
-            onClick={() => setAppearanceOpen(false)}
-          />
-          <div
-            class="mobile-appearance-popover"
-            role="dialog"
-            aria-label="主题与字号设置"
-          >
-            <div class="mobile-pref-group">
-              <span class="mobile-pref-label">主题</span>
-              <div class="mobile-segmented">
-                {(
-                  [
-                    ["light", "浅色"],
-                    ["dark", "深色"],
-                    ["system", "跟随系统"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    type="button"
-                    class={{
-                      "mobile-seg-btn": true,
-                      "is-active": prefs().theme === value,
-                    }}
-                    onClick={() => updateTheme(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div class="mobile-pref-group">
-              <span class="mobile-pref-label">字号</span>
-              <div class="mobile-segmented">
-                {(
-                  [
-                    ["sm", "小"],
-                    ["md", "中"],
-                    ["lg", "大"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    type="button"
-                    class={{
-                      "mobile-seg-btn": true,
-                      "is-active": prefs().fontSize === value,
-                    }}
-                    onClick={() => updateFontSize(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </Show>
-
-        <main
-          ref={(el) => {
-            scrollEl = el;
-          }}
-          class={{
-            "mobile-main": true,
-            "is-fullbleed-viewer":
-              currentDocKind() !== null &&
-              currentDocKind() !== "notist" &&
-              currentDocKind() !== "code" &&
-              currentDocKind() !== "unsupported",
-          }}
-          onScroll={handleMainScroll}
-        >
-          <Show when={booting()}>
-            <div class="mobile-reader-status">正在连接 Vault…</div>
-          </Show>
-
-          <Show when={!booting() && bootError()}>
-            {(err) => (
-              <div class="mobile-reader-error">
-                <p class="mobile-reader-error-title">无法加载 Vault</p>
-                <p class="mobile-reader-error-detail">{err()}</p>
-                <button
-                  type="button"
-                  class="mobile-retry-btn"
-                  onClick={() => void bootstrapWorkspace()}
-                >
-                  重试
-                </button>
-              </div>
-            )}
-          </Show>
-
-          <Show when={!booting() && !bootError() && workspace()}>
-            {(ws) => (
-              <Show
-                when={currentPath()}
-                fallback={
-                  <div class="mobile-home">
-                    <div class="mobile-home-hero">
-                      <h1 class="mobile-home-title">{ws().name}</h1>
-                      <p class="mobile-home-meta">
-                        只读阅读模式
-                        <Show when={allFiles().length > 0}>
-                          {" "}
-                          · {allFiles().length} 个文件
-                        </Show>
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      class="mobile-home-search-trigger"
-                      onClick={() => setSearchOpen(true)}
-                    >
-                      <SearchIcon />
-                      <span>搜索文件名或 Vault 全文…</span>
-                    </button>
-
-                    <Show when={scopes().length > 0}>
-                      <section class="mobile-home-section">
-                        <div class="mobile-home-section-header">
-                          <h2 class="mobile-home-section-title">
-                            Scope 快捷入口
-                          </h2>
-                        </div>
-                        <div class="mobile-scope-grid">
-                          <For each={scopes()}>
-                            {(scope) => (
-                              <button
-                                type="button"
-                                class={{
-                                  "mobile-scope-card": true,
-                                  "is-active": activeScopePath() === scope.path,
-                                }}
-                                onClick={() => {
-                                  setActiveScopePath(scope.path);
-                                  setDrawerOpen(true);
-                                }}
-                              >
-                                <span class="mobile-scope-card-name">
-                                  {scope.name}
-                                </span>
-                                <span class="mobile-scope-card-path">
-                                  {scope.path}
-                                </span>
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </section>
-                    </Show>
-
-                    <section class="mobile-home-section">
-                      <div class="mobile-home-section-header">
-                        <h2 class="mobile-home-section-title">最近阅读</h2>
-                        <button
-                          type="button"
-                          class="mobile-home-browse-link"
-                          onClick={() => setDrawerOpen(true)}
-                        >
-                          浏览目录
-                        </button>
-                      </div>
-                      <Show
-                        when={recentReads().length > 0}
-                        fallback={
-                          <div class="mobile-home-empty">
-                            暂无阅读记录，可从左上角目录或上方搜索打开文档。
-                          </div>
-                        }
-                      >
-                        <div class="mobile-recent-list">
-                          <For each={recentReads()}>
-                            {(entry) => (
-                              <button
-                                type="button"
-                                class="mobile-recent-card"
-                                onClick={() => openFile(entry.path)}
-                              >
-                                <span
-                                  class="mobile-tree-icon"
-                                  aria-hidden="true"
-                                >
-                                  {renderFileTypeIcon(entry.name)}
-                                </span>
-                                <span class="mobile-recent-info">
-                                  <span class="mobile-recent-name">
-                                    {entry.name}
-                                  </span>
-                                  <Show when={getParentDir(entry.path)}>
-                                    {(dir) => (
-                                      <span class="mobile-recent-dir">
-                                        {dir()}
-                                      </span>
-                                    )}
-                                  </Show>
-                                </span>
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    </section>
-                  </div>
-                }
-              >
-                {(relPath) => (
-                  <MobileDocumentView
-                    relPath={relPath()}
-                    vaultRoot={ws().rootPath}
-                    refreshTick={refreshTick()}
-                    pendingAnchor={pendingAnchor()}
-                    targetLine={targetLine()}
-                    onConsumeAnchor={() => setPendingAnchor(null)}
-                    onHeadingsChange={setHeadings}
-                    onNavigateLink={handleNavigateLink}
-                    onOpenLocation={(path, line) =>
-                      openFile(path, { line: line ?? null })
-                    }
-                    onAuthRequired={handleAuthRequired}
-                    onOfflineCacheState={setFromOfflineCache}
-                    getScrollContainer={() => scrollEl}
-                    onArticleHostRef={(el) => {
-                      articleHostEl = el;
-                    }}
-                  />
-                )}
-              </Show>
-            )}
-          </Show>
-        </main>
 
         <MobileDrawer
           open={drawerOpen()}

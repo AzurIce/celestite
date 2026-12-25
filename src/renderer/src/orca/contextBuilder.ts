@@ -185,9 +185,11 @@ export function createAutoSelectionChipFromEditor(
   const combinedText = nonEmpty.map((s) => s.text).join("\n---\n");
   const fileName = basenameOf(snapshot.relPath);
   const rangeLabel =
-    first.startLine === last.endLine
-      ? `L${first.startLine}`
-      : `L${first.startLine}-${last.endLine}`;
+    first.startLine > 0 && last.endLine > 0
+      ? first.startLine === last.endLine
+        ? `L${first.startLine}`
+        : `L${first.startLine}-${last.endLine}`
+      : "selection";
   const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
   const sig = computeSelectionSignature(snapshot) ?? undefined;
   return {
@@ -227,9 +229,11 @@ export function createChipsFromEditor(
       const last = nonEmpty[nonEmpty.length - 1]!;
       const combinedText = nonEmpty.map((s) => s.text).join("\n---\n");
       const rangeLabel =
-        first.startLine === last.endLine
-          ? `L${first.startLine}`
-          : `L${first.startLine}-${last.endLine}`;
+        first.startLine > 0 && last.endLine > 0
+          ? first.startLine === last.endLine
+            ? `L${first.startLine}`
+            : `L${first.startLine}-${last.endLine}`
+          : "selection";
       const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
       chips.push({
         id: `sel:${snapshot.relPath}:${first.startLine}:${last.endLine}`,
@@ -464,12 +468,18 @@ export function buildPushContextHeader(
       options.maxSelectionLines,
       options.maxSelectionBytes,
     );
-    const rangeTag =
-      selChip.startLine === selChip.endLine
+    const hasValidLines = selChip.startLine > 0 && selChip.endLine > 0;
+    const rangeTag = hasValidLines
+      ? selChip.startLine === selChip.endLine
         ? `L${selChip.startLine}`
-        : `L${selChip.startLine}-L${selChip.endLine}`;
+        : `L${selChip.startLine}-L${selChip.endLine}`
+      : "";
     const langFence = selChip.language ?? "";
-    lines.push(`selection (${rangeTag}, ${selChip.charCount} chars):`);
+    lines.push(
+      rangeTag
+        ? `selection (${rangeTag}, ${selChip.charCount} chars):`
+        : `selection (${selChip.charCount} chars):`,
+    );
     lines.push(`\`\`\`${langFence}`);
     lines.push(truncated.text);
     if (truncated.truncated) {

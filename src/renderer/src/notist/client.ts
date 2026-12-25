@@ -457,6 +457,13 @@ export class NotistClient {
   }
 
   supportsRenderDocument(): boolean {
+    const transport = getTransport();
+    if (
+      transport.capabilities.notistRender &&
+      typeof transport.renderNotistDocument === "function"
+    ) {
+      return true;
+    }
     return Boolean(this.getLivePreviewCaps()?.renderDocument);
   }
 

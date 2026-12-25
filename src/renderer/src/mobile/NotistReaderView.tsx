@@ -23,6 +23,7 @@ export interface NotistReaderViewProps {
   onOfflineCacheState?: (fromCache: boolean) => void;
   getScrollContainer: () => HTMLElement | undefined;
   onHostRef?: (el: HTMLDivElement) => void;
+  onContentRendered?: () => void;
 }
 
 interface RenderedState {
@@ -106,11 +107,13 @@ export function NotistReaderView(props: NotistReaderViewProps) {
           if (transport.renderNotistDocument) {
             const raw = await transport.renderNotistDocument(relPath, {
               mathMode: "raw",
+              sourceMap: true,
             });
             res = await notistClient.prepareRenderedDocument(raw);
           } else {
             res = await notistClient.renderDocument(vaultRoot, relPath, {
               mathMode: "raw",
+              sourceMap: true,
             });
           }
 
@@ -138,6 +141,7 @@ export function NotistReaderView(props: NotistReaderViewProps) {
               props.onHeadingsChange(headings);
               props.onOfflineCacheState?.(false);
               restoreScrollIfNeeded();
+              queueMicrotask(() => props.onContentRendered?.());
               void putCachedRenderedDoc({
                 path: relPath,
                 html: cleanHtml,
@@ -180,6 +184,7 @@ export function NotistReaderView(props: NotistReaderViewProps) {
           setError(null);
           props.onHeadingsChange(fb.headings);
           restoreScrollIfNeeded();
+          queueMicrotask(() => props.onContentRendered?.());
           void putCachedRenderedDoc({
             path: relPath,
             html: cleanHtml,
@@ -212,6 +217,7 @@ export function NotistReaderView(props: NotistReaderViewProps) {
           props.onHeadingsChange(cached.headings);
           props.onOfflineCacheState?.(true);
           restoreScrollIfNeeded();
+          queueMicrotask(() => props.onContentRendered?.());
           return;
         }
 

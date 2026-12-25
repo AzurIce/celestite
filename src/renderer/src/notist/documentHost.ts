@@ -1,7 +1,7 @@
-import { isMermaidInfoString } from "../editors/cm/mermaidBlocks";
 import {
   getCachedMermaidSvg,
   getCurrentMermaidTheme,
+  isMermaidInfoString,
   renderMermaidDiagram,
   subscribeMermaidTheme,
   type MermaidRenderResult,
@@ -407,6 +407,20 @@ export function enhanceNotistDom(
   }
 
   // 1. Wrap bare tables so wide GFM tables scroll horizontally without overflowing container
+  const copySourceMapAttrs = (from: Element, to: Element) => {
+    for (const attr of [
+      "data-notist-line",
+      "data-notist-line-end",
+      "data-notist-start",
+      "data-notist-end",
+    ]) {
+      const val = from.getAttribute(attr);
+      if (val !== null) {
+        to.setAttribute(attr, val);
+      }
+    }
+  };
+
   for (const table of Array.from(container.querySelectorAll("table"))) {
     if (
       table.parentElement?.classList.contains("orca-notist-table-wrap") ||
@@ -416,6 +430,7 @@ export function enhanceNotistDom(
     }
     const wrap = doc.createElement("div");
     wrap.className = "orca-notist-table-wrap notist-doc-table-wrap";
+    copySourceMapAttrs(table, wrap);
     table.parentNode?.insertBefore(wrap, table);
     wrap.appendChild(table);
   }
@@ -435,6 +450,7 @@ export function enhanceNotistDom(
     const wrapper = doc.createElement("div");
     wrapper.className =
       "orca-md-code-block orca-notist-code-block notist-doc-code-block";
+    copySourceMapAttrs(pre, wrapper);
 
     const header = doc.createElement("div");
     header.className = "orca-md-code-header notist-doc-code-header";
@@ -474,6 +490,7 @@ export function enhanceNotistDom(
       const card = doc.createElement("div");
       card.className = "orca-notist-mermaid notist-doc-mermaid";
       card.setAttribute("data-orca-mermaid", "true");
+      copySourceMapAttrs(pre, card);
 
       const header = doc.createElement("div");
       header.className = "orca-md-code-header notist-doc-code-header";

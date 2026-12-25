@@ -54,6 +54,7 @@ export interface MobileDocumentViewProps {
   onOfflineCacheState?: (fromCache: boolean) => void;
   getScrollContainer: () => HTMLElement | undefined;
   onArticleHostRef?: (el: HTMLDivElement) => void;
+  onContentRendered?: () => void;
 }
 
 /**
@@ -219,6 +220,7 @@ export function MobileDocumentView(props: MobileDocumentViewProps) {
               onOfflineCacheState={props.onOfflineCacheState}
               getScrollContainer={props.getScrollContainer}
               onHostRef={props.onArticleHostRef}
+              onContentRendered={props.onContentRendered}
             />
           );
         }
@@ -230,6 +232,8 @@ export function MobileDocumentView(props: MobileDocumentViewProps) {
               refreshTick={props.refreshTick}
               targetLine={props.targetLine}
               onAuthRequired={props.onAuthRequired}
+              onHostRef={props.onArticleHostRef}
+              onContentRendered={props.onContentRendered}
             />
           );
         }

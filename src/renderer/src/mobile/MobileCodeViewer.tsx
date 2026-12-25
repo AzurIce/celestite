@@ -8,6 +8,8 @@ export interface MobileCodeViewerProps {
   refreshTick: number;
   targetLine?: number | null;
   onAuthRequired: () => void;
+  onHostRef?: (el: HTMLDivElement) => void;
+  onContentRendered?: () => void;
 }
 
 const MAX_DISPLAY_CHARS = 512_000;
@@ -42,6 +44,7 @@ export function MobileCodeViewer(props: MobileCodeViewerProps) {
             setContent(text);
           }
           setLoading(false);
+          queueMicrotask(() => props.onContentRendered?.());
         })
         .catch((err) => {
           if (seq !== reqSeq) return;
@@ -51,6 +54,7 @@ export function MobileCodeViewer(props: MobileCodeViewerProps) {
           }
           setError(err instanceof Error ? err.message : "无法读取文件内容");
           setLoading(false);
+          queueMicrotask(() => props.onContentRendered?.());
         });
     },
   );
@@ -134,6 +138,7 @@ export function MobileCodeViewer(props: MobileCodeViewerProps) {
         <div
           ref={(el) => {
             scrollEl = el;
+            props.onHostRef?.(el);
           }}
           class={{ "mobile-code-body": true, "is-wrap": wrap() }}
         >

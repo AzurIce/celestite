@@ -6,16 +6,26 @@ import {
 } from "node:http";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LspManager } from "../core/lsp";
+import {
+  DEFAULT_HTTP_ATTACHMENT_URL_PREFIX,
+  OrcaBridgeError,
+  OrcaBridgeService,
+  resolveOrcaAttachmentExtension,
+  resolveSafeOrcaAttachmentPath,
+} from "../core/orcaBridge";
+import { isValidCardId, OrcaCardStore } from "../core/orcaCardStore";
 import {
   EMPTY_GIT_STATUS,
   ForbiddenPathError,
   getMimeType,
   handleWorkspaceAssetRequest,
   ReadOnlyWorkspaceError,
+  streamLocalFileResponse,
   WorkspaceCore,
 } from "../core/workspaceCore";
 import {
@@ -29,6 +39,11 @@ import {
 } from "../shared/ipc";
 import type { LspServerStatus } from "../shared/lsp";
 import {
+  MAX_ORCA_ATTACHMENT_BYTES,
+  type OrcaNotistCardRecord,
+  type OrcaSessionRecord,
+} from "../shared/orca";
+import {
   renderLoginPageHtml,
   ServerAuthManager,
   type AuthConfig,
@@ -37,6 +52,17 @@ import { SseHub } from "./sseHub";
 
 const VIRTUAL_VAULT_ROOT = "/vault";
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024;
+const MAX_JSON_ATTACHMENT_BODY_BYTES = Math.ceil(
+  MAX_ORCA_ATTACHMENT_BYTES * 1.4,
+);
+
+class PayloadTooLargeError extends Error {
+  readonly statusCode = 413;
+  constructor(message = "Request body too large") {
+    super(message);
+    this.name = "PayloadTooLargeError";
+  }
+}
 
 const READ_ONLY_LSP_METHODS = new Set([
   "notist/renderDocument",
@@ -58,12 +84,17 @@ export interface CelestiteServerOptions {
   port?: number;
   readOnly?: boolean;
   enableGit?: boolean;
+  enableOrca?: boolean;
   disableDirenv?: boolean;
   notistBin?: string;
   allowedLspServers?: readonly string[];
   prewarmNotist?: boolean;
   webRoot?: string;
   dataDir?: string;
+  /** Optional injected OrcaBridgeService (used in tests when enableOrca is true) */
+  orcaBridge?: OrcaBridgeService;
+  /** Optional injected OrcaCardStore (used in tests when enableOrca is true) */
+  orcaCardStore?: OrcaCardStore;
   auth: AuthConfig;
 }
 
@@ -77,6 +108,8 @@ export interface RunningCelestiteServer {
   workspace: WorkspaceCore;
   lspManager: LspManager;
   sseHub: SseHub;
+  orcaBridge?: OrcaBridgeService;
+  orcaCardStore?: OrcaCardStore;
   close: () => Promise<void>;
 }
 
@@ -128,27 +161,52 @@ function sendText(
   res.end(text);
 }
 
-async function readJsonBody(
+async function readRawBody(
   req: IncomingMessage,
-): Promise<Record<string, unknown>> {
+  maxBytes: number,
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf =
       typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
     total += buf.length;
-    if (total > MAX_JSON_BODY_BYTES) {
-      throw new Error("Request body too large");
+    if (total > maxBytes) {
+      throw new PayloadTooLargeError("Request body too large");
     }
     chunks.push(buf);
   }
-  if (total === 0) return {};
-  const raw = Buffer.concat(chunks).toString("utf8");
+  return total === 0 ? Buffer.alloc(0) : Buffer.concat(chunks);
+}
+
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  const buf = await readRawBody(req, maxBytes);
+  if (buf.length === 0) return {};
+  const raw = buf.toString("utf8");
   const parsed = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Expected JSON object");
   }
   return parsed as Record<string, unknown>;
+}
+
+function rewriteVirtualVaultInOutgoingPrompt(
+  text: string,
+  rootRealPath: string,
+): string {
+  if (!text.startsWith("[Celestite Context]\n")) return text;
+  const endMarker = "\n\n";
+  const headerEnd = text.indexOf(endMarker);
+  const head = headerEnd === -1 ? text : text.slice(0, headerEnd);
+  const tail = headerEnd === -1 ? "" : text.slice(headerEnd);
+  const rewrittenHead = head.replace(
+    /^(vault:\s+)\/vault(\b|$)/m,
+    `$1${rootRealPath}$2`,
+  );
+  return `${rewrittenHead}${tail}`;
 }
 
 async function pipeWebResponse(
@@ -397,7 +455,10 @@ export async function startCelestiteServer(
   const port = options.port ?? 4711;
   const readOnly = options.readOnly ?? true;
   const enableGit = options.enableGit ?? false;
+  const enableOrca = options.enableOrca ?? false;
   const webRoot = options.webRoot ?? resolveDefaultWebRoot();
+  const effectiveDataDir =
+    options.dataDir ?? join(homedir(), ".local", "share", "celestite-server");
 
   const auth = new ServerAuthManager({
     ...options.auth,
@@ -462,12 +523,59 @@ export async function startCelestiteServer(
   }
 
   const rootRealPath = workspace.getRootPath()!;
+
+  const sanitizeSessionForHttp = (
+    rec: OrcaSessionRecord,
+  ): OrcaSessionRecord => ({
+    ...rec,
+    vaultRoot:
+      rec.vaultRoot === rootRealPath ? VIRTUAL_VAULT_ROOT : rec.vaultRoot,
+  });
+
+  const sanitizeCardForHttp = (
+    card: OrcaNotistCardRecord,
+  ): OrcaNotistCardRecord => ({
+    ...card,
+    vaultRoot:
+      card.vaultRoot === rootRealPath ? VIRTUAL_VAULT_ROOT : card.vaultRoot,
+  });
+
+  const resolveVaultRootParam = (raw: string | null | undefined): string => {
+    const trimmed = raw?.trim() ?? "";
+    if (!trimmed || trimmed === VIRTUAL_VAULT_ROOT) {
+      return rootRealPath;
+    }
+    return trimmed;
+  };
+
+  let orcaBridge: OrcaBridgeService | undefined;
+  let orcaCardStore: OrcaCardStore | undefined;
+  if (enableOrca) {
+    orcaBridge =
+      options.orcaBridge ??
+      new OrcaBridgeService({
+        dataDir: effectiveDataDir,
+        attachmentUrlPrefix: DEFAULT_HTTP_ATTACHMENT_URL_PREFIX,
+      });
+    orcaBridge.setTurnUpdateEmitter((event) => {
+      sseHub.broadcastOrcaTurnUpdate(event);
+    });
+
+    orcaCardStore =
+      options.orcaCardStore ??
+      new OrcaCardStore(join(effectiveDataDir, "orca-cards"));
+    orcaCardStore.setCardCreatedListener((card) => {
+      sseHub.broadcastOrcaCardCreated(sanitizeCardForHttp(card));
+    });
+  }
+
   const capabilities = createWebCapabilities({
     readOnly,
     git: enableGit,
     notistRender: true,
     lspFull: false,
     search: true,
+    orca: enableOrca,
   });
 
   if (options.prewarmNotist !== false) {
@@ -1033,6 +1141,303 @@ export async function startCelestiteServer(
         return;
       }
 
+      if (pathname === "/api/orca" || pathname.startsWith("/api/orca/")) {
+        if (!enableOrca || !orcaBridge || !orcaCardStore) {
+          sendJson(res, 403, {
+            error:
+              "Orca integration is disabled on this server (start with --enable-orca)",
+          });
+          return;
+        }
+
+        if (pathname === "/api/orca/status" && method === "GET") {
+          const status = await orcaBridge.getStatus();
+          sendJson(res, 200, status);
+          return;
+        }
+
+        if (pathname === "/api/orca/bot" && method === "GET") {
+          const botName =
+            url.searchParams.get("name") ??
+            url.searchParams.get("bot") ??
+            "Life";
+          const resolved = await orcaBridge.resolveBot(botName);
+          sendJson(res, 200, resolved);
+          return;
+        }
+
+        if (pathname === "/api/orca/bot-chats" && method === "GET") {
+          const botName =
+            url.searchParams.get("bot") ??
+            url.searchParams.get("name") ??
+            "Life";
+          const chats = await orcaBridge.listBotChats(botName);
+          sendJson(res, 200, chats);
+          return;
+        }
+
+        if (pathname === "/api/orca/sessions" && method === "GET") {
+          const botName = url.searchParams.get("bot") ?? "Life";
+          const vRoot = resolveVaultRootParam(
+            url.searchParams.get("vaultRoot"),
+          );
+          const list = await orcaBridge.listSessions(botName, vRoot);
+          sendJson(res, 200, list.map(sanitizeSessionForHttp));
+          return;
+        }
+
+        if (pathname === "/api/orca/sessions" && method === "POST") {
+          const body = await readJsonBody(req);
+          const botName =
+            typeof body.botName === "string" && body.botName.trim()
+              ? body.botName.trim()
+              : "Life";
+          const vRoot = resolveVaultRootParam(
+            typeof body.vaultRoot === "string" ? body.vaultRoot : undefined,
+          );
+          const title =
+            typeof body.title === "string" && body.title.trim()
+              ? body.title.trim()
+              : undefined;
+          const created = await orcaBridge.createSession(botName, vRoot, title);
+          sendJson(res, 200, sanitizeSessionForHttp(created));
+          return;
+        }
+
+        if (pathname === "/api/orca/last-session" && method === "GET") {
+          const botName = url.searchParams.get("bot") ?? "Life";
+          const vRoot = resolveVaultRootParam(
+            url.searchParams.get("vaultRoot"),
+          );
+          const sessionId = await orcaBridge.getLastSelectedSession(
+            botName,
+            vRoot,
+          );
+          sendJson(res, 200, { sessionId });
+          return;
+        }
+
+        if (pathname === "/api/orca/last-session" && method === "POST") {
+          const body = await readJsonBody(req);
+          const botName =
+            typeof body.botName === "string" && body.botName.trim()
+              ? body.botName.trim()
+              : "Life";
+          const vRoot = resolveVaultRootParam(
+            typeof body.vaultRoot === "string" ? body.vaultRoot : undefined,
+          );
+          const sessionId =
+            typeof body.sessionId === "string" ? body.sessionId : null;
+          await orcaBridge.setLastSelectedSession(botName, vRoot, sessionId);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (pathname.startsWith("/api/orca/sessions/")) {
+          const rest = pathname.slice("/api/orca/sessions/".length);
+          const parts = rest.split("/");
+          let sessionId: string;
+          try {
+            sessionId = decodeURIComponent(parts[0] ?? "").trim();
+          } catch {
+            sendJson(res, 400, { error: "Invalid session ID" });
+            return;
+          }
+          if (!sessionId) {
+            sendJson(res, 400, { error: "Missing session ID" });
+            return;
+          }
+
+          if (parts.length === 1 && method === "DELETE") {
+            await orcaBridge.deleteLocalSession(sessionId);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+
+          if (
+            parts.length === 2 &&
+            parts[1] === "messages" &&
+            method === "GET"
+          ) {
+            const limitRaw = url.searchParams.get("limit");
+            const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined;
+            const snapshot = await orcaBridge.readSession(
+              sessionId,
+              limit && Number.isFinite(limit) ? limit : undefined,
+            );
+            sendJson(res, 200, snapshot);
+            return;
+          }
+
+          if (
+            parts.length === 2 &&
+            parts[1] === "messages" &&
+            method === "POST"
+          ) {
+            const body = await readJsonBody(req);
+            const rawText = typeof body.text === "string" ? body.text : "";
+            if (!rawText.trim()) {
+              sendJson(res, 400, { error: "Message text is required" });
+              return;
+            }
+            const outgoingText = rewriteVirtualVaultInOutgoingPrompt(
+              rawText,
+              rootRealPath,
+            );
+            const result = await orcaBridge.sendMessage(
+              sessionId,
+              outgoingText,
+              {
+                now: Boolean(body.now),
+                ...(typeof body.botName === "string" && body.botName.trim()
+                  ? { botName: body.botName.trim() }
+                  : {}),
+                ...(body.ensureOpen !== undefined
+                  ? { ensureOpen: Boolean(body.ensureOpen) }
+                  : {}),
+              },
+            );
+            sendJson(res, 200, result);
+            return;
+          }
+
+          if (
+            parts.length === 2 &&
+            parts[1] === "ensure-open" &&
+            method === "POST"
+          ) {
+            const body = await readJsonBody(req);
+            const botName =
+              typeof body.botName === "string" && body.botName.trim()
+                ? body.botName.trim()
+                : "Life";
+            await orcaBridge.ensureChatOpen(botName, sessionId);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+        }
+
+        if (pathname === "/api/orca/attachments" && method === "POST") {
+          const contentType = (req.headers["content-type"] ?? "").toLowerCase();
+          let mime = "";
+          let name: string | undefined;
+          let bytes: Uint8Array;
+
+          if (contentType.startsWith("application/json")) {
+            const body = await readJsonBody(
+              req,
+              MAX_JSON_ATTACHMENT_BODY_BYTES,
+            );
+            mime = typeof body.mime === "string" ? body.mime : "";
+            name = typeof body.name === "string" ? body.name : undefined;
+            const b64 = typeof body.base64 === "string" ? body.base64 : "";
+            if (!b64) {
+              sendJson(res, 400, { error: "Missing image payload" });
+              return;
+            }
+            const buf = Buffer.from(b64, "base64");
+            if (buf.byteLength > MAX_ORCA_ATTACHMENT_BYTES) {
+              sendJson(res, 413, {
+                error: `Image attachment exceeds ${Math.round(MAX_ORCA_ATTACHMENT_BYTES / (1024 * 1024))}MB limit`,
+              });
+              return;
+            }
+            bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          } else {
+            mime = contentType.split(";")[0]?.trim() ?? "";
+            const headerName = req.headers["x-filename"];
+            const rawName =
+              typeof headerName === "string"
+                ? headerName
+                : (url.searchParams.get("name") ?? undefined);
+            if (rawName) {
+              try {
+                name = decodeURIComponent(rawName);
+              } catch {
+                name = rawName;
+              }
+            }
+            const buf = await readRawBody(req, MAX_ORCA_ATTACHMENT_BYTES);
+            bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          }
+
+          if (bytes.byteLength === 0) {
+            sendJson(res, 400, { error: "Image attachment is empty" });
+            return;
+          }
+          if (!resolveOrcaAttachmentExtension(mime, name)) {
+            sendJson(res, 400, {
+              error:
+                "Unsupported image format (supported: PNG, JPEG, WebP, GIF)",
+            });
+            return;
+          }
+          const saved = await orcaBridge.saveAttachment({ mime, name, bytes });
+          sendJson(res, 200, saved);
+          return;
+        }
+
+        if (
+          pathname.startsWith("/api/orca/attachments/") &&
+          (method === "GET" || method === "HEAD")
+        ) {
+          const rawFile = pathname.slice("/api/orca/attachments/".length);
+          const safePath = resolveSafeOrcaAttachmentPath(
+            orcaBridge.getAttachmentsDir(),
+            rawFile,
+          );
+          if (!safePath) {
+            sendJson(res, 403, { error: "Forbidden attachment path" });
+            return;
+          }
+          const rangeHeader =
+            typeof req.headers.range === "string" ? req.headers.range : null;
+          const webRes = await streamLocalFileResponse(
+            safePath,
+            method,
+            rangeHeader,
+          );
+          await pipeWebResponse(webRes, res);
+          return;
+        }
+
+        if (pathname === "/api/orca/cards" && method === "GET") {
+          const rawVault = url.searchParams.get("vaultRoot");
+          const sessionId = url.searchParams.get("sessionId") ?? undefined;
+          const cards = await orcaCardStore.listCards({
+            ...(rawVault ? { vaultRoot: resolveVaultRootParam(rawVault) } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          });
+          sendJson(res, 200, cards.map(sanitizeCardForHttp));
+          return;
+        }
+
+        if (pathname.startsWith("/api/orca/cards/") && method === "GET") {
+          const rawCardId = pathname.slice("/api/orca/cards/".length);
+          let cardId: string;
+          try {
+            cardId = decodeURIComponent(rawCardId).trim();
+          } catch {
+            sendJson(res, 400, { error: "Invalid cardId" });
+            return;
+          }
+          if (!isValidCardId(cardId)) {
+            sendJson(res, 400, { error: "Invalid cardId" });
+            return;
+          }
+          const card = await orcaCardStore.getCard(cardId);
+          if (!card) {
+            sendJson(res, 404, { error: "Card not found" });
+            return;
+          }
+          sendJson(res, 200, sanitizeCardForHttp(card));
+          return;
+        }
+
+        sendJson(res, 404, { error: "Orca API route not found" });
+        return;
+      }
+
       if (pathname.startsWith("/api/")) {
         sendJson(res, 404, { error: "API route not found" });
         return;
@@ -1048,9 +1453,20 @@ export async function startCelestiteServer(
     } catch (err) {
       if (
         err instanceof ForbiddenPathError ||
-        err instanceof ReadOnlyWorkspaceError
+        err instanceof ReadOnlyWorkspaceError ||
+        err instanceof PayloadTooLargeError
       ) {
         sendJson(res, err.statusCode, { error: err.message });
+        return;
+      }
+      if (err instanceof OrcaBridgeError) {
+        const statusCode =
+          err.kind === "offline"
+            ? 503
+            : err.kind === "chat_unavailable"
+              ? 404
+              : 502;
+        sendJson(res, statusCode, { error: err.message, kind: err.kind });
         return;
       }
       const code =
@@ -1107,6 +1523,7 @@ export async function startCelestiteServer(
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    orcaBridge?.dispose();
     sseHub.dispose();
     workspace.dispose();
     lspManager.dispose();
@@ -1125,6 +1542,8 @@ export async function startCelestiteServer(
     workspace,
     lspManager,
     sseHub,
+    ...(orcaBridge ? { orcaBridge } : {}),
+    ...(orcaCardStore ? { orcaCardStore } : {}),
     close,
   };
 }

@@ -14,6 +14,7 @@ export interface ParsedCliArgs {
   port: number;
   readOnly: boolean;
   enableGit: boolean;
+  enableOrca: boolean;
   disableDirenv: boolean;
   notistBin?: string;
   webRoot?: string;
@@ -40,6 +41,7 @@ Options:
   --allow-write                    Allow write operations (default: false)
   --git                            Enable git status & watcher (default: false in read-only)
   --no-git                         Disable git status & watcher
+  --enable-orca                    Enable headless Orca Bot bridge & /api/orca/* endpoints (default: false)
   --no-direnv                      Skip direnv env resolution for LSP servers
   --notist-bin <path>              Explicit path to the notist binary
   --web-root <dir>                 Path to built web bundle (default: auto-detect out/web)
@@ -66,6 +68,9 @@ export function parseServerCliArgs(argv: readonly string[]): ParsedCliArgs {
       : 4711,
     readOnly: true,
     enableGit: false,
+    enableOrca:
+      process.env.CELESTITE_ENABLE_ORCA === "1" ||
+      process.env.CELESTITE_ENABLE_ORCA === "true",
     disableDirenv: process.env.CELESTITE_LSP_USE_DIRENV === "0",
     notistBin: process.env.CELESTITE_NOTIST_BIN || undefined,
     webRoot: process.env.CELESTITE_WEB_ROOT || undefined,
@@ -118,6 +123,14 @@ export function parseServerCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (raw === "--no-git") {
       explicitGit = false;
+      continue;
+    }
+    if (raw === "--enable-orca" || raw === "--enable-orca=true") {
+      result.enableOrca = true;
+      continue;
+    }
+    if (raw === "--enable-orca=false" || raw === "--no-enable-orca") {
+      result.enableOrca = false;
       continue;
     }
     if (raw === "--no-direnv") {
@@ -245,6 +258,11 @@ export async function runServerCli(argv: readonly string[]): Promise<void> {
     console.warn(
       "[celestite-server] WARNING: Running with --auth=none disables authentication. Use only for local development.",
     );
+    if (parsed.enableOrca) {
+      console.warn(
+        "[celestite-server] WARNING: --enable-orca is active with --auth=none! Anyone who can reach this server can send messages to your local Orca bots.",
+      );
+    }
   }
 
   const serverOptions: CelestiteServerOptions = {
@@ -253,6 +271,7 @@ export async function runServerCli(argv: readonly string[]): Promise<void> {
     port: parsed.port,
     readOnly: parsed.readOnly,
     enableGit: parsed.enableGit,
+    enableOrca: parsed.enableOrca,
     disableDirenv: parsed.disableDirenv,
     notistBin: parsed.notistBin,
     webRoot: parsed.webRoot,
@@ -271,7 +290,7 @@ export async function runServerCli(argv: readonly string[]): Promise<void> {
 
   const running = await startCelestiteServer(serverOptions);
   console.log(
-    `[celestite-server] Listening on ${running.baseUrl} (read-only=${running.capabilities.readOnly}, auth=${running.auth.mode})`,
+    `[celestite-server] Listening on ${running.baseUrl} (read-only=${running.capabilities.readOnly}, auth=${running.auth.mode}, orca=${running.capabilities.orca})`,
   );
 
   if (running.auth.mode === "token" && running.auth.token) {

@@ -448,4 +448,149 @@ describe("ElectronTransport with contextBridge-frozen window.celestite", () => {
     });
     disposeRoot?.();
   });
+
+  test("HttpTransport maps /api/orca/* calls, uploads attachments, and dispatches Orca SSE events", async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const sseListeners = new Map<string, Array<(evt: Event) => void>>();
+
+    class MockEventSource {
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+      }
+      addEventListener(type: string, cb: (evt: Event) => void) {
+        const list = sseListeners.get(type) ?? [];
+        list.push(cb);
+        sseListeners.set(type, list);
+      }
+      close() {}
+    }
+
+    const mockFetch: typeof fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method });
+
+      if (url.endsWith("/api/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            mode: "web",
+            readOnly: true,
+            write: false,
+            git: false,
+            lspFull: false,
+            notistRender: true,
+            search: true,
+            terminal: false,
+            orca: true,
+            slides: false,
+            nativeDialogs: false,
+            nativeFilePaths: false,
+            shellIntegration: false,
+            windowCloseGuard: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/orca/status")) {
+        return new Response(
+          JSON.stringify({
+            available: true,
+            running: true,
+            cliCommand: "orca-ide",
+            bots: [{ name: "Life" }],
+            defaultBot: "Life",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/orca/attachments") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            id: "att-1",
+            path: "/tmp/orca-attachments/att-1.png",
+            filename: "att-1.png",
+            mime: "image/png",
+            size: 4,
+            previewUrl: "/api/orca/attachments/att-1.png",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/orca/cards/card_1234")) {
+        return new Response(
+          JSON.stringify({
+            cardId: "card_1234",
+            source: "# Hi",
+            relPath: ".celestite-chat-card.md",
+            vaultRoot: "/vault",
+            createdAt: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const http = createHttpTransport({
+      baseUrl: "http://127.0.0.1:4711",
+      fetchImpl: mockFetch,
+      EventSourceImpl: MockEventSource as unknown as typeof EventSource,
+    });
+
+    const caps = await http.getCapabilities();
+    expect(caps.orca).toBe(true);
+    expect(http.assets.orcaAttachmentUrl("a b.png")).toBe(
+      "http://127.0.0.1:4711/api/orca/attachments/a%20b.png",
+    );
+
+    const status = await http.orca.getStatus();
+    expect(status.running).toBe(true);
+
+    const att = await http.orca.saveAttachment({
+      mime: "image/png",
+      name: "pic.png",
+      bytes: new Uint8Array([1, 2, 3, 4]),
+    });
+    expect(att.previewUrl).toBe("/api/orca/attachments/att-1.png");
+
+    const card = await http.orca.getCard("card_1234");
+    expect(card?.cardId).toBe("card_1234");
+
+    const turnEvents: unknown[] = [];
+    const cardEvents: unknown[] = [];
+    const unsub1 = http.orca.onTurnUpdate((e) => turnEvents.push(e));
+    const unsub2 = http.orca.onCardCreated((c) => cardEvents.push(c));
+
+    for (const cb of sseListeners.get("orca:turn-update") ?? []) {
+      cb({
+        data: JSON.stringify({ sessionId: "s1", phase: "done" }),
+      } as MessageEvent<string>);
+    }
+    for (const cb of sseListeners.get("orca:card-created") ?? []) {
+      cb({
+        data: JSON.stringify({
+          cardId: "card_9999",
+          source: "hi",
+          relPath: ".celestite-chat-card.md",
+          vaultRoot: "/vault",
+          createdAt: 2,
+        }),
+      } as MessageEvent<string>);
+    }
+
+    expect(turnEvents.length).toBe(1);
+    expect(cardEvents.length).toBe(1);
+
+    unsub1();
+    unsub2();
+    http.dispose?.();
+    expect(calls.some((c) => c.url.includes("/api/orca/status"))).toBe(true);
+  });
 });

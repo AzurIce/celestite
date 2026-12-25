@@ -4,6 +4,9 @@ import {
   measureIndentColumns,
   stripIndentColumns,
 } from "./listLayout";
+import { isMermaidInfoString } from "./mermaidRenderer";
+
+export { isMermaidInfoString };
 
 export interface MermaidBlockRange {
   /** Start offset of the opening fence line */
@@ -32,13 +35,6 @@ export interface MermaidBlockRange {
 
 const FENCE_OPEN_TOKEN_RE = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_TOKEN_RE = /^(`{3,}|~{3,})[ \t]*$/;
-
-export function isMermaidInfoString(info: string): boolean {
-  const trimmed = info.trim();
-  if (!trimmed) return false;
-  const lang = trimmed.split(/[\s{]/, 1)[0]?.toLowerCase() ?? "";
-  return lang === "mermaid";
-}
 
 function isClosingFence(
   lineText: string,

@@ -5,6 +5,12 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ServerAuthManager, type JwkSetDocument } from "./auth";
+import { parseServerCliArgs } from "./cli";
+import {
+  DEFAULT_HTTP_ATTACHMENT_URL_PREFIX,
+  OrcaBridgeService,
+} from "../core/orcaBridge";
+import { OrcaCardStore } from "../core/orcaCardStore";
 import {
   scrubHostPathsFromPayload,
   startCelestiteServer,
@@ -567,5 +573,426 @@ describe("SseHub multi-client watched dirs union & live SSE events", () => {
     expect(swText).toContain("/api/auth/");
     expect(swText).toContain("CLEAR_CACHES");
     expect(swText).toContain("X-Celestite-Offline-Cache");
+  });
+});
+
+describe("Headless server — --enable-orca flag, auth, 403 disabled state, attachments, cards & SSE", () => {
+  test("parses --enable-orca CLI flag with default false", () => {
+    expect(parseServerCliArgs(["/tmp/v"]).enableOrca).toBe(false);
+    expect(parseServerCliArgs(["/tmp/v", "--enable-orca"]).enableOrca).toBe(
+      true,
+    );
+    expect(
+      parseServerCliArgs(["/tmp/v", "--enable-orca", "--no-enable-orca"])
+        .enableOrca,
+    ).toBe(false);
+  });
+
+  test("returns orca: false and 403 on /api/orca/* when --enable-orca is disabled", async () => {
+    const vault = await createTempVault();
+    const srv = await startCelestiteServer({
+      vaultPath: vault,
+      host: "127.0.0.1",
+      port: 0,
+      readOnly: true,
+      enableOrca: false,
+      prewarmNotist: false,
+      auth: { mode: "token", token: "tok-disabled" },
+    });
+    activeServers.push(srv);
+
+    const unauth = await fetch(`${srv.baseUrl}/api/orca/status`);
+    expect(unauth.status).toBe(401);
+
+    const headers = { Authorization: "Bearer tok-disabled" };
+    const capsRes = await fetch(`${srv.baseUrl}/api/capabilities`, { headers });
+    expect(capsRes.status).toBe(200);
+    expect(((await capsRes.json()) as { orca: boolean }).orca).toBe(false);
+
+    const orcaStatus = await fetch(`${srv.baseUrl}/api/orca/status`, {
+      headers,
+    });
+    expect(orcaStatus.status).toBe(403);
+  });
+
+  test("serves full /api/orca/* endpoints, enforces auth & attachment traversal guards, and broadcasts SSE events", async () => {
+    const vault = await createTempVault();
+    const dataDir = await mkdtemp(join(tmpdir(), "celestite-orca-data-"));
+    tempDirs.push(dataDir);
+
+    const sentPrompts: string[] = [];
+    const bridge = new OrcaBridgeService({
+      dataDir,
+      attachmentUrlPrefix: DEFAULT_HTTP_ATTACHMENT_URL_PREFIX,
+      resolveCliCommand: async () => "/usr/bin/mock-orca",
+      pollIntervalMs: 10,
+      waitTimeoutSecs: 2,
+      runCli: async (_cmd, args) => {
+        const key = args.slice(0, 2).join(" ");
+        if (args[0] === "status") {
+          return {
+            stdout: JSON.stringify({ ok: true, result: { running: true } }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "bot list") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                bots: [{ name: "Life", agent: "antigravity", online: true }],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "bot tools") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agent: "antigravity",
+                hostMcpWorkspaceKey: "folder:life-ws",
+                own: [],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "bot chats" && args[2] === "open") {
+          return {
+            stdout: JSON.stringify({ ok: true }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "bot chats") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                chats: [
+                  {
+                    id: "sess-home",
+                    title: "Home",
+                    lastActivityAt: 1700000000000,
+                    home: true,
+                    closed: false,
+                  },
+                ],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "agent launch") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { outcome: { kind: "chat", sessionId: "sess-new-1" } },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "chat rename") {
+          return {
+            stdout: JSON.stringify({ ok: true }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "agent send") {
+          sentPrompts.push(args[3] ?? "");
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { requestId: "req-1", state: "working" },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "agent wait") {
+          return {
+            stdout: JSON.stringify({ ok: true, result: { status: "done" } }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (key === "agent read") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                state: "idle",
+                entries: [
+                  { id: "m1", role: "user", text: "Hello Life" },
+                  { id: "m2", role: "assistant", text: "Hi from Life!" },
+                ],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return {
+          stdout: JSON.stringify({ ok: true }),
+          stderr: "",
+          exitCode: 0,
+        };
+      },
+    });
+    const cardStore = new OrcaCardStore(join(dataDir, "orca-cards"));
+
+    const srv = await startCelestiteServer({
+      vaultPath: vault,
+      host: "127.0.0.1",
+      port: 0,
+      readOnly: true,
+      enableOrca: true,
+      dataDir,
+      orcaBridge: bridge,
+      orcaCardStore: cardStore,
+      prewarmNotist: false,
+      auth: { mode: "token", token: "tok-orca-secret" },
+    });
+    activeServers.push(srv);
+
+    const headers = { Authorization: "Bearer tok-orca-secret" };
+    const jsonHeaders = {
+      ...headers,
+      "Content-Type": "application/json",
+    };
+
+    // Unauthenticated rejected
+    expect((await fetch(`${srv.baseUrl}/api/orca/status`)).status).toBe(401);
+
+    // Capabilities advertises orca: true
+    const caps = (await (
+      await fetch(`${srv.baseUrl}/api/capabilities`, { headers })
+    ).json()) as { orca: boolean };
+    expect(caps.orca).toBe(true);
+
+    // Status, bot, chats
+    const status = (await (
+      await fetch(`${srv.baseUrl}/api/orca/status`, { headers })
+    ).json()) as { running: boolean; defaultBot: string };
+    expect(status.running).toBe(true);
+    expect(status.defaultBot).toBe("Life");
+
+    const botInfo = (await (
+      await fetch(`${srv.baseUrl}/api/orca/bot?name=Life`, { headers })
+    ).json()) as { botName: string; agent: string };
+    expect(botInfo.botName).toBe("Life");
+    expect(botInfo.agent).toBe("antigravity");
+
+    const chats = (await (
+      await fetch(`${srv.baseUrl}/api/orca/bot-chats?bot=Life`, { headers })
+    ).json()) as Array<{ id: string; home: boolean }>;
+    expect(chats[0]?.id).toBe("sess-home");
+    expect(chats[0]?.home).toBe(true);
+
+    // Sessions lifecycle + last-session
+    const created = (await (
+      await fetch(`${srv.baseUrl}/api/orca/sessions`, {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          botName: "Life",
+          vaultRoot: "/vault",
+          title: "Mobile Test",
+        }),
+      })
+    ).json()) as { sessionId: string; vaultRoot: string };
+    expect(created.sessionId).toBe("sess-new-1");
+    expect(created.vaultRoot).toBe("/vault");
+
+    const sessions = (await (
+      await fetch(
+        `${srv.baseUrl}/api/orca/sessions?bot=Life&vaultRoot=/vault`,
+        {
+          headers,
+        },
+      )
+    ).json()) as Array<{ sessionId: string }>;
+    expect(sessions.some((s) => s.sessionId === "sess-new-1")).toBe(true);
+
+    await fetch(`${srv.baseUrl}/api/orca/last-session`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        botName: "Life",
+        vaultRoot: "/vault",
+        sessionId: "sess-home",
+      }),
+    });
+    const lastSel = (await (
+      await fetch(
+        `${srv.baseUrl}/api/orca/last-session?bot=Life&vaultRoot=/vault`,
+        { headers },
+      )
+    ).json()) as { sessionId: string | null };
+    expect(lastSel.sessionId).toBe("sess-home");
+
+    // Ensure-open + read messages
+    const openRes = await fetch(
+      `${srv.baseUrl}/api/orca/sessions/sess-new-1/ensure-open`,
+      {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({ botName: "Life" }),
+      },
+    );
+    expect(openRes.status).toBe(200);
+
+    const readRes = (await (
+      await fetch(`${srv.baseUrl}/api/orca/sessions/sess-new-1/messages`, {
+        headers,
+      })
+    ).json()) as { messages: Array<{ text: string }> };
+    expect(readRes.messages.length).toBe(2);
+
+    // SSE stream captures orca:turn-update and orca:card-created
+    const sseController = new AbortController();
+    const sseRes = await fetch(
+      `${srv.baseUrl}/api/events?clientId=test-orca-sse`,
+      { headers, signal: sseController.signal },
+    );
+    expect(sseRes.status).toBe(200);
+    const sseReader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    await sseReader.read(); // connected comment
+
+    // Send message with virtual /vault header (rewritten to real host root for Life)
+    const sendRes = await fetch(
+      `${srv.baseUrl}/api/orca/sessions/sess-new-1/messages`,
+      {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({
+          botName: "Life",
+          text: "[Celestite Context]\nvault: /vault\nactive_file: docs/hello.md\n\nExplain line 2",
+        }),
+      },
+    );
+    expect(sendRes.status).toBe(200);
+    expect(sentPrompts[0]).toContain(`vault: ${srv.workspace.getRootPath()}`);
+
+    // Save a Notist card and verify REST + SSE card-created
+    await cardStore.saveCard({
+      cardId: "card_abc12345",
+      title: "Demo Card",
+      source: "# Demo",
+      relPath: ".celestite-chat-card.md",
+      vaultRoot: srv.workspace.getRootPath()!,
+      createdAt: Date.now(),
+      sessionId: "sess-new-1",
+    });
+
+    let sseBuffer = "";
+    for (let i = 0; i < 12; i++) {
+      const chunk = await Promise.race([
+        sseReader.read(),
+        new Promise<{ done: true; value: undefined }>((r) =>
+          setTimeout(() => r({ done: true, value: undefined }), 400),
+        ),
+      ]);
+      if (chunk.value) {
+        sseBuffer += decoder.decode(chunk.value, { stream: true });
+      }
+      if (
+        sseBuffer.includes("event: orca:turn-update") &&
+        sseBuffer.includes("event: orca:card-created")
+      ) {
+        break;
+      }
+    }
+    sseController.abort();
+    sseReader.releaseLock();
+    expect(sseBuffer).toContain("event: orca:turn-update");
+    expect(sseBuffer).toContain("event: orca:card-created");
+    expect(sseBuffer).toContain("card_abc12345");
+
+    const cardsList = (await (
+      await fetch(`${srv.baseUrl}/api/orca/cards?vaultRoot=/vault`, { headers })
+    ).json()) as Array<{ cardId: string; vaultRoot: string }>;
+    expect(cardsList.length).toBe(1);
+    expect(cardsList[0]?.vaultRoot).toBe("/vault");
+
+    const singleCard = (await (
+      await fetch(`${srv.baseUrl}/api/orca/cards/card_abc12345`, { headers })
+    ).json()) as { cardId: string };
+    expect(singleCard.cardId).toBe("card_abc12345");
+    expect(
+      (await fetch(`${srv.baseUrl}/api/orca/cards/bad..id`, { headers }))
+        .status,
+    ).toBe(400);
+
+    // Attachments upload, fetch, MIME check & path traversal guard
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const uploadRes = await fetch(`${srv.baseUrl}/api/orca/attachments`, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Content-Type": "image/png",
+        "X-Filename": "shot.png",
+      },
+      body: pngBytes,
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as {
+      filename: string;
+      path: string;
+      previewUrl: string;
+      mime: string;
+    };
+    expect(uploaded.mime).toBe("image/png");
+    expect(uploaded.path.startsWith(dataDir)).toBe(true);
+    expect(uploaded.previewUrl).toBe(
+      `/api/orca/attachments/${encodeURIComponent(uploaded.filename)}`,
+    );
+
+    const fetchImg = await fetch(`${srv.baseUrl}${uploaded.previewUrl}`, {
+      headers,
+    });
+    expect(fetchImg.status).toBe(200);
+    expect(fetchImg.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await fetchImg.arrayBuffer())).toEqual(pngBytes);
+
+    // Reject unsupported MIME
+    const badMime = await fetch(`${srv.baseUrl}/api/orca/attachments`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "text/plain" },
+      body: "not an image",
+    });
+    expect(badMime.status).toBe(400);
+
+    // Block path traversal & non-image filename
+    const trav1 = await fetch(
+      `${srv.baseUrl}/api/orca/attachments/%2e%2e%2forca-sessions.json`,
+      { headers },
+    );
+    expect(trav1.status).toBe(403);
+    const trav2 = await fetch(
+      `${srv.baseUrl}/api/orca/attachments/sub%2Ffile.png`,
+      { headers },
+    );
+    expect(trav2.status).toBe(403);
+    const trav3 = await fetch(`${srv.baseUrl}/api/orca/attachments/notes.txt`, {
+      headers,
+    });
+    expect(trav3.status).toBe(403);
+
+    // Delete local session
+    const delRes = await fetch(`${srv.baseUrl}/api/orca/sessions/sess-new-1`, {
+      method: "DELETE",
+      headers,
+    });
+    expect(delRes.status).toBe(200);
   });
 });

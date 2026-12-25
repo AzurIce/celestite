@@ -22,6 +22,19 @@ import type {
   LspServerStatus,
 } from "../../../shared/lsp";
 import type {
+  OrcaBotChatSummary,
+  OrcaBotResolution,
+  OrcaNotistCardRecord,
+  OrcaReadSessionResult,
+  OrcaSaveAttachmentInput,
+  OrcaSavedAttachment,
+  OrcaSendOptions,
+  OrcaSendResult,
+  OrcaSessionRecord,
+  OrcaStatusResult,
+  OrcaTurnUpdateEvent,
+} from "../../../shared/orca";
+import type {
   RenderDocumentOptions,
   RenderDocumentResponse,
 } from "../notist/types";
@@ -124,6 +137,12 @@ export function createHttpTransport(
   const lspNotificationListeners = new Set<
     (event: LspNotificationEvent) => void
   >();
+  const orcaTurnUpdateListeners = new Set<
+    (event: OrcaTurnUpdateEvent) => void
+  >();
+  const orcaCardCreatedListeners = new Set<
+    (card: OrcaNotistCardRecord) => void
+  >();
   const authRequiredListeners = new Set<() => void>();
   const offlineCacheListeners = new Set<(fromCache: boolean) => void>();
 
@@ -148,7 +167,9 @@ export function createHttpTransport(
     workspaceChangeListeners.size > 0 ||
     gitChangeListeners.size > 0 ||
     lspStatusListeners.size > 0 ||
-    lspNotificationListeners.size > 0;
+    lspNotificationListeners.size > 0 ||
+    orcaTurnUpdateListeners.size > 0 ||
+    orcaCardCreatedListeners.size > 0;
 
   const closeEventSource = () => {
     if (reconnectTimer !== null) {
@@ -231,6 +252,30 @@ export function createHttpTransport(
       try {
         const payload = JSON.parse(msg.data) as LspNotificationEvent;
         for (const listener of lspNotificationListeners) {
+          listener(payload);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("orca:turn-update", (evt: Event) => {
+      const msg = evt as MessageEvent<string>;
+      try {
+        const payload = JSON.parse(msg.data) as OrcaTurnUpdateEvent;
+        for (const listener of orcaTurnUpdateListeners) {
+          listener(payload);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("orca:card-created", (evt: Event) => {
+      const msg = evt as MessageEvent<string>;
+      try {
+        const payload = JSON.parse(msg.data) as OrcaNotistCardRecord;
+        for (const listener of orcaCardCreatedListeners) {
           listener(payload);
         }
       } catch {
@@ -418,6 +463,8 @@ export function createHttpTransport(
       gitChangeListeners.clear();
       lspStatusListeners.clear();
       lspNotificationListeners.clear();
+      orcaTurnUpdateListeners.clear();
+      orcaCardCreatedListeners.clear();
       authRequiredListeners.clear();
       offlineCacheListeners.clear();
     },
@@ -630,61 +677,191 @@ export function createHttpTransport(
     },
 
     orca: {
-      getStatus: async () => ({
-        available: false,
-        running: false,
-        cliCommand: null,
-        bots: [],
-        defaultBot: "",
-        error: "Orca integration is only available on desktop.",
-      }),
+      getStatus: async (): Promise<OrcaStatusResult> => {
+        if (!capabilities.orca) {
+          return {
+            available: false,
+            running: false,
+            cliCommand: null,
+            bots: [],
+            defaultBot: "Life",
+            error: "Orca integration is disabled on this server.",
+          };
+        }
+        return requestJson<OrcaStatusResult>("/api/orca/status");
+      },
       openApp: async () => ({
         ok: false,
-        error: "Orca integration is only available on desktop.",
+        error: "Launching the desktop Orca app is not available in web mode.",
       }),
-      resolveBot: async (botName: string) => ({
-        botName,
-        agent: "",
-        workspace: "",
-        mcpRegistered: false,
-        mcpMatchesCurrentBridge: false,
-      }),
-      listSessions: async () => [],
-      listBotChats: async () => [],
-      getLastSelectedSession: async () => null,
-      setLastSelectedSession: async () => {},
-      createSession: () => rejectReadOnly("orca.createSession"),
-      deleteLocalSession: async () => {},
-      readSession: async (sessionId: string) => ({
-        sessionId,
-        state: "idle",
-        messages: [],
-        activeTools: [],
-        limited: false,
-      }),
-      sendMessage: () => rejectReadOnly("orca.sendMessage"),
-      ensureChatOpen: async () => {},
+      resolveBot: (botName: string) =>
+        requestJson<OrcaBotResolution>(
+          `/api/orca/bot?name=${encodeURIComponent(botName)}`,
+        ),
+      listSessions: (botName: string, vaultRoot: string) => {
+        const params = new URLSearchParams({ bot: botName });
+        if (vaultRoot) params.set("vaultRoot", vaultRoot);
+        return requestJson<OrcaSessionRecord[]>(
+          `/api/orca/sessions?${params.toString()}`,
+        );
+      },
+      listBotChats: (botName: string) =>
+        requestJson<OrcaBotChatSummary[]>(
+          `/api/orca/bot-chats?bot=${encodeURIComponent(botName)}`,
+        ),
+      getLastSelectedSession: async (botName: string, vaultRoot: string) => {
+        const params = new URLSearchParams({ bot: botName });
+        if (vaultRoot) params.set("vaultRoot", vaultRoot);
+        const res = await requestJson<{ sessionId: string | null }>(
+          `/api/orca/last-session?${params.toString()}`,
+        );
+        return res.sessionId ?? null;
+      },
+      setLastSelectedSession: async (
+        botName: string,
+        vaultRoot: string,
+        sessionId: string | null,
+      ) => {
+        await requestJson<{ ok: boolean }>("/api/orca/last-session", {
+          method: "POST",
+          body: JSON.stringify({ botName, vaultRoot, sessionId }),
+        });
+      },
+      createSession: (botName: string, vaultRoot: string, title?: string) =>
+        requestJson<OrcaSessionRecord>("/api/orca/sessions", {
+          method: "POST",
+          body: JSON.stringify({
+            botName,
+            vaultRoot,
+            ...(title ? { title } : {}),
+          }),
+        }),
+      deleteLocalSession: async (sessionId: string) => {
+        await requestJson<{ ok: boolean }>(
+          `/api/orca/sessions/${encodeURIComponent(sessionId)}`,
+          { method: "DELETE" },
+        );
+      },
+      readSession: (sessionId: string, limit?: number) => {
+        const qs =
+          limit !== undefined ? `?limit=${encodeURIComponent(limit)}` : "";
+        return requestJson<OrcaReadSessionResult>(
+          `/api/orca/sessions/${encodeURIComponent(sessionId)}/messages${qs}`,
+        );
+      },
+      sendMessage: (
+        sessionId: string,
+        text: string,
+        sendOpts?: OrcaSendOptions,
+      ) =>
+        requestJson<OrcaSendResult>(
+          `/api/orca/sessions/${encodeURIComponent(sessionId)}/messages`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              text,
+              ...(sendOpts?.now !== undefined ? { now: sendOpts.now } : {}),
+              ...(sendOpts?.botName ? { botName: sendOpts.botName } : {}),
+              ...(sendOpts?.ensureOpen !== undefined
+                ? { ensureOpen: sendOpts.ensureOpen }
+                : {}),
+            }),
+          },
+        ),
+      ensureChatOpen: async (botName: string, sessionId: string) => {
+        await requestJson<{ ok: boolean }>(
+          `/api/orca/sessions/${encodeURIComponent(sessionId)}/ensure-open`,
+          {
+            method: "POST",
+            body: JSON.stringify({ botName }),
+          },
+        );
+      },
       openInOrca: async () => {},
-      saveAttachment: () => rejectReadOnly("orca.saveAttachment"),
+      saveAttachment: async (
+        input: OrcaSaveAttachmentInput,
+      ): Promise<OrcaSavedAttachment> => {
+        const headers = buildHeaders({
+          "Content-Type": input.mime || "application/octet-stream",
+        });
+        if (input.name) {
+          headers.set("X-Filename", encodeURIComponent(input.name));
+        }
+        const rawBytes = input.bytes;
+        const copy = new Uint8Array(rawBytes.byteLength);
+        copy.set(rawBytes);
+        const res = await fetchFn(`${prefix}/api/orca/attachments`, {
+          method: "POST",
+          headers,
+          credentials: "include",
+          body: new Blob([copy], {
+            type: input.mime || "application/octet-stream",
+          }),
+        });
+        if (!res.ok) {
+          if (res.status === 401) {
+            notifyAuthRequired();
+          }
+          let detail = `${res.status} ${res.statusText}`;
+          try {
+            const body = (await res.json()) as { error?: string };
+            if (body?.error) detail = body.error;
+          } catch {
+            // ignore
+          }
+          throw new HttpStatusError(res.status, detail);
+        }
+        return (await res.json()) as OrcaSavedAttachment;
+      },
       pickImageAttachments: async () => [],
       registerMcpBridge: async () => ({
         ok: false,
         registered: false,
         toolName: "",
         command: "",
-        message: "Orca unavailable",
+        message: "MCP bridge registration is only available on desktop.",
       }),
       unregisterMcpBridge: async () => ({
         ok: false,
         registered: false,
         toolName: "",
         command: "",
-        message: "Orca unavailable",
+        message: "MCP bridge registration is only available on desktop.",
       }),
-      onTurnUpdate: noopUnsub,
-      listCards: async () => [],
-      getCard: async () => null,
-      onCardCreated: noopUnsub,
+      onTurnUpdate: (listener) => {
+        orcaTurnUpdateListeners.add(listener);
+        connectEventSource();
+        return () => {
+          orcaTurnUpdateListeners.delete(listener);
+          maybeCloseIdleEventSource();
+        };
+      },
+      listCards: (vaultRoot?: string) => {
+        const qs = vaultRoot
+          ? `?vaultRoot=${encodeURIComponent(vaultRoot)}`
+          : "";
+        return requestJson<OrcaNotistCardRecord[]>(`/api/orca/cards${qs}`);
+      },
+      getCard: async (cardId: string) => {
+        try {
+          return await requestJson<OrcaNotistCardRecord>(
+            `/api/orca/cards/${encodeURIComponent(cardId)}`,
+          );
+        } catch (err) {
+          if (err instanceof HttpStatusError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }
+      },
+      onCardCreated: (listener) => {
+        orcaCardCreatedListeners.add(listener);
+        connectEventSource();
+        return () => {
+          orcaCardCreatedListeners.delete(listener);
+          maybeCloseIdleEventSource();
+        };
+      },
       onMcpContextRequest: noopUnsub,
       sendMcpContextResponse: () => {},
       onMcpReadBufferRequest: noopUnsub,

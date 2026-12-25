@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WorkspaceChangeEvent } from "../shared/ipc";
 import type { LspNotificationEvent, LspServerStatus } from "../shared/lsp";
+import type { OrcaNotistCardRecord, OrcaTurnUpdateEvent } from "../shared/orca";
 
 export interface SseHubOptions {
   /** Called whenever the union of all connected clients' watched dirs changes */
@@ -143,6 +144,14 @@ export class SseHub {
 
   broadcastLspNotification(event: LspNotificationEvent): void {
     this.broadcast("lsp:notification", event);
+  }
+
+  broadcastOrcaTurnUpdate(event: OrcaTurnUpdateEvent): void {
+    this.broadcast("orca:turn-update", event);
+  }
+
+  broadcastOrcaCardCreated(card: OrcaNotistCardRecord): void {
+    this.broadcast("orca:card-created", card);
   }
 
   private sendHeartbeat(): void {
