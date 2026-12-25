@@ -1,5 +1,9 @@
-import type { VaultScope, WorkspaceEntry } from "@shared/ipc";
+import type { GitFileStatus, VaultScope, WorkspaceEntry } from "@shared/ipc";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  getGitStatusBadge,
+  getGitStatusLabel,
+} from "../../../shared/gitStatus";
 import {
   renderFileTypeIcon,
   renderFolderTypeIcon,
@@ -20,6 +24,7 @@ export interface MobileDrawerProps {
   currentFilePath: string | null;
   recentReads: readonly RecentReadEntry[];
   rootEntries: readonly WorkspaceEntry[];
+  getGitStatus?: (relPath: string) => GitFileStatus | undefined;
   canSwitchToWorkbench: boolean;
   canLogout: boolean;
   onSelectScope: (scopePath: string) => void;
@@ -141,12 +146,27 @@ export function MobileDrawer(props: MobileDrawerProps) {
           const isExpanded = () => Boolean(expandedDirs()[entry.path]);
           const isLoading = () => Boolean(loadingDirs()[entry.path]);
           const children = () => dirChildren()[entry.path] ?? [];
+          const git = () => props.getGitStatus?.(entry.path);
+          const hasDirtyDot = () => {
+            const st = git();
+            return st === "added" || st === "modified" || st === "conflict";
+          };
+          const gitLabel = () => getGitStatusLabel(git(), "folder");
           return (
             <div class="mobile-tree-group">
               <button
                 type="button"
-                class="mobile-tree-row is-folder"
+                class={{
+                  "mobile-tree-row": true,
+                  "is-folder": true,
+                  "git-added": git() === "added",
+                  "git-modified": git() === "modified",
+                  "git-conflict": git() === "conflict",
+                  "git-ignored": git() === "ignored",
+                }}
                 style={{ "padding-left": `${14 + depth * 16}px` }}
+                data-tree-path={entry.path}
+                data-git-status={git()}
                 aria-expanded={isExpanded() ? "true" : "false"}
                 onClick={() => toggleFolder(entry.path)}
               >
@@ -162,6 +182,22 @@ export function MobileDrawer(props: MobileDrawerProps) {
                   {renderFolderTypeIcon(isExpanded())}
                 </span>
                 <span class="mobile-tree-label">{entry.name}</span>
+                <Show when={hasDirtyDot()}>
+                  <span
+                    class="mobile-git-slot"
+                    title={gitLabel()}
+                    aria-label={gitLabel()}
+                  >
+                    <span
+                      class={{
+                        "mobile-git-dot": true,
+                        "is-added": git() === "added",
+                        "is-modified": git() === "modified",
+                        "is-conflict": git() === "conflict",
+                      }}
+                    />
+                  </span>
+                </Show>
               </button>
 
               <Show when={isExpanded()}>
@@ -196,11 +232,23 @@ export function MobileDrawer(props: MobileDrawerProps) {
         }
 
         const isActive = () => props.currentFilePath === entry.path;
+        const git = () => props.getGitStatus?.(entry.path);
+        const badge = () => getGitStatusBadge(git());
+        const gitLabel = () => getGitStatusLabel(git(), "file");
         return (
           <button
             type="button"
-            class={{ "mobile-tree-row": true, "is-active": isActive() }}
+            class={{
+              "mobile-tree-row": true,
+              "is-active": isActive(),
+              "git-added": git() === "added",
+              "git-modified": git() === "modified",
+              "git-conflict": git() === "conflict",
+              "git-ignored": git() === "ignored",
+            }}
             style={{ "padding-left": `${30 + depth * 16}px` }}
+            data-tree-path={entry.path}
+            data-git-status={git()}
             onClick={() => {
               props.onSelectFile(entry.path);
               props.onClose();
@@ -210,6 +258,26 @@ export function MobileDrawer(props: MobileDrawerProps) {
               {renderFileTypeIcon(entry.name)}
             </span>
             <span class="mobile-tree-label">{entry.name}</span>
+            <Show when={badge()}>
+              {(letter) => (
+                <span
+                  class="mobile-git-slot"
+                  title={gitLabel()}
+                  aria-label={gitLabel()}
+                >
+                  <span
+                    class={{
+                      "mobile-git-badge": true,
+                      "is-added": git() === "added",
+                      "is-modified": git() === "modified",
+                      "is-conflict": git() === "conflict",
+                    }}
+                  >
+                    {letter()}
+                  </span>
+                </span>
+              )}
+            </Show>
           </button>
         );
       }}
@@ -281,32 +349,63 @@ export function MobileDrawer(props: MobileDrawerProps) {
               <div class="mobile-drawer-section">
                 <div class="mobile-drawer-section-label">最近阅读</div>
                 <For each={props.recentReads.slice(0, 5)}>
-                  {(item) => (
-                    <button
-                      type="button"
-                      class={{
-                        "mobile-tree-row": true,
-                        "is-recent": true,
-                        "is-active": props.currentFilePath === item.path,
-                      }}
-                      onClick={() => {
-                        props.onSelectFile(item.path);
-                        props.onClose();
-                      }}
-                    >
-                      <span class="mobile-tree-icon" aria-hidden="true">
-                        {renderFileTypeIcon(item.name)}
-                      </span>
-                      <span class="mobile-recent-info">
-                        <span class="mobile-tree-label">{item.name}</span>
-                        <Show when={getParentDir(item.path)}>
-                          {(dir) => (
-                            <span class="mobile-recent-dir">{dir()}</span>
+                  {(item) => {
+                    const git = () => props.getGitStatus?.(item.path);
+                    const badge = () => getGitStatusBadge(git());
+                    const gitLabel = () => getGitStatusLabel(git(), "file");
+                    return (
+                      <button
+                        type="button"
+                        class={{
+                          "mobile-tree-row": true,
+                          "is-recent": true,
+                          "is-active": props.currentFilePath === item.path,
+                          "git-added": git() === "added",
+                          "git-modified": git() === "modified",
+                          "git-conflict": git() === "conflict",
+                          "git-ignored": git() === "ignored",
+                        }}
+                        data-recent-path={item.path}
+                        data-git-status={git()}
+                        onClick={() => {
+                          props.onSelectFile(item.path);
+                          props.onClose();
+                        }}
+                      >
+                        <span class="mobile-tree-icon" aria-hidden="true">
+                          {renderFileTypeIcon(item.name)}
+                        </span>
+                        <span class="mobile-recent-info">
+                          <span class="mobile-tree-label">{item.name}</span>
+                          <Show when={getParentDir(item.path)}>
+                            {(dir) => (
+                              <span class="mobile-recent-dir">{dir()}</span>
+                            )}
+                          </Show>
+                        </span>
+                        <Show when={badge()}>
+                          {(letter) => (
+                            <span
+                              class="mobile-git-slot"
+                              title={gitLabel()}
+                              aria-label={gitLabel()}
+                            >
+                              <span
+                                class={{
+                                  "mobile-git-badge": true,
+                                  "is-added": git() === "added",
+                                  "is-modified": git() === "modified",
+                                  "is-conflict": git() === "conflict",
+                                }}
+                              >
+                                {letter()}
+                              </span>
+                            </span>
                           )}
                         </Show>
-                      </span>
-                    </button>
-                  )}
+                      </button>
+                    );
+                  }}
                 </For>
               </div>
             </Show>

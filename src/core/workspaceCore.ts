@@ -16,6 +16,7 @@ import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { EMPTY_GIT_STATUS, mergeGitStatus } from "../shared/gitStatus";
 import {
   DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -376,19 +377,7 @@ async function loadWorkspaceSettings(
   }
 }
 
-export const EMPTY_GIT_STATUS: GitStatusSnapshot = {
-  isRepo: false,
-  statuses: {},
-  ignoredDirs: [],
-  untrackedDirs: [],
-};
-
-const GIT_STATUS_WEIGHT: Record<GitFileStatus, number> = {
-  ignored: 0,
-  added: 1,
-  modified: 2,
-  conflict: 3,
-};
+export { EMPTY_GIT_STATUS };
 
 interface StoredWorkspaceSessionEntry {
   updatedAt: number;
@@ -766,16 +755,6 @@ function classifyGitXY(xy: string): GitFileStatus | null {
   return null;
 }
 
-function mergeStatus(
-  current: GitFileStatus | undefined,
-  incoming: GitFileStatus,
-): GitFileStatus {
-  if (!current) return incoming;
-  return GIT_STATUS_WEIGHT[incoming] > GIT_STATUS_WEIGHT[current]
-    ? incoming
-    : current;
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
 }
@@ -889,7 +868,7 @@ async function computeGitStatus(
     const cleanPath = isDirEntry ? relPath.slice(0, -1) : relPath;
     if (!cleanPath) continue;
 
-    statuses[cleanPath] = mergeStatus(statuses[cleanPath], status);
+    statuses[cleanPath] = mergeGitStatus(statuses[cleanPath], status);
 
     if (isDirEntry) {
       if (status === "ignored") {
@@ -904,7 +883,7 @@ async function computeGitStatus(
       let acc = "";
       for (let j = 0; j < parts.length - 1; j++) {
         acc = acc ? `${acc}/${parts[j]}` : parts[j];
-        statuses[acc] = mergeStatus(statuses[acc], status);
+        statuses[acc] = mergeGitStatus(statuses[acc], status);
       }
     }
   }

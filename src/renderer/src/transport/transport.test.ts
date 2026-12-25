@@ -275,6 +275,88 @@ describe("HttpTransport fetch & EventSource behavior", () => {
     unsubLsp();
     expect(closed).toBe(true);
   });
+
+  test("dispatches onGitChanged over SSE and respects capabilities.git on getGitStatus()", async () => {
+    const listeners = new Map<string, Array<(evt: Event) => void>>();
+    let closed = false;
+
+    class FakeEventSource {
+      constructor(_url: string) {}
+      addEventListener(type: string, fn: (evt: Event) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      }
+      close() {
+        closed = true;
+      }
+    }
+
+    let gitFetchCount = 0;
+    const transport = createHttpTransport({
+      clientId: "c-git-sse",
+      initialCapabilities: { git: true },
+      EventSourceImpl: FakeEventSource as unknown as typeof EventSource,
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/git/status")) {
+          gitFetchCount += 1;
+          return new Response(
+            JSON.stringify({
+              isRepo: true,
+              statuses: {
+                "scopes/default/AI/index.md": "modified",
+                "scopes/default/AI": "modified",
+              },
+              ignoredDirs: ["__Notist/__pycache__"],
+              untrackedDirs: ["scratch"],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as typeof fetch,
+    });
+
+    let gitNotifications = 0;
+    const unsubGit = transport.onGitChanged(() => {
+      gitNotifications += 1;
+    });
+
+    for (const fn of listeners.get("git:changed") ?? []) {
+      fn({ data: JSON.stringify({ ts: 1 }) } as MessageEvent);
+    }
+    for (const fn of listeners.get("workspace:git-changed") ?? []) {
+      fn({ data: JSON.stringify({ ts: 2 }) } as MessageEvent);
+    }
+    expect(gitNotifications).toBe(2);
+
+    const status = await transport.getGitStatus();
+    expect(gitFetchCount).toBe(1);
+    expect(status.isRepo).toBe(true);
+    expect(status.statuses["scopes/default/AI/index.md"]).toBe("modified");
+    expect(status.ignoredDirs).toEqual(["__Notist/__pycache__"]);
+    expect(status.untrackedDirs).toEqual(["scratch"]);
+
+    unsubGit();
+    expect(closed).toBe(true);
+
+    // When git capability is false, getGitStatus() returns EMPTY without hitting network
+    const disabledTransport = createHttpTransport({
+      initialCapabilities: { git: false },
+      fetchImpl: (async () => {
+        throw new Error("should not fetch /api/git/status when git=false");
+      }) as typeof fetch,
+    });
+    const disabledStatus = await disabledTransport.getGitStatus();
+    expect(disabledStatus).toEqual({
+      isRepo: false,
+      statuses: {},
+      ignoredDirs: [],
+      untrackedDirs: [],
+    });
+    disabledTransport.dispose?.();
+  });
 });
 
 function deepFreeze<T>(value: T): T {
@@ -742,6 +824,10 @@ describe("Phase 2B HttpWsTransport WS RPC, reconnect, virtual URIs, and optimist
 
     const receivedLogs: unknown[] = [];
     const unsubLog = transport.lsp.onLog((entry) => receivedLogs.push(entry));
+    let gitChangedCount = 0;
+    const unsubGit = transport.onGitChanged(() => {
+      gitChangedCount += 1;
+    });
 
     expect(MockWebSocket.instances.length).toBe(1);
     const ws1 = MockWebSocket.instances[0]!;
@@ -769,10 +855,20 @@ describe("Phase 2B HttpWsTransport WS RPC, reconnect, virtual URIs, and optimist
     expect(transportCapabilities().orca).toBe(true);
     expect(transportCapabilities().write).toBe(true);
     expect(transportCapabilities().terminal).toBe(true);
+    expect(transportCapabilities().git).toBe(true);
 
     // Ping -> Pong
     ws1.emitMessage({ type: "ping", ts: 123 });
     expect(ws1.sentFrames.at(-1)).toMatchObject({ type: "pong" });
+
+    // Git changed event forwarded over WS
+    ws1.emitMessage({
+      type: "event",
+      event: "workspace:git-changed",
+      payload: { ts: Date.now() },
+    });
+    expect(gitChangedCount).toBe(1);
+    unsubGit();
 
     // LSP log event forwarded
     ws1.emitMessage({

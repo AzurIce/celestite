@@ -1,8 +1,17 @@
 import type {
+  GitFileStatus,
+  GitStatusSnapshot,
   VaultScope,
   WorkspaceChangeEvent,
   WorkspaceSnapshot,
 } from "@shared/ipc";
+import {
+  createGitStatusIndex,
+  EMPTY_GIT_STATUS,
+  getGitStatusBadge,
+  getGitStatusLabel,
+  sameGitStatusSnapshot,
+} from "../../../shared/gitStatus";
 import {
   createEffect,
   createMemo,
@@ -206,6 +215,11 @@ export default function MobileReaderApp() {
   const [orcaEnabled, setOrcaEnabled] = createSignal(
     Boolean(transport.capabilities.orca),
   );
+  const [gitEnabled, setGitEnabled] = createSignal(
+    Boolean(transport.capabilities.git),
+  );
+  const [gitStatus, setGitStatus] =
+    createSignal<GitStatusSnapshot>(EMPTY_GIT_STATUS);
   const [activeTab, setActiveTab] = createSignal<"reader" | "chat">("reader");
   const [chatInputFocused, setChatInputFocused] = createSignal(false);
 
@@ -258,6 +272,57 @@ export default function MobileReaderApp() {
   let savedReaderScrollTop = 0;
   let savedChatScrollTop = 0;
   let rawTextReqSeq = 0;
+  let gitRefreshInflight: Promise<void> | null = null;
+  let gitRefreshPending = false;
+
+  const gitStatusIndex = createMemo(() => {
+    if (!gitEnabled()) return null;
+    if (workspace()?.settings?.showGitStatus === false) return null;
+    const snap = gitStatus();
+    if (!snap.isRepo) return null;
+    return createGitStatusIndex(snap);
+  });
+
+  const getGitStatus = (relPath: string): GitFileStatus | undefined =>
+    gitStatusIndex()?.get(relPath);
+
+  const refreshGitStatus = async (): Promise<void> => {
+    if (!workspace() || !gitEnabled() || offlineMode()) return;
+    if (gitRefreshInflight) {
+      gitRefreshPending = true;
+      return gitRefreshInflight;
+    }
+
+    const run = (async () => {
+      do {
+        gitRefreshPending = false;
+        if (!workspace() || !gitEnabled() || offlineMode()) break;
+        try {
+          const next = await transport.getGitStatus();
+          if (workspace() && gitEnabled()) {
+            setGitStatus((prev) =>
+              sameGitStatusSnapshot(prev, next) ? prev : next,
+            );
+          }
+        } catch (err) {
+          if (isAuthStatusError(err)) {
+            handleAuthRequired();
+            break;
+          }
+        }
+      } while (
+        gitRefreshPending &&
+        workspace() !== null &&
+        gitEnabled() &&
+        !offlineMode()
+      );
+    })().finally(() => {
+      gitRefreshInflight = null;
+    });
+
+    gitRefreshInflight = run;
+    return run;
+  };
 
   const vaultKey = createMemo(
     () => workspace()?.name || workspace()?.rootPath || "default",
@@ -480,6 +545,13 @@ export default function MobileReaderApp() {
       setAuthRequired(false);
       setWorkspace(init.workspace);
       setOrcaEnabled(Boolean(transport.capabilities.orca));
+      const nextGitEnabled = Boolean(transport.capabilities.git);
+      setGitEnabled(nextGitEnabled);
+      setGitStatus(
+        nextGitEnabled && init.workspace.git
+          ? init.workspace.git
+          : EMPTY_GIT_STATUS,
+      );
       getNotistClient().setComponentsDir(
         init.workspace.settings.notistComponentsDir,
       );
@@ -777,7 +849,17 @@ export default function MobileReaderApp() {
     },
   );
 
-  // Lifecycle: bootstrap, SSE workspace watcher, popstate, auth & offline listeners
+  // Refresh git status when drawer opens so collapsed/unwatched changes stay current
+  createEffect(
+    () => drawerOpen(),
+    (open) => {
+      if (open && gitEnabled() && workspace() && !offlineMode()) {
+        void refreshGitStatus();
+      }
+    },
+  );
+
+  // Lifecycle: bootstrap, SSE/WS workspace & git watcher, popstate, auth & offline listeners
   onSettled(() => {
     void bootstrapWorkspace();
 
@@ -789,8 +871,35 @@ export default function MobileReaderApp() {
       setFromOfflineCache(fromCache);
     });
 
+    const unsubCaps = transport.onCapabilitiesChanged?.((caps) => {
+      setOrcaEnabled(Boolean(caps.orca));
+      const wasGitEnabled = gitEnabled();
+      const nextGitEnabled = Boolean(caps.git);
+      setGitEnabled(nextGitEnabled);
+      if (!nextGitEnabled) {
+        setGitStatus(EMPTY_GIT_STATUS);
+      } else if (!wasGitEnabled && workspace()) {
+        void refreshGitStatus();
+      }
+    });
+
+    const unsubGit = transport.onGitChanged?.(() => {
+      if (gitEnabled()) {
+        void refreshGitStatus();
+      }
+    });
+
+    const unsubReconnect = transport.onReconnected?.(() => {
+      if (gitEnabled()) {
+        void refreshGitStatus();
+      }
+    });
+
     const unsubFs = transport.onWorkspaceChanged(
       (event?: WorkspaceChangeEvent) => {
+        if (gitEnabled()) {
+          void refreshGitStatus();
+        }
         const cur = currentPath();
         if (!event || event.hasUnknownChanges) {
           setRefreshTick((t) => t + 1);
@@ -828,6 +937,9 @@ export default function MobileReaderApp() {
     const onOnline = () => {
       setOfflineMode(false);
       setFromOfflineCache(false);
+      if (gitEnabled()) {
+        void refreshGitStatus();
+      }
     };
     const onOffline = () => {
       setOfflineMode(true);
@@ -840,6 +952,9 @@ export default function MobileReaderApp() {
     return () => {
       unsubAuth?.();
       unsubOfflineCache?.();
+      unsubCaps?.();
+      unsubGit?.();
+      unsubReconnect?.();
       unsubFs();
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("online", onOnline);
@@ -857,6 +972,7 @@ export default function MobileReaderApp() {
     await clearAllOfflineCaches();
     await transport.auth?.logout().catch(() => undefined);
     setWorkspace(null);
+    setGitStatus(EMPTY_GIT_STATUS);
     setAuthRequired(true);
   };
 
@@ -1230,32 +1346,66 @@ export default function MobileReaderApp() {
                         >
                           <div class="mobile-recent-list">
                             <For each={recentReads()}>
-                              {(entry) => (
-                                <button
-                                  type="button"
-                                  class="mobile-recent-card"
-                                  onClick={() => openFile(entry.path)}
-                                >
-                                  <span
-                                    class="mobile-tree-icon"
-                                    aria-hidden="true"
+                              {(entry) => {
+                                const git = () => getGitStatus(entry.path);
+                                const badge = () => getGitStatusBadge(git());
+                                const gitLabel = () =>
+                                  getGitStatusLabel(git(), "file");
+                                return (
+                                  <button
+                                    type="button"
+                                    class={{
+                                      "mobile-recent-card": true,
+                                      "git-added": git() === "added",
+                                      "git-modified": git() === "modified",
+                                      "git-conflict": git() === "conflict",
+                                      "git-ignored": git() === "ignored",
+                                    }}
+                                    onClick={() => openFile(entry.path)}
                                   >
-                                    {renderFileTypeIcon(entry.name)}
-                                  </span>
-                                  <span class="mobile-recent-info">
-                                    <span class="mobile-recent-name">
-                                      {entry.name}
+                                    <span
+                                      class="mobile-tree-icon"
+                                      aria-hidden="true"
+                                    >
+                                      {renderFileTypeIcon(entry.name)}
                                     </span>
-                                    <Show when={getParentDir(entry.path)}>
-                                      {(dir) => (
-                                        <span class="mobile-recent-dir">
-                                          {dir()}
+                                    <span class="mobile-recent-info">
+                                      <span class="mobile-recent-name">
+                                        {entry.name}
+                                      </span>
+                                      <Show when={getParentDir(entry.path)}>
+                                        {(dir) => (
+                                          <span class="mobile-recent-dir">
+                                            {dir()}
+                                          </span>
+                                        )}
+                                      </Show>
+                                    </span>
+                                    <Show when={badge()}>
+                                      {(letter) => (
+                                        <span
+                                          class="mobile-git-slot"
+                                          title={gitLabel()}
+                                          aria-label={gitLabel()}
+                                        >
+                                          <span
+                                            class={{
+                                              "mobile-git-badge": true,
+                                              "is-added": git() === "added",
+                                              "is-modified":
+                                                git() === "modified",
+                                              "is-conflict":
+                                                git() === "conflict",
+                                            }}
+                                          >
+                                            {letter()}
+                                          </span>
                                         </span>
                                       )}
                                     </Show>
-                                  </span>
-                                </button>
-                              )}
+                                  </button>
+                                );
+                              }}
                             </For>
                           </div>
                         </Show>
@@ -1477,6 +1627,7 @@ export default function MobileReaderApp() {
           currentFilePath={currentPath()}
           recentReads={recentReads()}
           rootEntries={workspace()?.entries ?? []}
+          getGitStatus={getGitStatus}
           canSwitchToWorkbench={isWebMode()}
           canLogout={canLogout()}
           onSelectScope={setActiveScopePath}

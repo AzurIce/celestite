@@ -521,6 +521,12 @@ describe("SseHub multi-client watched dirs union & live SSE events", () => {
     expect(text).toContain("event: workspace:changed");
     expect(text).toContain("docs/hello.md");
 
+    // Broadcast git:changed and verify it also arrives on SSE
+    srv.sseHub.broadcastGitChanged();
+    const third = await reader.read();
+    const gitText = decoder.decode(third.value);
+    expect(gitText).toContain("event: git:changed");
+
     controller.abort();
     reader.releaseLock();
   });

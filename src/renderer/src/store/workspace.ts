@@ -8,6 +8,11 @@ import {
   onCleanup,
 } from "solid-js";
 import {
+  createGitStatusIndex,
+  EMPTY_GIT_STATUS,
+  sameGitStatusSnapshot,
+} from "../../../shared/gitStatus";
+import {
   DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
   EMPTY_WORKSPACE_SESSION_STATE,
@@ -163,13 +168,6 @@ function findFolderNode(
   return null;
 }
 
-const EMPTY_GIT: GitStatusSnapshot = {
-  isRepo: false,
-  statuses: {},
-  ignoredDirs: [],
-  untrackedDirs: [],
-};
-
 export function getDocPath(doc: NoteDocument): string {
   return doc.folder ? `${doc.folder}/${doc.name}` : doc.name;
 }
@@ -297,28 +295,6 @@ export function buildTree(
   return sortNodes([...topLevelFolders, ...rootFiles]);
 }
 
-function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function sameGitStatus(a: GitStatusSnapshot, b: GitStatusSnapshot): boolean {
-  if (a === b) return true;
-  if (a.isRepo !== b.isRepo) return false;
-  if (!sameStringArray(a.ignoredDirs, b.ignoredDirs)) return false;
-  if (!sameStringArray(a.untrackedDirs, b.untrackedDirs)) return false;
-  const keysA = Object.keys(a.statuses);
-  const keysB = Object.keys(b.statuses);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (a.statuses[key] !== b.statuses[key]) return false;
-  }
-  return true;
-}
-
 export interface CreateWorkspaceStateOptions {
   /** Override backing storage for unsaved draft persistence (defaults to window.sessionStorage). */
   draftStorage?: DraftStorageLike | null;
@@ -347,7 +323,8 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     RecentWorkspace[]
   >([]);
   const [vaultRailItems, setVaultRailItems] = createSignal<VaultRailItem[]>([]);
-  const [gitStatus, setGitStatus] = createSignal<GitStatusSnapshot>(EMPTY_GIT);
+  const [gitStatus, setGitStatus] =
+    createSignal<GitStatusSnapshot>(EMPTY_GIT_STATUS);
   const [settings, setSettings] = createSignal<WorkspaceSettings>({
     ...DEFAULT_WORKSPACE_SETTINGS,
     shortcuts: { ...DEFAULT_SHORTCUTS },
@@ -570,21 +547,11 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   const getDirtyDocuments = (): NoteDocument[] =>
     documents.filter((d) => isDocDirty(d));
 
+  const gitStatusIndex = createMemo(() => createGitStatusIndex(gitStatus()));
+
   const getGitStatus = (relPath: string): GitFileStatus | undefined => {
     if (!settings().showGitStatus) return undefined;
-    const git = gitStatus();
-    if (!git.isRepo) return undefined;
-
-    const direct = git.statuses[relPath];
-    if (direct) return direct;
-
-    for (const dir of git.ignoredDirs) {
-      if (isSameOrDescendant(relPath, dir)) return "ignored";
-    }
-    for (const dir of git.untrackedDirs) {
-      if (isSameOrDescendant(relPath, dir)) return "added";
-    }
-    return undefined;
+    return gitStatusIndex().get(relPath);
   };
 
   let gitRefreshInflight: Promise<void> | null = null;
@@ -606,7 +573,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         try {
           const next = await getTransport().getGitStatus();
           if (rootPath() === activeRoot) {
-            setGitStatus((prev) => (sameGitStatus(prev, next) ? prev : next));
+            setGitStatus((prev) =>
+              sameGitStatusSnapshot(prev, next) ? prev : next,
+            );
           }
         } catch {
           // Ignore transient git errors (e.g. index.lock during external git command)
@@ -1097,7 +1066,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     setRootPath(null);
     setWorkspaceName("");
     setWorkspaceDisplayPath("");
-    setGitStatus(EMPTY_GIT);
+    setGitStatus(EMPTY_GIT_STATUS);
     setFolders([]);
     setDocuments(() => []);
     setExpandedFolders({});

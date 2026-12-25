@@ -1,3 +1,4 @@
+import { EMPTY_GIT_STATUS } from "../../../shared/gitStatus";
 import {
   createWebCapabilities,
   type TransportCapabilities,
@@ -141,12 +142,6 @@ interface FileOptimisticMeta {
 }
 
 const SESSION_STORAGE_PREFIX = "celestite.web.session.v1:";
-const EMPTY_GIT: GitStatusSnapshot = {
-  isRepo: false,
-  statuses: {},
-  ignoredDirs: [],
-  untrackedDirs: [],
-};
 
 function generateClientId(): string {
   if (
@@ -490,11 +485,13 @@ export function createHttpWsTransport(
       }
     });
 
-    es.addEventListener("git:changed", () => {
+    const notifyGitChanged = () => {
       for (const listener of gitChangeListeners) {
         listener();
       }
-    });
+    };
+    es.addEventListener("git:changed", notifyGitChanged);
+    es.addEventListener("workspace:git-changed", notifyGitChanged);
 
     es.addEventListener("lsp:status", (evt: Event) => {
       const msg = evt as MessageEvent<string>;
@@ -882,11 +879,11 @@ export function createHttpWsTransport(
           kind: "canceled",
         }),
     getGitStatus: async (): Promise<GitStatusSnapshot> => {
-      if (!capabilities.git) return EMPTY_GIT;
+      if (!capabilities.git) return EMPTY_GIT_STATUS;
       try {
         return await requestJson<GitStatusSnapshot>("/api/git/status");
       } catch {
-        return EMPTY_GIT;
+        return EMPTY_GIT_STATUS;
       }
     },
     saveWorkspaceSettings: async (settings: WorkspaceSettings) => {
