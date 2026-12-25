@@ -292,6 +292,33 @@ export function scrollNotistHostToHeading(
   return targetEl;
 }
 
+const BLOCK_MATH_TAG_RE = /(?:^|-)math(?:-block)?$/;
+
+/**
+ * Identifies whether a `[notist-content="block"]` element represents a display
+ * math block (e.g. `notist-typst-<hash>-math`, `*-math`, `.math-block`, or
+ * `.katex-display`) rather than a general custom block component like `#TimeRange`.
+ */
+export function isNotistMathBlockElement(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (BLOCK_MATH_TAG_RE.test(tag)) {
+    return true;
+  }
+  if (
+    el.classList.contains("math-block") ||
+    el.classList.contains("katex-display")
+  ) {
+    return true;
+  }
+  if (
+    typeof el.querySelector === "function" &&
+    Boolean(el.querySelector('.katex-display, math[display="block"]'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export interface EnhanceNotistDomOptions {
   vaultRoot: string | null;
   /** Whether to enhance inline `<code>` spans that look like vault paths into clickable refs (default: true). */
@@ -433,6 +460,18 @@ export function enhanceNotistDom(
     copySourceMapAttrs(table, wrap);
     table.parentNode?.insertBefore(wrap, table);
     wrap.appendChild(table);
+  }
+
+  // 1b. Mark block math elements so CSS centers only display math and keeps
+  // general custom block components (e.g. #TimeRange) left-aligned.
+  for (const block of Array.from(
+    container.querySelectorAll('[notist-content="block"]'),
+  )) {
+    if (isNotistMathBlockElement(block)) {
+      block.classList.add("notist-doc-math-block");
+    } else {
+      block.classList.remove("notist-doc-math-block");
+    }
   }
 
   // 2. Enhance code blocks (Mermaid diagrams + Copy button on regular <pre>)

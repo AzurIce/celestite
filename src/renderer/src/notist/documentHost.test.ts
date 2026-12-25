@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   enhanceNotistDom,
   hasNotistErrorMarkup,
+  isNotistMathBlockElement,
   sanitizeNotistHtml,
   scrollNotistHostToHeading,
   slugifyHeadingId,
@@ -37,6 +40,8 @@ class MiniEl {
     return {
       contains: (c: string) => this.classListSet.has(c),
       add: (...cs: string[]) => cs.forEach((c) => this.classListSet.add(c)),
+      remove: (...cs: string[]) =>
+        cs.forEach((c) => this.classListSet.delete(c)),
       toggle: (c: string, force?: boolean) => {
         const next = force ?? !this.classListSet.has(c);
         if (next) this.classListSet.add(c);
@@ -119,9 +124,15 @@ class MiniEl {
 
   matchesSingle(sel: string): boolean {
     const s = sel.trim();
-    if (s.startsWith('[id="') && s.endsWith('"]')) {
-      const want = s.slice(5, -2).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-      return this.getAttribute("id") === want;
+    const tagAttrMatch =
+      /^([a-z0-9_-]*)\[([a-z0-9_-]+)=["']([^"']*)["']\]$/i.exec(s);
+    if (tagAttrMatch) {
+      const [, tag, attr, rawVal] = tagAttrMatch;
+      if (tag && this.tagName.toLowerCase() !== tag.toLowerCase()) {
+        return false;
+      }
+      const want = rawVal!.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      return this.getAttribute(attr!) === want;
     }
     if (s === "[id]") {
       return Boolean(this.getAttribute("id"));
@@ -261,5 +272,71 @@ describe("Shared NotistDocumentHost helpers", () => {
     );
     expect(hitByText).toBe(h2 as unknown as Element);
     expect(h2.scrolledWith?.block).toBe("start");
+  });
+
+  test("marks only block math elements with .notist-doc-math-block and keeps custom block components left-aligned", () => {
+    const doc = new MiniDoc();
+    const root = doc.createElement("div");
+
+    const timeRange = doc.createElement("notist-video-abcd1234-time-range");
+    timeRange.setAttribute("notist-content", "block");
+    root.appendChild(timeRange);
+
+    const typstMath = doc.createElement("notist-typst-93fe1f7d-math");
+    typstMath.setAttribute("notist-content", "block");
+    root.appendChild(typstMath);
+
+    const inlineMath = doc.createElement("notist-typst-93fe1f7d-math");
+    inlineMath.setAttribute("notist-content", "inline");
+    root.appendChild(inlineMath);
+
+    const katexWrap = doc.createElement("div");
+    katexWrap.setAttribute("notist-content", "block");
+    const katexDisplay = doc.createElement("span");
+    katexDisplay.className = "katex-display";
+    katexWrap.appendChild(katexDisplay);
+    root.appendChild(katexWrap);
+
+    expect(isNotistMathBlockElement(timeRange as unknown as Element)).toBe(
+      false,
+    );
+    expect(isNotistMathBlockElement(typstMath as unknown as Element)).toBe(
+      true,
+    );
+    expect(isNotistMathBlockElement(katexWrap as unknown as Element)).toBe(
+      true,
+    );
+
+    const cleanup = enhanceNotistDom(root as unknown as HTMLElement, {
+      vaultRoot: "/vault",
+      enableCodePathRefs: false,
+    });
+
+    expect(timeRange.classList.contains("notist-doc-math-block")).toBe(false);
+    expect(typstMath.classList.contains("notist-doc-math-block")).toBe(true);
+    expect(katexWrap.classList.contains("notist-doc-math-block")).toBe(true);
+    expect(inlineMath.classList.contains("notist-doc-math-block")).toBe(false);
+
+    cleanup();
+
+    const css = readFileSync(
+      resolve(import.meta.dir, "../styles/notist-document.css"),
+      "utf8",
+    );
+    const blockRule =
+      /\.notist-doc-prose\s+\[notist-content="block"\]\s*\{([^}]*)\}/.exec(css);
+    expect(blockRule?.[1]).toContain("text-align: left;");
+    expect(blockRule?.[1]).not.toContain("text-align: center;");
+
+    const mathRule =
+      /\.notist-doc-prose\s+\[notist-content="block"\]\.notist-doc-math-block[\s\S]*?\{([^}]*)\}/.exec(
+        css,
+      );
+    expect(mathRule?.[1]).toContain("text-align: center;");
+
+    const katexRule = /\.notist-doc-prose\s+\.katex-display\s*\{([^}]*)\}/.exec(
+      css,
+    );
+    expect(katexRule?.[1]).toContain("text-align: center;");
   });
 });

@@ -1043,10 +1043,17 @@
   overflow-y: hidden;
   margin: 8px 0;
   padding: 4px 2px;
-  text-align: center;
+  text-align: left;
   white-space: normal;
   word-break: normal;
   overflow-wrap: normal;
+}
+
+.orca-notist-prose [notist-content="block"].notist-doc-math-block,
+.orca-notist-prose .notist-doc-math-block,
+.orca-notist-prose .math-block,
+.orca-notist-prose .katex-display {
+  text-align: center;
 }
 
 .orca-notist-prose [notist-content="inline"] {

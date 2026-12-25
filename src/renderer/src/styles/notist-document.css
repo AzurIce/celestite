@@ -359,10 +359,16 @@
   -webkit-overflow-scrolling: touch;
   margin: 1em 0;
   padding: 6px 2px;
-  text-align: center;
+  text-align: left;
   white-space: normal;
   word-break: normal;
   overflow-wrap: normal;
+}
+
+.notist-doc-prose [notist-content="block"].notist-doc-math-block,
+.notist-doc-prose .notist-doc-math-block,
+.notist-doc-prose .math-block {
+  text-align: center;
 }
 
 .notist-doc-prose [notist-content="block"] svg {
@@ -396,6 +402,7 @@
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   padding: 4px 0;
+  text-align: center;
 }
 
 .notist-doc-prose .katex {
