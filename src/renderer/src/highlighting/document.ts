@@ -178,6 +178,7 @@ export class SyntaxDocument {
           language,
           ranges,
           viewport,
+          this.doc,
         )) {
           if (this.disposed) return;
           const included = child.ranges.filter((r) => r.from < this.doc.length);

@@ -251,6 +251,164 @@ test("Notist Markdown reenters block and inline parsing from a multiline call", 
   expect(tokens).toContainEqual(["text", "function"]);
 });
 
+test("dedents nested indented Notist content blocks without turning them into code blocks", async () => {
+  const source = [
+    '#import "components/video": storyboard, beat, scene, asset',
+    "",
+    '#storyboard("icexiv", "04:30", "16:9", draft: true)[',
+    "",
+    '  #beat("00:00–01:08", "Act 01")[',
+    "",
+    '    #scene("00:00–00:20", "空屏口播")[',
+    "      正文 **重点** `code` [link](./a.md) $x^2$",
+    "",
+    '      #asset("video/src/opening.rs", "Ranim", "就绪")',
+    "",
+    "          indented_code()",
+    "    ]",
+    "",
+    "  ]",
+    "",
+    "]",
+  ].join("\n");
+  const tokens = labels(source, await parse("notist_markdown", source));
+  for (const item of [
+    ["#import", "keyword"],
+    ['"components/video"', "string"],
+    ["storyboard", "function"],
+    ['"icexiv"', "string"],
+    ['"04:30"', "string"],
+    ["draft", "parameter"],
+    ["true", "number"],
+    ["beat", "function"],
+    ['"Act 01"', "string"],
+    ["scene", "function"],
+    ['"空屏口播"', "string"],
+    ["**重点**", "strong"],
+    ["`code`", "literal"],
+    ["./a.md", "url"],
+    ["$x^2$", "string"],
+    ["asset", "function"],
+    ['"video/src/opening.rs"', "string"],
+    ['"Ranim"', "string"],
+    ['"就绪"', "string"],
+  ]) {
+    expect(tokens).toContainEqual(item);
+  }
+  // Genuine +4 relative indentation inside `#scene` remains an indented code block,
+  // while `#scene` and `#asset` themselves must never be swallowed as `literal`.
+  expect(
+    tokens.some(
+      ([text, kind]) => kind === "literal" && text.includes("#scene"),
+    ),
+  ).toBeFalse();
+  expect(
+    tokens.some(
+      ([text, kind]) => kind === "literal" && text.includes("indented_code()"),
+    ),
+  ).toBeTrue();
+});
+
+test("dedents indented block literals inside .not functions and tab/list-indented Notist blocks", async () => {
+  const notSource = [
+    "fn card(title: String) -> Block {",
+    "    [",
+    "        #heading(title)",
+    "",
+    '        Body **bold** #badge("ok")',
+    "    ]",
+    "}",
+  ].join("\n");
+  const notTokens = labels(notSource, await parse("notist", notSource));
+  for (const item of [
+    ["heading", "function"],
+    ["**bold**", "strong"],
+    ["badge", "function"],
+    ['"ok"', "string"],
+  ]) {
+    expect(notTokens).toContainEqual(item);
+  }
+  expect(
+    notTokens.some(
+      ([text, kind]) => kind === "literal" && text.includes("#heading"),
+    ),
+  ).toBeFalse();
+
+  const tabSource = [
+    '#storyboard("a")[',
+    '\t#beat("b")[',
+    '\t\t#scene("c")[',
+    '\t\t\t#asset("d")',
+    "\t\t]",
+    "\t]",
+    "]",
+  ].join("\r\n");
+  const tabTokens = labels(
+    tabSource,
+    await parse("notist_markdown", tabSource),
+  );
+  for (const item of [
+    ["storyboard", "function"],
+    ["beat", "function"],
+    ["scene", "function"],
+    ["asset", "function"],
+    ['"d"', "string"],
+  ]) {
+    expect(tabTokens).toContainEqual(item);
+  }
+});
+
+test("incremental edits changing indentation in nested Notist blocks match a fresh parse", async () => {
+  let doc = asText(
+    [
+      '#storyboard("a")[',
+      '  #beat("b")[',
+      '    #scene("c")[',
+      '      #asset("d")',
+      "    ]",
+      "  ]",
+      "]",
+    ].join("\n"),
+  );
+  const document = new SyntaxDocument("notist_markdown", doc);
+  const check = async () => {
+    const full = { from: 0, to: doc.length };
+    expect(await document.highlight([full])).toEqual(
+      await parse("notist_markdown", doc.toString(), full),
+    );
+  };
+  const apply = (changes: ChangeSet) => {
+    document.apply(ChangeSet.fromJSON(changes.toJSON()));
+    doc = changes.apply(doc);
+  };
+  try {
+    await check();
+    // Increase indentation on #scene and #asset by 2 spaces, then insert another call
+    const sceneIdx = doc.toString().indexOf("#scene");
+    const assetIdx = doc.toString().indexOf("#asset");
+    const c1 = ChangeSet.of(
+      [
+        { from: sceneIdx, insert: "  " },
+        { from: assetIdx, insert: '  #asset("extra")\n        ' },
+      ],
+      doc.length,
+    );
+    const undo1 = c1.invert(doc);
+    apply(c1);
+    await check();
+    expect(
+      labels(
+        doc.toString(),
+        await document.highlight([{ from: 0, to: doc.length }]),
+      ),
+    ).toContainEqual(['"extra"', "string"]);
+    apply(undo1);
+    await check();
+  } finally {
+    document.dispose();
+  }
+});
+
 test("tagged templates combine string fragments but keep substitutions in JavaScript", async () => {
   const source =
     'const view = html`<section id="${key}"><script>let x = 44</script></section>`;';

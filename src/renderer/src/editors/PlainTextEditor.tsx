@@ -2,7 +2,6 @@ import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createMemo, onSettled, Show } from "solid-js";
-import { languageForFile } from "@shared/languages";
 import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
@@ -15,6 +14,7 @@ import { CodeMirrorSurface } from "./cm/CodeMirrorSurface";
 import {
   createCodeEditorExtensions,
   fileEditorExtensions,
+  plainTextLanguageForFile,
   type TextMetrics,
 } from "./cm/extensions";
 import { createLspExtension } from "./cm/lspExtension";
@@ -50,7 +50,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
   );
 
   const language = createMemo(() =>
-    languageForFile(docPath(), props.ctx.doc()?.content),
+    plainTextLanguageForFile(docPath(), props.ctx.doc()?.content),
   );
   const langExtensions = createMemo(() => fileEditorExtensions(language()));
 

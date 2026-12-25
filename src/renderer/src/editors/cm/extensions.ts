@@ -51,7 +51,7 @@ import {
   rectangularSelection,
   tooltips,
 } from "@codemirror/view";
-import type { LanguageId } from "../../../../shared/languages";
+import { languageForFile, type LanguageId } from "../../../../shared/languages";
 import { syntaxHighlighting, syntaxLanguage } from "../../highlighting/syntax";
 import { highlightTheme } from "../../highlighting/theme";
 import { embeddedSelectionField } from "./embeddedSelection";
@@ -243,6 +243,20 @@ const editing: Partial<Record<LanguageId, Extension>> = {
   typescript: typescriptLanguage,
   tsx: tsxLanguage,
 };
+
+/**
+ * Resolves the Tree-sitter syntax language for the Plain text / code editor.
+ * Markdown notes in Celestite use Notist Markdown by default (matching
+ * NotistEditor and the built-in Notist LSP), while MarkdownEditor explicitly
+ * opts into plain CommonMark (`markdown`).
+ */
+export function plainTextLanguageForFile(
+  path: string,
+  source?: string,
+): LanguageId | undefined {
+  const detected = languageForFile(path, source);
+  return detected === "markdown" ? "notist_markdown" : detected;
+}
 
 export function fileEditorExtensions(
   language: LanguageId | undefined,

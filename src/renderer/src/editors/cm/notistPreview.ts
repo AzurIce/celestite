@@ -1185,7 +1185,7 @@ export function buildNotistDecorSet(
           addMark(
             from,
             to,
-            active ? "cm-notist-syntax" : "cm-notist-attr-badge",
+            active ? "cm-notist-attr-inline" : "cm-notist-attr-badge",
           );
         }
         break;
@@ -1428,7 +1428,6 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-strong": {
     fontWeight: "600",
-    color: "var(--text-primary)",
   },
   ".cm-notist-em": {
     fontStyle: "italic",
@@ -1459,7 +1458,7 @@ const notistLivePreviewTheme = EditorView.theme({
     textDecorationStyle: "dotted",
   },
   ".cm-notist-link-raw": {
-    color: "var(--text-secondary)",
+    textDecoration: "none",
   },
   ".cm-notist-syntax": {
     color: "var(--text-muted)",
@@ -1528,10 +1527,17 @@ const notistLivePreviewTheme = EditorView.theme({
     borderBottomRightRadius: "6px",
     paddingBottom: "8px !important",
   },
+  ".cm-notist-directive-line": {
+    color: "var(--text-muted)",
+  },
   ".cm-notist-directive": {
     fontFamily: "var(--font-mono)",
     fontSize: "0.84em",
-    color: "var(--text-muted)",
+  },
+  ".cm-notist-attr-inline": {
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.86em",
+    fontWeight: "400",
   },
   ".cm-notist-attr-badge": {
     fontFamily: "var(--font-mono)",

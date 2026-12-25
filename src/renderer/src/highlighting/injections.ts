@@ -1,3 +1,4 @@
+import type { Text } from "@codemirror/state";
 import type { Node, Query, Tree } from "web-tree-sitter";
 import {
   languageForInjection,
@@ -43,12 +44,104 @@ function contentRanges(
   return ranges;
 }
 
+// Notist strips the minimum common leading indentation of `[...]` block content
+// before parsing it as Markdown (`dedent_block_literal` in notist-core). Mirror
+// that dedent via disjoint included ranges so nested 4+ space indented blocks
+// (e.g. `#storyboard[ #beat[ #scene[...] ] ]` or `.not` block literals) are not
+// misparsed as CommonMark indented code blocks.
+function dedentBlockRanges(spans: readonly Span[], doc: Text): Span[] {
+  if (!spans.length) return [];
+
+  const lines: Span[][] = [[]];
+  for (const span of spans) {
+    const text = doc.sliceString(span.from, span.to);
+    let offset = 0;
+    while (offset < text.length) {
+      const nl = text.indexOf("\n", offset);
+      if (nl === -1) {
+        lines[lines.length - 1].push({
+          from: span.from + offset,
+          to: span.to,
+        });
+        break;
+      }
+      lines[lines.length - 1].push({
+        from: span.from + offset,
+        to: span.from + nl + 1,
+      });
+      lines.push([]);
+      offset = nl + 1;
+    }
+  }
+
+  let minIndent = Infinity;
+  for (const segs of lines) {
+    if (!segs.length) continue;
+    let indent = 0;
+    let sawContent = false;
+    let countingIndent = true;
+    for (const seg of segs) {
+      const text = doc.sliceString(seg.from, seg.to);
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === "\r" || ch === "\n") break;
+        if (countingIndent && (ch === " " || ch === "\t")) {
+          indent++;
+        } else {
+          countingIndent = false;
+          if (ch !== " " && ch !== "\t") {
+            sawContent = true;
+            break;
+          }
+        }
+      }
+      if (sawContent) break;
+    }
+    if (sawContent) {
+      minIndent = Math.min(minIndent, indent);
+      if (minIndent === 0) break;
+    }
+  }
+
+  if (minIndent === 0 || minIndent === Infinity) return [...spans];
+
+  const dedented: Span[] = [];
+  for (const segs of lines) {
+    if (!segs.length) continue;
+    let remaining = minIndent;
+    for (const seg of segs) {
+      let from = seg.from;
+      if (remaining > 0) {
+        const text = doc.sliceString(seg.from, seg.to);
+        let skip = 0;
+        while (
+          skip < text.length &&
+          remaining > 0 &&
+          (text[skip] === " " || text[skip] === "\t")
+        ) {
+          skip++;
+          remaining--;
+        }
+        from += skip;
+        if (skip < text.length) remaining = 0;
+      }
+      if (from >= seg.to) continue;
+      const prev = dedented.at(-1);
+      if (prev && prev.to === from) prev.to = seg.to;
+      else dedented.push({ from, to: seg.to });
+    }
+  }
+
+  return dedented;
+}
+
 export function injectionsFor(
   tree: Tree,
   query: Query,
   language: LanguageId,
   ranges: readonly Span[],
   viewport: Span,
+  doc?: Text,
 ): Injection[] {
   const injections: Injection[] = [];
   const combined = new Map<string, Injection>();
@@ -78,11 +171,18 @@ export function injectionsFor(
         existing.language = id;
       continue;
     }
-    const content = nodes.flatMap(({ node }) =>
+    const rawContent = nodes.flatMap(({ node }) =>
       contentRanges(node, includeChildren, props?.["injection.offset"]).flatMap(
         (part) => inRanges(part, ranges),
       ),
     );
+    const content =
+      doc &&
+      id === "notist_markdown" &&
+      nodes.length === 1 &&
+      nodes[0].node.type === "markdown_block_content"
+        ? dedentBlockRanges(rawContent, doc)
+        : rawContent;
     if (!content.length) continue;
     if (props && "injection.combined" in props) {
       // Combine the fragments on either side of a template interpolation,
