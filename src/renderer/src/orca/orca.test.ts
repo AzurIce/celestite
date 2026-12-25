@@ -22,9 +22,12 @@ import {
 } from "./contextBuilder";
 import {
   areToolActivitiesEqual,
+  canonicalizeUserMessageForMatch,
   createOrcaController,
+  doUserMessagesMatchForReconciliation,
   isNearBottom,
   reconcileChatMessages,
+  shouldSendOnComposerKeyDown,
   type OrcaBridgeApi,
 } from "./controller";
 import {
@@ -1115,6 +1118,426 @@ describe("Keep-alive OrcaController", () => {
       "sel:pinned",
       "auto-file:a.md",
     ]);
+
+    ctrl.dispose();
+  });
+
+  test("optimistic reconciliation absorbs context-chip message across virtual/host vault rewrite, CRLF, attachments, duplicate WS/SSE events, and repeat turns without duplicate You bubbles", async () => {
+    let emitTurn: ((ev: OrcaTurnUpdateEvent) => void) | null = null;
+    const sentPayloads: string[] = [];
+
+    const priorUser = {
+      id: "sess:1:user",
+      role: "user" as const,
+      text: "先帮我解释一下 1.2 节",
+      turnIndex: 1,
+    };
+    const priorAssistant = {
+      id: "sess:2:assistant",
+      role: "assistant" as const,
+      text: "已整理好 1.2 节公式。",
+      turnIndex: 1,
+    };
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life", agent: "antigravity" }],
+        defaultBot: "Life",
+      }),
+      openApp: async () => ({ ok: true }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [
+        {
+          sessionId: "sess-dup-repro",
+          botName: "Life",
+          vaultRoot: "/vault",
+          title: "Celestite · Vault",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      createSession: async () => {
+        throw new Error("unexpected createSession");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [priorUser, priorAssistant],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId, text) => {
+        sentPayloads.push(text);
+        return { sessionId, requestId: "req-repro-1", state: "working" };
+      },
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      onTurnUpdate: (listener) => {
+        emitTurn = listener;
+        return () => {
+          emitTurn = null;
+        };
+      },
+    };
+
+    const ctrl = createOrcaController({ api: () => mockApi });
+    ctrl.setVaultRoot("/vault");
+    await ctrl.refreshStatus();
+    expect(ctrl.messages()).toHaveLength(2);
+
+    // Real reproduction: selection chip with leading blank lines, math block & backslashes
+    const selectionText = [
+      "",
+      "",
+      "$$",
+      'P_"req" &= floor("Difficulty" dot.c "DifficultyFactor" / 100) \\',
+      'Q_"max" &= floor("Quality" dot.c "QualityFactor" / 100) \\',
+      'D_"max" &= floor("Durability" dot.c "DurabilityFactor" / 100)',
+      "$$",
+      "",
+      "（宇宙探索等等级同步配方按当前职业等级动态查 `rLvl`，模板基准耐久固定 `80`。）",
+    ].join("\n");
+
+    ctrl.syncFromActiveEditor({
+      docId: "readme-1",
+      relPath: "scopes/default/projects/icexiv/expert-crafting-rl/README.md",
+      language: "notist_markdown",
+      dirty: false,
+      readOnly: false,
+      cursor: { line: 65, column: 291 },
+      selections: [
+        {
+          startLine: 65,
+          startColumn: 1,
+          endLine: 73,
+          endColumn: 42,
+          text: selectionText,
+          isEmpty: false,
+        },
+      ],
+      totalLines: 200,
+      updatedAt: 10,
+    });
+
+    const userQuestion =
+      "然后你这块我还是没有感受到这个“再乘三项百分比微调因子”它是 Recipe 的属性还是 RecipeLevelTable 的？不能 pele 花个图什么的么？";
+    ctrl.setDraft(userQuestion);
+    expect(await ctrl.sendMessage({ activeScope: "scopes/default" })).toBe(
+      true,
+    );
+    expect(sentPayloads).toHaveLength(1);
+    expect(sentPayloads[0]).toContain("vault: /vault (scope: scopes/default)");
+    // Optimistic bubble inserted immediately
+    expect(ctrl.messages()).toHaveLength(3);
+    expect(ctrl.messages()[2]?.id).toMatch(/^local-/);
+
+    // Poll 1 before Orca persists the user message -> optimistic bubble is preserved
+    emitTurn?.({
+      sessionId: "sess-dup-repro",
+      phase: "working",
+      state: "working",
+      messages: [priorUser, priorAssistant],
+    });
+    expect(ctrl.messages()).toHaveLength(3);
+    expect(ctrl.messages()[2]?.id).toMatch(/^local-/);
+
+    // Poll 2 after Orca persists with host realpath rewritten by remote server + CRLF variation
+    const serverRewrittenText = sentPayloads[0]!
+      .replace(
+        "vault: /vault (scope: scopes/default)",
+        "vault: /home/azurice/Files/Vault (scope: scopes/default)",
+      )
+      .replace(/\n/g, "\r\n");
+
+    expect(
+      doUserMessagesMatchForReconciliation(
+        sentPayloads[0]!,
+        serverRewrittenText,
+      ),
+    ).toBe(true);
+
+    const serverUserMsg = {
+      id: "sess:39:user",
+      role: "user" as const,
+      text: serverRewrittenText,
+      turnIndex: 2,
+    };
+    const workingEvent: OrcaTurnUpdateEvent = {
+      sessionId: "sess-dup-repro",
+      phase: "working",
+      state: "working",
+      messages: [priorUser, priorAssistant, serverUserMsg],
+      activeTools: [{ name: "edit_file", state: "running" }],
+    };
+
+    emitTurn?.(workingEvent);
+    // Must absorb optimistic bubble — NEVER show two identical You bubbles!
+    expect(ctrl.messages()).toHaveLength(3);
+    expect(ctrl.messages()[2]?.id).toBe("sess:39:user");
+    expect(
+      ctrl.messages().filter((m) => m.text.includes(userQuestion)),
+    ).toHaveLength(1);
+
+    // Duplicate WS / SSE delivery of the exact same turn-update event must stay idempotent
+    const refAfterPoll = ctrl.messages();
+    emitTurn?.(workingEvent);
+    emitTurn?.({
+      ...workingEvent,
+      messages: workingEvent.messages!.map((m) => ({ ...m })),
+    });
+    expect(ctrl.messages()).toBe(refAfterPoll);
+    expect(ctrl.messages()).toHaveLength(3);
+
+    // Turn finishes with assistant reply
+    const finalAssistant = {
+      id: "sess:45:assistant",
+      role: "assistant" as const,
+      text: "加好了！在 1.2 节开头直接放了一张 Pele 流程图。",
+      turnIndex: 2,
+    };
+    emitTurn?.({
+      sessionId: "sess-dup-repro",
+      phase: "done",
+      state: "idle",
+      messages: [priorUser, priorAssistant, serverUserMsg, finalAssistant],
+    });
+    expect(ctrl.messages()).toHaveLength(4);
+    expect(
+      ctrl.messages().filter((m) => m.text.includes(userQuestion)),
+    ).toHaveLength(1);
+
+    // Legitimate repeated identical short message ("继续") & queued follow-up
+    ctrl.setFollowActiveFile(false);
+    ctrl.clearChips();
+    ctrl.setDraft("继续");
+    expect(await ctrl.sendMessage()).toBe(true);
+    ctrl.setDraft("继续");
+    expect(await ctrl.sendMessage({ now: true })).toBe(true);
+    expect(ctrl.messages()).toHaveLength(6);
+
+    // Only the first "继续" persisted so far -> keep second optimistic bubble
+    const cont1 = {
+      id: "sess:46:user",
+      role: "user" as const,
+      text: "继续",
+      turnIndex: 3,
+    };
+    emitTurn?.({
+      sessionId: "sess-dup-repro",
+      phase: "working",
+      state: "working",
+      messages: [
+        priorUser,
+        priorAssistant,
+        serverUserMsg,
+        finalAssistant,
+        cont1,
+      ],
+    });
+    expect(ctrl.messages()).toHaveLength(6);
+    expect(ctrl.messages()[4]?.id).toBe("sess:46:user");
+    expect(ctrl.messages()[5]?.id).toMatch(/^local-/);
+
+    // Both "继续" persisted -> both optimistic bubbles absorbed cleanly
+    const cont2 = {
+      id: "sess:47:user",
+      role: "user" as const,
+      text: "继续",
+      turnIndex: 4,
+    };
+    emitTurn?.({
+      sessionId: "sess-dup-repro",
+      phase: "working",
+      state: "working",
+      messages: [
+        priorUser,
+        priorAssistant,
+        serverUserMsg,
+        finalAssistant,
+        cont1,
+        cont2,
+      ],
+    });
+    expect(ctrl.messages()).toHaveLength(6);
+    expect(ctrl.messages()[5]?.id).toBe("sess:47:user");
+
+    // Verify canonicalizer also handles attachment directory differences & vault paths with spaces
+    const attOpt = [
+      "[Celestite Context]",
+      "vault: /vault (scope: my notes)",
+      "active_file: a.md (dirty: false)",
+      "(Use `celestite_*` MCP tools to inspect unsaved buffers, LSP symbols/references, or Notist AST/IR.)",
+      "",
+      "[Attached Images]",
+      "- /client/orca-attachments/1700-abcd.png",
+      "(Please inspect attached image file(s) with read_file.)",
+      "",
+      "看下这张图",
+    ].join("\n");
+    const attSrv = [
+      "[Celestite Context]",
+      "vault: /Users/me/My Vault (scope: my notes)",
+      "active_file: a.md (dirty: false)",
+      "(Use `celestite_*` MCP tools to inspect unsaved buffers, LSP symbols/references, or Notist AST/IR.)",
+      "",
+      "[Attached Images]",
+      "- /home/azurice/.config/celestite/orca-attachments/1700-abcd.png",
+      "(Please inspect attached image file(s) with read_file.)",
+      "",
+      "看下这张图  ",
+    ].join("\r\n");
+    expect(canonicalizeUserMessageForMatch(attOpt)).toBe(
+      canonicalizeUserMessageForMatch(attSrv),
+    );
+
+    ctrl.dispose();
+  });
+
+  test("IME Enter guard and in-flight send lock prevent accidental or double-click duplicate sends", async () => {
+    // 1. Composer Enter key guard (IME composing, post-compositionend race, keyCode 229, repeat, Shift+Enter)
+    const baseKey = {
+      key: "Enter",
+      shiftKey: false,
+      altKey: false,
+      isComposing: false,
+      repeat: false,
+      keyCode: 13,
+    };
+    expect(shouldSendOnComposerKeyDown(baseKey, false)).toBe(true);
+    expect(
+      shouldSendOnComposerKeyDown({ ...baseKey, isComposing: true }, false),
+    ).toBe(false);
+    expect(shouldSendOnComposerKeyDown(baseKey, true)).toBe(false);
+    expect(
+      shouldSendOnComposerKeyDown({ ...baseKey, keyCode: 229 }, false),
+    ).toBe(false);
+    expect(
+      shouldSendOnComposerKeyDown({ ...baseKey, repeat: true }, false),
+    ).toBe(false);
+    expect(
+      shouldSendOnComposerKeyDown({ ...baseKey, shiftKey: true }, false),
+    ).toBe(false);
+    expect(
+      shouldSendOnComposerKeyDown({ ...baseKey, altKey: true }, false),
+    ).toBe(false);
+    expect(
+      shouldSendOnComposerKeyDown({ ...baseKey, key: "a", keyCode: 65 }, false),
+    ).toBe(false);
+
+    // 2. Concurrent double-submit while createSession / sendMessage is in-flight
+    let createCalls = 0;
+    const sentCalls: string[] = [];
+    let releaseCreate!: () => void;
+    let releaseSend!: () => void;
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life" }],
+        defaultBot: "Life",
+      }),
+      openApp: async () => ({ ok: true }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [],
+      createSession: async (botName, vaultRoot) => {
+        createCalls += 1;
+        await new Promise<void>((resolve) => {
+          releaseCreate = resolve;
+        });
+        return {
+          sessionId: "sess-lock-1",
+          botName,
+          vaultRoot,
+          title: "New",
+          createdAt: 1,
+          updatedAt: 1,
+        };
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId, text) => {
+        sentCalls.push(text);
+        await new Promise<void>((resolve) => {
+          releaseSend = resolve;
+        });
+        return { sessionId, requestId: "req-lock-1", state: "working" };
+      },
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({ api: () => mockApi });
+    ctrl.setVaultRoot("/vault");
+    await ctrl.refreshStatus();
+
+    ctrl.setDraft("只发一次");
+    const firstSend = ctrl.sendMessage();
+    expect(ctrl.sending()).toBe(true);
+    // Rapid second click / Enter while createSession is still awaiting
+    const secondSend = ctrl.sendMessage();
+    expect(await secondSend).toBe(false);
+
+    releaseCreate();
+    // Wait a microtask so sendMessage reaches api.sendMessage
+    await new Promise((r) => setTimeout(r, 10));
+    expect(ctrl.sending()).toBe(true);
+    // Rapid third submit while api.sendMessage is still awaiting
+    ctrl.setDraft("重复点击");
+    expect(await ctrl.sendMessage()).toBe(false);
+
+    releaseSend();
+    expect(await firstSend).toBe(true);
+    expect(ctrl.sending()).toBe(false);
+    expect(createCalls).toBe(1);
+    expect(sentCalls).toEqual(["只发一次"]);
+    expect(ctrl.messages()).toHaveLength(1);
 
     ctrl.dispose();
   });

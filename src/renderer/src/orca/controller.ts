@@ -26,6 +26,7 @@ import {
   createAutoSelectionChipFromEditor,
   createChipsFromEditor,
   isSameFileContextFingerprint,
+  parseUserMessagePayload,
   resolvePushContextForSend,
   type DiagnosticsSnapshotForChip,
   type FileContextChip,
@@ -112,6 +113,100 @@ export function isWorkingState(state: string | undefined): boolean {
     lower === "starting" ||
     lower === "thinking"
   );
+}
+
+/**
+ * Canonicalizes a user message payload so optimistic bubbles match the
+ * server transcript even when:
+ * - remote HTTP/WS rewrites `vault: /vault` <-> `vault: /real/host/path`
+ *   inside `[Celestite Context]` (with or without `(scope: ...)`);
+ * - line endings differ (`\r\n` vs `\n`) or trailing spaces/blank lines vary;
+ * - attachment directory prefixes differ while filenames match.
+ */
+export function canonicalizeUserMessageForMatch(rawText: string): string {
+  const normalized = rawText
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .replace(
+      /^(\[Celestite Context\]\nvault:\s+)[^\n]*?(?:(\s+\(scope:\s+[^)\n]*\)))?(?=\n|$)/,
+      (_match, prefix: string, scope?: string) =>
+        `${prefix}<vault>${scope ?? ""}`,
+    );
+  const parsed = parseUserMessagePayload(normalized);
+  const canonicalContext = parsed.contextBlock
+    ? parsed.contextBlock.replace(/[ \t]+$/gm, "").trim()
+    : "";
+  const canonicalImages = parsed.attachedImages
+    .map((img) => img.filename.toLowerCase())
+    .join("\0");
+  const canonicalBody = parsed.body.replace(/[ \t]+$/gm, "").trim();
+  return `${canonicalContext}\u0001${canonicalImages}\u0001${canonicalBody}`;
+}
+
+export function doUserMessagesMatchForReconciliation(
+  optimisticText: string,
+  serverText: string,
+): boolean {
+  return (
+    canonicalizeUserMessageForMatch(optimisticText) ===
+    canonicalizeUserMessageForMatch(serverText)
+  );
+}
+
+export function shouldSendOnComposerKeyDown(
+  e: Pick<
+    KeyboardEvent,
+    "key" | "shiftKey" | "altKey" | "isComposing" | "repeat" | "keyCode"
+  >,
+  imeComposing = false,
+): boolean {
+  if (e.key !== "Enter") return false;
+  if (e.shiftKey || e.altKey) return false;
+  if (e.repeat) return false;
+  if (e.isComposing || imeComposing || e.keyCode === 229) return false;
+  return true;
+}
+
+function canonicalizeMessageForAnchor(msg: OrcaChatMessage): string {
+  return msg.role === "user"
+    ? canonicalizeUserMessageForMatch(msg.text)
+    : msg.text.replace(/\r\n?/g, "\n").trim();
+}
+
+interface OptimisticAnchor {
+  tail: Array<{ role: OrcaChatMessage["role"]; canonicalKey: string }>;
+}
+
+interface PendingOptimisticEntry {
+  message: OrcaChatMessage;
+  canonicalKey: string;
+  anchor: OptimisticAnchor | null;
+  priorSameAfterAnchor: number;
+}
+
+function findAnchorEndIndex(
+  incoming: readonly OrcaChatMessage[],
+  incomingKeys: readonly string[],
+  anchor: OptimisticAnchor | null,
+): number | null {
+  if (!anchor || anchor.tail.length === 0) return -1;
+  const tailLen = anchor.tail.length;
+  for (let idx = incoming.length - 1; idx >= tailLen - 1; idx--) {
+    let matched = true;
+    for (let offset = 0; offset < tailLen; offset++) {
+      const target = anchor.tail[tailLen - 1 - offset]!;
+      const msg = incoming[idx - offset]!;
+      if (
+        msg.role !== target.role ||
+        incomingKeys[idx - offset] !== target.canonicalKey
+      ) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return idx;
+  }
+  return null;
 }
 
 function areCardSlotsEqual(
@@ -315,6 +410,7 @@ export function createOrcaController(
   const [activeTools, setActiveTools] = createSignal<OrcaToolActivity[]>([]);
   const [stageSummary, setStageSummary] = createSignal<string | null>(null);
   const [working, setWorking] = createSignal(false);
+  const [sending, setSending] = createSignal(false);
   const [workingStartedAt, setWorkingStartedAt] = createSignal<number | null>(
     null,
   );
@@ -347,7 +443,10 @@ export function createOrcaController(
   let inflightSyncKey: string | null = null;
   let lastFocusSyncAt = 0;
   let mcpNoticeTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingOptimisticMessage: OrcaChatMessage | null = null;
+  let lastConfirmedServerMessages: readonly OrcaChatMessage[] = [];
+  let pendingOptimisticMessages: PendingOptimisticEntry[] = [];
+  let optimisticSeq = 0;
+  let sendInFlight = false;
   let lastEditorSnapshot: ActiveEditorSnapshot | null = null;
   let dismissedAutoSelectionSig: string | null = null;
 
@@ -413,19 +512,46 @@ export function createOrcaController(
     incoming: readonly OrcaChatMessage[],
     options?: { preserveOptimistic?: boolean },
   ) => {
+    lastConfirmedServerMessages = incoming;
     let effective = incoming;
-    if (pendingOptimisticMessage) {
-      const pending = pendingOptimisticMessage;
-      const tailWindow = incoming.slice(-4);
-      const alreadyPresent = tailWindow.some(
-        (m) => m.role === "user" && m.text.trim() === pending.text.trim(),
-      );
-      if (alreadyPresent) {
-        pendingOptimisticMessage = null;
-      } else if (options?.preserveOptimistic) {
-        effective = [...incoming, pending];
-      } else {
-        pendingOptimisticMessage = null;
+    if (pendingOptimisticMessages.length > 0) {
+      const incomingKeys = incoming.map((m) => canonicalizeMessageForAnchor(m));
+      const remaining: PendingOptimisticEntry[] = [];
+
+      for (const entry of pendingOptimisticMessages) {
+        const anchorIdx = findAnchorEndIndex(
+          incoming,
+          incomingKeys,
+          entry.anchor,
+        );
+        let alreadyPresent = false;
+        if (anchorIdx === null) {
+          // Anchor rolled off the --limit sliding window; match any occurrence in incoming.
+          alreadyPresent = incoming.some(
+            (m, i) =>
+              m.role === "user" && incomingKeys[i] === entry.canonicalKey,
+          );
+        } else {
+          let matchesAfterAnchor = 0;
+          for (let i = anchorIdx + 1; i < incoming.length; i++) {
+            if (
+              incoming[i]!.role === "user" &&
+              incomingKeys[i] === entry.canonicalKey
+            ) {
+              matchesAfterAnchor += 1;
+            }
+          }
+          alreadyPresent = matchesAfterAnchor > entry.priorSameAfterAnchor;
+        }
+
+        if (!alreadyPresent && options?.preserveOptimistic) {
+          remaining.push(entry);
+        }
+      }
+
+      pendingOptimisticMessages = remaining;
+      if (remaining.length > 0) {
+        effective = [...incoming, ...remaining.map((e) => e.message)];
       }
     }
 
@@ -495,7 +621,7 @@ export function createOrcaController(
   ) => {
     const nextWorking = isWorkingState(res.state);
     applyMessagesReconciled(res.messages, {
-      preserveOptimistic: nextWorking && fromLocalTurn,
+      preserveOptimistic: nextWorking && (fromLocalTurn || localWaitActive),
     });
     applyTrailingSlotsReconciled(res.trailingCardSlots);
     setSessionLimited(Boolean(res.limited));
@@ -620,7 +746,7 @@ export function createOrcaController(
         setTurnState(event.state ?? "working");
       } else if (event.phase === "done") {
         localWaitActive = false;
-        pendingOptimisticMessage = null;
+        pendingOptimisticMessages = [];
         const nextState = event.state ?? "idle";
         const stillWorking = isWorkingState(nextState);
         setWorkingWithTimer(stillWorking);
@@ -634,7 +760,7 @@ export function createOrcaController(
         scheduleNextPoll();
       } else if (event.phase === "timed_out") {
         localWaitActive = false;
-        pendingOptimisticMessage = null;
+        pendingOptimisticMessages = [];
         setWorkingWithTimer(false);
         setWorkingSource("idle");
         setTurnState("timed_out");
@@ -644,7 +770,7 @@ export function createOrcaController(
         scheduleNextPoll();
       } else if (event.phase === "error") {
         localWaitActive = false;
-        pendingOptimisticMessage = null;
+        pendingOptimisticMessages = [];
         setWorkingWithTimer(false);
         setWorkingSource("idle");
         setTurnState("error");
@@ -677,7 +803,8 @@ export function createOrcaController(
     if (!api || disposed) return;
     const myEpoch = ++syncEpoch;
     localWaitActive = false;
-    pendingOptimisticMessage = null;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
     clearPollTimer();
     setLoadingMessages(true);
     setRefreshing(true);
@@ -896,7 +1023,8 @@ export function createOrcaController(
     if (vaultRoot() === root) return;
     syncEpoch += 1;
     localWaitActive = false;
-    pendingOptimisticMessage = null;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
     clearPollTimer();
     setVaultRootSignal(root);
     setActiveSessionId(null);
@@ -931,7 +1059,8 @@ export function createOrcaController(
     if (!botName || botName === selectedBot()) return;
     syncEpoch += 1;
     localWaitActive = false;
-    pendingOptimisticMessage = null;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
     clearPollTimer();
     setSelectedBot(botName);
     setBotResolution(null);
@@ -955,7 +1084,8 @@ export function createOrcaController(
     if (!sessionId || sessionId === activeSessionId()) return;
     syncEpoch += 1;
     localWaitActive = false;
-    pendingOptimisticMessage = null;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
     clearPollTimer();
     setActiveSessionId(sessionId);
     setLastSelectedSessionId(sessionId);
@@ -986,7 +1116,8 @@ export function createOrcaController(
     if (!api || !root) return null;
     syncEpoch += 1;
     localWaitActive = false;
-    pendingOptimisticMessage = null;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
     clearPollTimer();
     setError(null);
     setChatUnavailable(false);
@@ -1149,91 +1280,135 @@ export function createOrcaController(
     now?: boolean;
     activeScope?: string;
   }): Promise<boolean> => {
+    if (sendInFlight) return false;
     const api = getApi();
     const text = draft().trim();
     const currentAttachments = attachments();
     if (!api || (!text && currentAttachments.length === 0)) return false;
 
-    const root = vaultRoot();
-    let sessionId = activeSessionId();
-    if (!sessionId) {
-      if (!root) {
-        setError("Open a vault or select an existing conversation first.");
-        return false;
-      }
-      const created = await createNewSession();
-      if (!created) return false;
-      sessionId = created.sessionId;
-    }
-
-    ensureSubscribed();
-    setError(null);
-    setChatUnavailable(false);
-
-    const currentChips = chips();
-    const activeScope = sendOpts?.activeScope ?? "";
-    const pushOutcome = resolvePushContextForSend({
-      vaultRoot: root,
-      activeScope,
-      chips: currentChips,
-      lastSentFileContext: lastSentContextBySession.get(sessionId) ?? null,
-    });
-
-    const imagesBlock = buildAttachedImagesBlock(currentAttachments);
-    const outgoingText = composeOutgoingMessage(
-      text,
-      pushOutcome.header,
-      imagesBlock,
-    );
-
-    if (pushOutcome.nextFingerprint) {
-      lastSentContextBySession.set(sessionId, pushOutcome.nextFingerprint);
-      setSentContextVersion((n) => n + 1);
-    }
-
-    // Consume one-shot selection/diagnostics chips and image attachments immediately
-    const consumedAutoSel = currentChips.find(
-      (c): c is SelectionContextChip =>
-        c.kind === "selection" && Boolean(c.autoSynced) && !c.pinned,
-    );
-    if (consumedAutoSel?.selectionSignature) {
-      dismissedAutoSelectionSig = consumedAutoSel.selectionSignature;
-    } else if (lastEditorSnapshot) {
-      const currentSig = computeSelectionSignature(lastEditorSnapshot);
-      const consumedExplicitSel = currentChips.some(
-        (c) => c.kind === "selection" && !c.pinned,
-      );
-      if (consumedExplicitSel && currentSig) {
-        dismissedAutoSelectionSig = currentSig;
-      }
-    }
-
-    setChips((prev) => consumeOneShotChipsAfterSend(prev));
-    setAttachments([]);
-    if (followActiveFile() && lastEditorSnapshot) {
-      syncFromActiveEditor(lastEditorSnapshot);
-    }
-
-    syncEpoch += 1;
-    localWaitActive = true;
-    clearPollTimer();
-
-    const optimisticMsg: OrcaChatMessage = {
-      id: `local-${Date.now()}`,
-      role: "user",
-      text: outgoingText,
-      timestamp: Date.now(),
-    };
-    pendingOptimisticMessage = optimisticMsg;
-    setMessages((prev) => [...prev, optimisticMsg]);
-    setDraft("");
-    setWorkingWithTimer(true, true);
-    setWorkingSource("local");
-    setTurnState("working");
-
-    const needsWake = !wokenSessionIds.has(sessionId);
+    sendInFlight = true;
+    setSending(true);
+    let optimisticMsg: OrcaChatMessage | null = null;
 
     try {
+      const root = vaultRoot();
+      let sessionId = activeSessionId();
+      if (!sessionId) {
+        if (!root) {
+          setError("Open a vault or select an existing conversation first.");
+          return false;
+        }
+        const created = await createNewSession();
+        if (!created) return false;
+        sessionId = created.sessionId;
+      }
+
+      ensureSubscribed();
+      setError(null);
+      setChatUnavailable(false);
+
+      const currentChips = chips();
+      const activeScope = sendOpts?.activeScope ?? "";
+      const pushOutcome = resolvePushContextForSend({
+        vaultRoot: root,
+        activeScope,
+        chips: currentChips,
+        lastSentFileContext: lastSentContextBySession.get(sessionId) ?? null,
+      });
+
+      const imagesBlock = buildAttachedImagesBlock(currentAttachments);
+      const outgoingText = composeOutgoingMessage(
+        text,
+        pushOutcome.header,
+        imagesBlock,
+      );
+
+      if (pushOutcome.nextFingerprint) {
+        lastSentContextBySession.set(sessionId, pushOutcome.nextFingerprint);
+        setSentContextVersion((n) => n + 1);
+      }
+
+      // Consume one-shot selection/diagnostics chips and image attachments immediately
+      const consumedAutoSel = currentChips.find(
+        (c): c is SelectionContextChip =>
+          c.kind === "selection" && Boolean(c.autoSynced) && !c.pinned,
+      );
+      if (consumedAutoSel?.selectionSignature) {
+        dismissedAutoSelectionSig = consumedAutoSel.selectionSignature;
+      } else if (lastEditorSnapshot) {
+        const currentSig = computeSelectionSignature(lastEditorSnapshot);
+        const consumedExplicitSel = currentChips.some(
+          (c) => c.kind === "selection" && !c.pinned,
+        );
+        if (consumedExplicitSel && currentSig) {
+          dismissedAutoSelectionSig = currentSig;
+        }
+      }
+
+      setChips((prev) => consumeOneShotChipsAfterSend(prev));
+      setAttachments([]);
+      if (followActiveFile() && lastEditorSnapshot) {
+        syncFromActiveEditor(lastEditorSnapshot);
+      }
+
+      syncEpoch += 1;
+      localWaitActive = true;
+      clearPollTimer();
+
+      const canonicalKey = canonicalizeUserMessageForMatch(outgoingText);
+      const baseServer = lastConfirmedServerMessages;
+      const baseKeys = baseServer.map((m) => canonicalizeMessageForAnchor(m));
+      let anchorEndIdx = -1;
+      for (let i = baseServer.length - 1; i >= 0; i--) {
+        if (!(baseServer[i]!.role === "user" && baseKeys[i] === canonicalKey)) {
+          anchorEndIdx = i;
+          break;
+        }
+      }
+      const anchor: OptimisticAnchor | null =
+        anchorEndIdx >= 0
+          ? {
+              tail: baseServer
+                .slice(Math.max(0, anchorEndIdx - 1), anchorEndIdx + 1)
+                .map((m, idx) => ({
+                  role: m.role,
+                  canonicalKey: baseKeys[Math.max(0, anchorEndIdx - 1) + idx]!,
+                })),
+            }
+          : null;
+      let serverSameAfterAnchor = 0;
+      for (let i = anchorEndIdx + 1; i < baseServer.length; i++) {
+        if (baseServer[i]!.role === "user" && baseKeys[i] === canonicalKey) {
+          serverSameAfterAnchor += 1;
+        }
+      }
+      const pendingSameAfterAnchor = pendingOptimisticMessages.filter(
+        (p) => p.canonicalKey === canonicalKey,
+      ).length;
+
+      optimisticMsg = {
+        id: `local-${Date.now()}-${++optimisticSeq}`,
+        role: "user",
+        text: outgoingText,
+        timestamp: Date.now(),
+      };
+      pendingOptimisticMessages = [
+        ...pendingOptimisticMessages,
+        {
+          message: optimisticMsg,
+          canonicalKey,
+          anchor,
+          priorSameAfterAnchor: serverSameAfterAnchor + pendingSameAfterAnchor,
+        },
+      ];
+      setMessages((prev) => [...prev, optimisticMsg!]);
+      setDraft("");
+      setWorkingWithTimer(true, true);
+      setWorkingSource("local");
+      setTurnState("working");
+
+      const needsWake = !wokenSessionIds.has(sessionId);
+
       await api.sendMessage(sessionId, outgoingText, {
         now: sendOpts?.now,
         botName: selectedBot(),
@@ -1253,17 +1428,28 @@ export function createOrcaController(
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      localWaitActive = false;
-      pendingOptimisticMessage = null;
-      setWorkingWithTimer(false);
-      setWorkingSource("idle");
-      setTurnState("error");
+      if (optimisticMsg) {
+        const failedId = optimisticMsg.id;
+        pendingOptimisticMessages = pendingOptimisticMessages.filter(
+          (entry) => entry.message.id !== failedId,
+        );
+        setMessages((prev) => prev.filter((m) => m.id !== failedId));
+      }
+      localWaitActive = pendingOptimisticMessages.length > 0;
+      if (!localWaitActive) {
+        setWorkingWithTimer(false);
+        setWorkingSource("idle");
+        setTurnState("error");
+      }
       setError(msg);
       if (looksChatUnavailable(msg)) {
         setChatUnavailable(true);
       }
       scheduleNextPoll();
       return false;
+    } finally {
+      sendInFlight = false;
+      setSending(false);
     }
   };
 
@@ -1406,7 +1592,10 @@ export function createOrcaController(
     initialized = false;
     syncEpoch += 1;
     localWaitActive = false;
-    pendingOptimisticMessage = null;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
+    sendInFlight = false;
+    setSending(false);
     wokenSessionIds.clear();
     lastSentContextBySession.clear();
     setStatus(null);
@@ -1466,6 +1655,7 @@ export function createOrcaController(
     activeTools,
     stageSummary,
     working,
+    sending,
     workingStartedAt,
     workingSource,
     turnState,

@@ -725,15 +725,23 @@ describe("Headless server — --enable-orca flag, auth, 403 disabled state, atta
           };
         }
         if (key === "agent read") {
+          const entries: Array<{ id: string; role: string; text: string }> = [
+            { id: "m1", role: "user", text: "Hello Life" },
+            { id: "m2", role: "assistant", text: "Hi from Life!" },
+          ];
+          if (sentPrompts.length > 0) {
+            entries.push({
+              id: "m3",
+              role: "user",
+              text: sentPrompts[sentPrompts.length - 1]!,
+            });
+          }
           return {
             stdout: JSON.stringify({
               ok: true,
               result: {
                 state: "idle",
-                entries: [
-                  { id: "m1", role: "user", text: "Hello Life" },
-                  { id: "m2", role: "assistant", text: "Hi from Life!" },
-                ],
+                entries,
               },
             }),
             stderr: "",
@@ -868,7 +876,21 @@ describe("Headless server — --enable-orca flag, auth, 403 disabled state, atta
     const decoder = new TextDecoder();
     await sseReader.read(); // connected comment
 
-    // Send message with virtual /vault header (rewritten to real host root for Life)
+    // Send message with virtual /vault header + multiline selection containing blank lines
+    // (rewritten to real host root for Life, and sanitized back to /vault on read/SSE)
+    const contextPrompt = [
+      "[Celestite Context]",
+      "vault: /vault (scope: scopes/default)",
+      "active_file: docs/hello.md (language: notist_markdown, dirty: false)",
+      "selection (L1-L4, 16 chars):",
+      "```notist_markdown",
+      "",
+      "$$x = 1$$",
+      "```",
+      "(Use `celestite_*` MCP tools to inspect unsaved buffers, LSP symbols/references, or Notist AST/IR.)",
+      "",
+      "Explain line 2",
+    ].join("\n");
     const sendRes = await fetch(
       `${srv.baseUrl}/api/orca/sessions/sess-new-1/messages`,
       {
@@ -876,12 +898,15 @@ describe("Headless server — --enable-orca flag, auth, 403 disabled state, atta
         headers: jsonHeaders,
         body: JSON.stringify({
           botName: "Life",
-          text: "[Celestite Context]\nvault: /vault\nactive_file: docs/hello.md\n\nExplain line 2",
+          text: contextPrompt,
         }),
       },
     );
     expect(sendRes.status).toBe(200);
-    expect(sentPrompts[0]).toContain(`vault: ${srv.workspace.getRootPath()}`);
+    expect(sentPrompts[0]).toContain(
+      `vault: ${srv.workspace.getRootPath()} (scope: scopes/default)`,
+    );
+    expect(sentPrompts[0]).toContain("Explain line 2");
 
     // Save a Notist card and verify REST + SSE card-created
     await cardStore.saveCard({
@@ -917,6 +942,21 @@ describe("Headless server — --enable-orca flag, auth, 403 disabled state, atta
     expect(sseBuffer).toContain("event: orca:turn-update");
     expect(sseBuffer).toContain("event: orca:card-created");
     expect(sseBuffer).toContain("card_abc12345");
+    // Host realpath inside user [Celestite Context] is sanitized back to /vault on SSE & read
+    expect(sseBuffer).toContain("vault: /vault (scope: scopes/default)");
+    expect(sseBuffer).not.toContain(`vault: ${srv.workspace.getRootPath()}`);
+
+    const readAfterSend = (await (
+      await fetch(`${srv.baseUrl}/api/orca/sessions/sess-new-1/messages`, {
+        headers,
+      })
+    ).json()) as { messages: Array<{ role: string; text: string }> };
+    expect(readAfterSend.messages[2]?.text).toContain(
+      "vault: /vault (scope: scopes/default)",
+    );
+    expect(readAfterSend.messages[2]?.text).not.toContain(
+      `vault: ${srv.workspace.getRootPath()}`,
+    );
 
     const cardsList = (await (
       await fetch(`${srv.baseUrl}/api/orca/cards?vaultRoot=/vault`, { headers })

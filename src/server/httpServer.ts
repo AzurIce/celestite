@@ -50,8 +50,11 @@ import {
 import type { LspServerStatus } from "../shared/lsp";
 import {
   MAX_ORCA_ATTACHMENT_BYTES,
+  type OrcaChatMessage,
   type OrcaNotistCardRecord,
+  type OrcaReadSessionResult,
   type OrcaSessionRecord,
+  type OrcaTurnUpdateEvent,
 } from "../shared/orca";
 import { pastedImageExtension } from "../shared/pastedImage";
 import {
@@ -212,16 +215,54 @@ function rewriteVirtualVaultInOutgoingPrompt(
   text: string,
   rootRealPath: string,
 ): string {
-  if (!text.startsWith("[Celestite Context]\n")) return text;
-  const endMarker = "\n\n";
-  const headerEnd = text.indexOf(endMarker);
-  const head = headerEnd === -1 ? text : text.slice(0, headerEnd);
-  const tail = headerEnd === -1 ? "" : text.slice(headerEnd);
-  const rewrittenHead = head.replace(
-    /^(vault:\s+)\/vault(\b|$)/m,
-    `$1${rootRealPath}$2`,
+  if (!/^\[Celestite Context\]\r?\n/.test(text)) return text;
+  return text.replace(
+    /^(\[Celestite Context\]\r?\nvault:\s+)\/vault(?=\s|$)/,
+    `$1${rootRealPath}`,
   );
-  return `${rewrittenHead}${tail}`;
+}
+
+function sanitizeOrcaMessageForHttp(
+  msg: OrcaChatMessage,
+  rootRealPath: string,
+): OrcaChatMessage {
+  if (msg.role !== "user" || !/^\[Celestite Context\]\r?\n/.test(msg.text)) {
+    return msg;
+  }
+  const normRoot = rootRealPath.replace(/\/+$/, "");
+  const escapedRoot = normRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rewritten = msg.text.replace(
+    new RegExp(
+      `^(\\[Celestite Context\\]\\r?\\nvault:\\s+)${escapedRoot}(?=\\s|$)`,
+    ),
+    `$1${VIRTUAL_VAULT_ROOT}`,
+  );
+  return rewritten === msg.text ? msg : { ...msg, text: rewritten };
+}
+
+function sanitizeOrcaReadResultForHttp(
+  snapshot: OrcaReadSessionResult,
+  rootRealPath: string,
+): OrcaReadSessionResult {
+  return {
+    ...snapshot,
+    messages: snapshot.messages.map((m) =>
+      sanitizeOrcaMessageForHttp(m, rootRealPath),
+    ),
+  };
+}
+
+function sanitizeOrcaTurnUpdateForHttp(
+  event: OrcaTurnUpdateEvent,
+  rootRealPath: string,
+): OrcaTurnUpdateEvent {
+  if (!event.messages) return event;
+  return {
+    ...event,
+    messages: event.messages.map((m) =>
+      sanitizeOrcaMessageForHttp(m, rootRealPath),
+    ),
+  };
 }
 
 async function pipeWebResponse(
@@ -606,8 +647,9 @@ export async function startCelestiteServer(
         attachmentUrlPrefix: DEFAULT_HTTP_ATTACHMENT_URL_PREFIX,
       });
     orcaBridge.setTurnUpdateEmitter((event) => {
-      sseHub.broadcastOrcaTurnUpdate(event);
-      wsHub?.broadcastOrcaTurnUpdate(event);
+      const sanitized = sanitizeOrcaTurnUpdateForHttp(event, rootRealPath);
+      sseHub.broadcastOrcaTurnUpdate(sanitized);
+      wsHub?.broadcastOrcaTurnUpdate(sanitized);
     });
 
     orcaCardStore =
@@ -1625,7 +1667,11 @@ export async function startCelestiteServer(
               sessionId,
               limit && Number.isFinite(limit) ? limit : undefined,
             );
-            sendJson(res, 200, snapshot);
+            sendJson(
+              res,
+              200,
+              sanitizeOrcaReadResultForHttp(snapshot, rootRealPath),
+            );
             return;
           }
 

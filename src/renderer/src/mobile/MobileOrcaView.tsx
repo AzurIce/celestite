@@ -48,6 +48,7 @@ import {
 import {
   getOrcaController,
   isNearBottom,
+  shouldSendOnComposerKeyDown,
   type OrcaController,
 } from "../orca/controller";
 import {
@@ -965,6 +966,8 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
   let textareaEl: HTMLTextAreaElement | undefined;
   let fileInputEl: HTMLInputElement | undefined;
   let stickToBottom = true;
+  let isImeComposing = false;
+  let compositionEndTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scrollToBottom = () => {
     queueMicrotask(() => {
@@ -997,6 +1000,10 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
     document.addEventListener("visibilitychange", handleVisibility);
     document.addEventListener("keydown", handleKeyDown);
     return () => {
+      if (compositionEndTimer !== null) {
+        clearTimeout(compositionEndTimer);
+        compositionEndTimer = null;
+      }
       window.removeEventListener("focus", handleWindowFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
       document.removeEventListener("keydown", handleKeyDown);
@@ -1172,7 +1179,7 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
   );
 
   const handleSend = (now = false) => {
-    if (!canSend()) return;
+    if (!canSend() || controller.sending()) return;
     stickToBottom = true;
     void controller.sendMessage({
       now,
@@ -1180,8 +1187,26 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
     });
   };
 
+  const handleCompositionStart = () => {
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+      compositionEndTimer = null;
+    }
+    isImeComposing = true;
+  };
+
+  const handleCompositionEnd = () => {
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+    }
+    compositionEndTimer = setTimeout(() => {
+      compositionEndTimer = null;
+      isImeComposing = false;
+    }, 0);
+  };
+
   const handleComposerKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (shouldSendOnComposerKeyDown(e, isImeComposing)) {
       e.preventDefault();
       handleSend(controller.working());
     }
@@ -1516,6 +1541,8 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
               }
               value={controller.draft()}
               onInput={(e) => controller.setDraft(e.currentTarget.value)}
+              onCompositionStart={handleCompositionStart}
+              onCompositionEnd={handleCompositionEnd}
               onFocus={() => props.onInputFocusChange?.(true)}
               onBlur={() => props.onInputFocusChange?.(false)}
               onPaste={handlePaste}
@@ -1529,7 +1556,7 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
                   <button
                     type="button"
                     class="mobile-orca-send-btn is-primary"
-                    disabled={!canSend()}
+                    disabled={!canSend() || controller.sending()}
                     onClick={() => handleSend(false)}
                   >
                     发送
@@ -1539,7 +1566,7 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
                 <button
                   type="button"
                   class="mobile-orca-send-btn"
-                  disabled={!canSend()}
+                  disabled={!canSend() || controller.sending()}
                   title="当前轮次结束后发送"
                   onClick={() => handleSend(false)}
                 >
@@ -1548,7 +1575,7 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
                 <button
                   type="button"
                   class="mobile-orca-send-btn is-primary"
-                  disabled={!canSend()}
+                  disabled={!canSend() || controller.sending()}
                   title="立即发送 (--now)"
                   onClick={() => handleSend(true)}
                 >

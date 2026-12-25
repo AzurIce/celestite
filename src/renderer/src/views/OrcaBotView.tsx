@@ -51,7 +51,11 @@ import {
   type OrcaContextChip,
   type ParsedSourceReference,
 } from "../orca/contextBuilder";
-import { getOrcaController, isNearBottom } from "../orca/controller";
+import {
+  getOrcaController,
+  isNearBottom,
+  shouldSendOnComposerKeyDown,
+} from "../orca/controller";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
 import {
   parseInlineMarkdownTokens,
@@ -1154,6 +1158,8 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   let messagesEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
   let stickToBottom = true;
+  let isImeComposing = false;
+  let compositionEndTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scrollToBottom = () => {
     queueMicrotask(() => {
@@ -1186,6 +1192,10 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     document.addEventListener("keydown", handleGlobalKeyDown);
 
     return () => {
+      if (compositionEndTimer !== null) {
+        clearTimeout(compositionEndTimer);
+        compositionEndTimer = null;
+      }
       window.removeEventListener("focus", handleWindowFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       document.removeEventListener("keydown", handleGlobalKeyDown);
@@ -1464,7 +1474,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   };
 
   const handleSend = (now = false) => {
-    if (!canSend()) return;
+    if (!canSend() || controller.sending()) return;
     stickToBottom = true;
     void controller.sendMessage({
       now,
@@ -1472,8 +1482,26 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     });
   };
 
+  const handleCompositionStart = () => {
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+      compositionEndTimer = null;
+    }
+    isImeComposing = true;
+  };
+
+  const handleCompositionEnd = () => {
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+    }
+    compositionEndTimer = setTimeout(() => {
+      compositionEndTimer = null;
+      isImeComposing = false;
+    }, 0);
+  };
+
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (shouldSendOnComposerKeyDown(e, isImeComposing)) {
       e.preventDefault();
       handleSend(controller.working());
     }
@@ -1881,6 +1909,8 @@ export function OrcaBotView(props: OrcaBotViewProps) {
             }
             value={controller.draft()}
             onInput={(e) => controller.setDraft(e.currentTarget.value)}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
             onPaste={handlePaste}
             onKeyDown={handleKeyDown}
           />
@@ -1907,7 +1937,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                   <button
                     type="button"
                     class="orca-btn is-primary"
-                    disabled={!canSend()}
+                    disabled={!canSend() || controller.sending()}
                     onClick={() => handleSend(false)}
                   >
                     Send
@@ -1917,7 +1947,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 <button
                   type="button"
                   class="orca-btn"
-                  disabled={!canSend()}
+                  disabled={!canSend() || controller.sending()}
                   title="Queue after current turn"
                   onClick={() => handleSend(false)}
                 >
@@ -1926,7 +1956,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 <button
                   type="button"
                   class="orca-btn is-primary"
-                  disabled={!canSend()}
+                  disabled={!canSend() || controller.sending()}
                   title="Send immediately with --now to steer current turn"
                   onClick={() => handleSend(true)}
                 >
