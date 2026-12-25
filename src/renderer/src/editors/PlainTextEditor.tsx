@@ -7,6 +7,7 @@ import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getDocPath, isDocDirty } from "../store/workspace";
+import { transportCapabilities } from "../transport";
 import { formatShortcut } from "../workbench/shortcuts";
 import type { EditorContext } from "../workbench/types";
 import { semanticMode } from "../highlighting/semantic";
@@ -41,7 +42,11 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
 
   const docVirtualUri = createMemo(() => props.ctx.doc()?.virtualUri);
   const isReadOnly = createMemo(() =>
-    Boolean(props.ctx.doc()?.readOnly || props.ctx.doc()?.virtualUri),
+    Boolean(
+      props.ctx.doc()?.readOnly ||
+      props.ctx.doc()?.virtualUri ||
+      transportCapabilities().readOnly,
+    ),
   );
 
   const language = createMemo(() =>

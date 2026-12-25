@@ -1,4 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
+import { extractRemoteHostLabel } from "@shared/remoteVault";
+import { RemoteServerIcon } from "../components/Icons";
 import { getLspClient } from "../lsp/client";
 import { buildReaderUrl, buildShellModeUrl } from "../mobile/mode";
 import {
@@ -6,7 +8,11 @@ import {
   isDocDirty,
   type WorkspaceState,
 } from "../store/workspace";
-import { getTransport } from "../transport";
+import {
+  activeRemoteSession,
+  transportCapabilities,
+  transportConnectionState,
+} from "../transport";
 import { withShortcutHint } from "./shortcuts";
 import {
   formatStatusBarLspLabel,
@@ -24,6 +30,7 @@ interface StatusBarProps {
   onOpenProblems?: () => void;
   onOpenLspLogs?: (serverId: string | null) => void;
   onOpenLspSettings?: () => void;
+  onOpenRemoteConnection?: () => void;
 }
 
 export function StatusBar(props: StatusBarProps) {
@@ -102,6 +109,30 @@ export function StatusBar(props: StatusBarProps) {
     return parts.join(" · ");
   };
 
+  const caps = () => transportCapabilities();
+  const connState = () => transportConnectionState();
+  const remoteSession = () => activeRemoteSession();
+  const isRemoteOrWeb = () => caps().mode !== "desktop-local";
+  const remoteHostLabel = () => {
+    const session = remoteSession();
+    if (session) return session.hostLabel;
+    return extractRemoteHostLabel("");
+  };
+  const remoteConnSuffix = () => {
+    const st = connState();
+    if (st === "reconnecting") return "Reconnecting…";
+    if (st === "connecting") return "Connecting…";
+    if (st === "disconnected") return "Offline";
+    return "";
+  };
+  const remoteBadgeTooltip = () => {
+    const session = remoteSession();
+    const target = session ? session.serverUrl : remoteHostLabel();
+    const access = caps().write ? "Read / Write" : "Read-only";
+    const st = connState();
+    return `${caps().mode === "desktop-remote" ? "Remote server" : "Web server"}: ${target} · ${access} · ${st}`;
+  };
+
   const themeLabel = () => {
     const mode = props.workspace.themeMode();
     if (mode === "system") return "System";
@@ -112,6 +143,65 @@ export function StatusBar(props: StatusBarProps) {
   return (
     <footer class="statusbar" aria-label="Editor status">
       <div class="statusbar-group">
+        <Show when={isRemoteOrWeb()}>
+          <Show
+            when={
+              props.onOpenRemoteConnection && caps().mode === "desktop-remote"
+            }
+            fallback={
+              <span
+                class={{
+                  "status-item": true,
+                  "status-remote-badge": true,
+                  [`is-${connState()}`]: true,
+                }}
+                title={remoteBadgeTooltip()}
+              >
+                <span
+                  class={{
+                    "status-remote-dot": true,
+                    [`is-${connState()}`]: true,
+                  }}
+                />
+                <RemoteServerIcon size={11} />
+                <span class="status-remote-host">{remoteHostLabel()}</span>
+                <span class="status-remote-perm">
+                  {caps().write ? "RW" : "RO"}
+                </span>
+                <Show when={remoteConnSuffix()}>
+                  <span class="status-remote-state">{remoteConnSuffix()}</span>
+                </Show>
+              </span>
+            }
+          >
+            <button
+              type="button"
+              class={{
+                "status-btn": true,
+                "status-remote-badge": true,
+                [`is-${connState()}`]: true,
+              }}
+              title={remoteBadgeTooltip()}
+              onClick={() => props.onOpenRemoteConnection?.()}
+            >
+              <span
+                class={{
+                  "status-remote-dot": true,
+                  [`is-${connState()}`]: true,
+                }}
+              />
+              <RemoteServerIcon size={11} />
+              <span class="status-remote-host">{remoteHostLabel()}</span>
+              <span class="status-remote-perm">
+                {caps().write ? "RW" : "RO"}
+              </span>
+              <Show when={remoteConnSuffix()}>
+                <span class="status-remote-state">{remoteConnSuffix()}</span>
+              </Show>
+            </button>
+          </Show>
+        </Show>
+
         <Show
           when={activeDirty() !== null}
           fallback={
@@ -301,7 +391,7 @@ export function StatusBar(props: StatusBarProps) {
           </button>
         </Show>
 
-        <Show when={getTransport().capabilities.mode === "web"}>
+        <Show when={caps().mode === "web"}>
           <button
             type="button"
             class="status-btn"

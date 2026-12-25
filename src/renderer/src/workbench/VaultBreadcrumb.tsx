@@ -1,19 +1,27 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
+import type { RemoteVaultProfile } from "@shared/ipc";
+import { extractRemoteHostLabel } from "@shared/remoteVault";
 import { getVaultDisplayName } from "@shared/vaultRail";
 import {
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,
   FolderIcon,
+  RemoteServerIcon,
 } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
+import { hasRemoteVaultSupport, transportCapabilities } from "../transport";
 import type { DockSide } from "./types";
 
 interface VaultBreadcrumbProps {
   workspace: WorkspaceState;
   side: DockSide;
+  remoteVaults?: readonly RemoteVaultProfile[];
+  activeRemoteVaultId?: string | null;
   onRequestAddVault: () => void;
+  onRequestConnectRemote?: () => void;
   onRequestSwitchVault: (dirPath: string) => void;
+  onRequestSwitchRemoteVault?: (vault: RemoteVaultProfile) => void;
 }
 
 export function VaultBreadcrumb(props: VaultBreadcrumbProps) {
@@ -208,13 +216,19 @@ export function VaultBreadcrumb(props: VaultBreadcrumbProps) {
             </For>
           </div>
 
-          <Show when={props.workspace.recentWorkspaces().length > 1}>
+          <Show
+            when={
+              props.workspace.recentWorkspaces().length > 1 ||
+              (props.remoteVaults?.length ?? 0) > 0
+            }
+          >
             <div class="workspace-menu-sep" role="separator" />
             <div class="workspace-menu-section">Vaults</div>
             <div class="workspace-menu-list">
               <For each={props.workspace.recentWorkspaces()}>
                 {(vault) => {
                   const isCurrent = () =>
+                    !props.activeRemoteVaultId &&
                     vault.path === props.workspace.rootPath();
                   return (
                     <div
@@ -257,22 +271,91 @@ export function VaultBreadcrumb(props: VaultBreadcrumbProps) {
                   );
                 }}
               </For>
+              <For each={props.remoteVaults ?? []}>
+                {(rv) => {
+                  const isCurrent = () => props.activeRemoteVaultId === rv.id;
+                  return (
+                    <div
+                      role="menuitem"
+                      tabindex={0}
+                      class={{
+                        "workspace-menu-item": true,
+                        "is-current": isCurrent(),
+                      }}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        if (!isCurrent()) {
+                          props.onRequestSwitchRemoteVault?.(rv);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setMenuOpen(false);
+                          if (!isCurrent()) {
+                            props.onRequestSwitchRemoteVault?.(rv);
+                          }
+                        }
+                      }}
+                    >
+                      <div class="workspace-menu-info">
+                        <span class="workspace-menu-name">
+                          {getVaultDisplayName(rv)}
+                        </span>
+                        <span class="workspace-menu-path">
+                          Remote · {extractRemoteHostLabel(rv.serverUrl)}
+                        </span>
+                      </div>
+                      <Show when={isCurrent()}>
+                        <span class="workspace-menu-check">
+                          <CheckIcon size={13} />
+                        </span>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
             </div>
           </Show>
 
-          <div class="workspace-menu-sep" role="separator" />
-          <button
-            type="button"
-            role="menuitem"
-            class="workspace-menu-action"
-            onClick={() => {
-              setMenuOpen(false);
-              props.onRequestAddVault();
-            }}
+          <Show
+            when={
+              transportCapabilities().nativeDialogs ||
+              (hasRemoteVaultSupport() && props.onRequestConnectRemote)
+            }
           >
-            <FolderIcon size={14} />
-            <span>Add vault…</span>
-          </button>
+            <div class="workspace-menu-sep" role="separator" />
+            <Show when={transportCapabilities().nativeDialogs}>
+              <button
+                type="button"
+                role="menuitem"
+                class="workspace-menu-action"
+                onClick={() => {
+                  setMenuOpen(false);
+                  props.onRequestAddVault();
+                }}
+              >
+                <FolderIcon size={14} />
+                <span>Add vault…</span>
+              </button>
+            </Show>
+            <Show
+              when={hasRemoteVaultSupport() && props.onRequestConnectRemote}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                class="workspace-menu-action"
+                onClick={() => {
+                  setMenuOpen(false);
+                  props.onRequestConnectRemote?.();
+                }}
+              >
+                <RemoteServerIcon size={14} />
+                <span>Connect remote vault…</span>
+              </button>
+            </Show>
+          </Show>
         </div>
       </Show>
     </div>

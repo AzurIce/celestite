@@ -357,6 +357,19 @@ const api: CelestiteApi = {
       };
     },
   },
+  remote: {
+    listVaults: () => ipcRenderer.invoke(IPC_CHANNELS.REMOTE_LIST_VAULTS),
+    saveVault: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SAVE_VAULT, input),
+    removeVault: (id) =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_REMOVE_VAULT, id),
+    testConnection: (input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_TEST_CONNECTION, input),
+    connectVault: (id) =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_CONNECT_VAULT, id),
+    disconnectVault: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_DISCONNECT_VAULT),
+  },
 };
 
 contextBridge.exposeInMainWorld("celestite", api);

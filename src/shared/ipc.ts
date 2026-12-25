@@ -30,6 +30,16 @@ import type {
   OrcaTurnUpdateEvent,
 } from "./orca";
 import type {
+  RemoteAuthMode,
+  RemoteConnectionTestResult,
+  RemoteConnectResult,
+  RemoteTokenStorageKind,
+  RemoteVaultProfile,
+  SaveRemoteVaultInput,
+  TestRemoteConnectionInput,
+  TransportConnectionState,
+} from "./remoteVault";
+import type {
   PersistedTerminalLayout,
   TerminalCreateOptions,
   TerminalDataEvent,
@@ -71,12 +81,20 @@ export type {
   OrcaToolActivity,
   OrcaTurnUpdateEvent,
   PersistedTerminalLayout,
+  RemoteAuthMode,
+  RemoteConnectionTestResult,
+  RemoteConnectResult,
+  RemoteTokenStorageKind,
+  RemoteVaultProfile,
+  SaveRemoteVaultInput,
   TerminalCreateOptions,
   TerminalDataEvent,
   TerminalExitEvent,
   TerminalHostStatusEvent,
   TerminalSessionInfo,
+  TestRemoteConnectionInput,
   TransportCapabilities,
+  TransportConnectionState,
   VaultAppearance,
   VaultColorId,
   VaultIconSpec,
@@ -187,6 +205,12 @@ export const IPC_CHANNELS = {
   MCP_READ_BUFFER_REQUEST: "mcp:read-buffer-request",
   MCP_READ_BUFFER_RESPONSE: "mcp:read-buffer-response",
   MCP_NAVIGATE: "mcp:navigate",
+  REMOTE_LIST_VAULTS: "remote:list-vaults",
+  REMOTE_SAVE_VAULT: "remote:save-vault",
+  REMOTE_REMOVE_VAULT: "remote:remove-vault",
+  REMOTE_TEST_CONNECTION: "remote:test-connection",
+  REMOTE_CONNECT_VAULT: "remote:connect-vault",
+  REMOTE_DISCONNECT_VAULT: "remote:disconnect-vault",
 } as const;
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -675,5 +699,15 @@ export interface CelestiteApi {
       data: McpRendererReadBufferResponse,
     ) => void;
     onMcpNavigate: (listener: (req: McpNavigateRequest) => void) => () => void;
+  };
+  remote?: {
+    listVaults: () => Promise<RemoteVaultProfile[]>;
+    saveVault: (input: SaveRemoteVaultInput) => Promise<RemoteVaultProfile>;
+    removeVault: (id: string) => Promise<RemoteVaultProfile[]>;
+    testConnection: (
+      input: TestRemoteConnectionInput,
+    ) => Promise<RemoteConnectionTestResult>;
+    connectVault: (id: string) => Promise<RemoteConnectResult>;
+    disconnectVault: () => Promise<void>;
   };
 }

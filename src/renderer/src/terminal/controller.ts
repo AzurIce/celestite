@@ -526,57 +526,93 @@ export function createTerminalController(
     }
   };
 
-  // Subscribe to main-process PTY events
-  const unsubData = api()?.onData((ev) => {
-    const rt = runtimes.get(ev.sessionId);
-    if (!rt || rt.disposed) {
-      if (ev.bytes > 0) api()?.ack(ev.sessionId, ev.bytes);
-      return;
-    }
-    if (!rt.opened) {
-      rt.pendingWrites.push({ data: ev.data, bytes: ev.bytes });
-      return;
-    }
-    rt.xterm.write(ev.data, () => {
-      if (ev.bytes > 0) {
-        api()?.ack(ev.sessionId, ev.bytes);
+  // Subscribe to PTY events on the active transport (re-bindable on transport/capability switch)
+  let unsubData: (() => void) | undefined;
+  let unsubExit: (() => void) | undefined;
+  let unsubHostStatus: (() => void) | undefined;
+
+  const unsubscribeTerminalEvents = () => {
+    unsubData?.();
+    unsubData = undefined;
+    unsubExit?.();
+    unsubExit = undefined;
+    unsubHostStatus?.();
+    unsubHostStatus = undefined;
+  };
+
+  const subscribeTerminalEvents = () => {
+    unsubscribeTerminalEvents();
+    const termApi = api();
+    if (!termApi) return;
+
+    unsubData = termApi.onData((ev) => {
+      const rt = runtimes.get(ev.sessionId);
+      if (!rt || rt.disposed) {
+        if (ev.bytes > 0) api()?.ack(ev.sessionId, ev.bytes);
+        return;
+      }
+      if (!rt.opened) {
+        rt.pendingWrites.push({ data: ev.data, bytes: ev.bytes });
+        return;
+      }
+      rt.xterm.write(ev.data, () => {
+        if (ev.bytes > 0) {
+          api()?.ack(ev.sessionId, ev.bytes);
+        }
+      });
+    });
+
+    unsubExit = termApi.onExit((ev) => {
+      setSessionRecords((draft) => {
+        const target = draft[ev.sessionId];
+        if (target) {
+          target.status = "exited";
+          target.exitCode = ev.exitCode;
+          target.signal = ev.signal;
+        }
+      });
+      const rt = runtimes.get(ev.sessionId);
+      if (rt && !rt.disposed && rt.opened) {
+        const codeStr =
+          ev.exitCode !== null
+            ? `exit code ${ev.exitCode}`
+            : ev.signal
+              ? `signal ${ev.signal}`
+              : "closed";
+        rt.xterm.writeln(`\r\n\x1b[90m[Process exited with ${codeStr}]\x1b[0m`);
       }
     });
-  });
 
-  const unsubExit = api()?.onExit((ev) => {
+    unsubHostStatus = termApi.onHostStatus((status) => {
+      if (status.state === "error" && status.message) {
+        setHostError(status.message);
+      } else if (status.state === "ready") {
+        setHostError(null);
+      }
+    });
+  };
+
+  subscribeTerminalEvents();
+
+  const rebindTransport = () => {
+    setOpen(false);
+    setMaximized(false);
+    setSessionIds([]);
     setSessionRecords((draft) => {
-      const target = draft[ev.sessionId];
-      if (target) {
-        target.status = "exited";
-        target.exitCode = ev.exitCode;
-        target.signal = ev.signal;
+      for (const key of Object.keys(draft)) {
+        delete draft[key];
       }
     });
-    const rt = runtimes.get(ev.sessionId);
-    if (rt && !rt.disposed && rt.opened) {
-      const codeStr =
-        ev.exitCode !== null
-          ? `exit code ${ev.exitCode}`
-          : ev.signal
-            ? `signal ${ev.signal}`
-            : "closed";
-      rt.xterm.writeln(`\r\n\x1b[90m[Process exited with ${codeStr}]\x1b[0m`);
+    setActiveSessionId(null);
+    setHostError(null);
+    for (const id of Array.from(runtimes.keys())) {
+      disposeRuntime(id);
     }
-  });
-
-  const unsubHostStatus = api()?.onHostStatus((status) => {
-    if (status.state === "error" && status.message) {
-      setHostError(status.message);
-    } else if (status.state === "ready") {
-      setHostError(null);
-    }
-  });
+    subscribeTerminalEvents();
+  };
 
   const dispose = () => {
-    unsubData?.();
-    unsubExit?.();
-    unsubHostStatus?.();
+    unsubscribeTerminalEvents();
     for (const id of Array.from(runtimes.keys())) {
       disposeRuntime(id);
     }
@@ -609,6 +645,7 @@ export function createTerminalController(
     resetAllSessions,
     serializeLayout,
     restoreLayout,
+    rebindTransport,
     dispose,
   };
 }

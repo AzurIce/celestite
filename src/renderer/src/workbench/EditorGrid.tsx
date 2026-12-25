@@ -18,6 +18,7 @@ interface EditorGridProps {
   onRequestCloseTabs: (tabIds: string[], afterClose: () => void) => void;
   onOpenReferencesView?: () => void;
   onAskBot?: (snapshot: ActiveEditorSnapshot) => void;
+  onRequestConnectRemote?: () => void;
 }
 
 const ROOT_DROP_POSITIONS: readonly RootDropPosition[] = [
@@ -208,6 +209,7 @@ export function EditorGrid(props: EditorGridProps) {
                 workspace={props.workspace}
                 onOpenReferencesView={props.onOpenReferencesView}
                 onAskBot={props.onAskBot}
+                onRequestConnectRemote={props.onRequestConnectRemote}
               />
             </section>
           );

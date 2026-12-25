@@ -1,12 +1,17 @@
+import { createSignal } from "solid-js";
 import {
   DESKTOP_LOCAL_CAPABILITIES,
   type TransportCapabilities,
 } from "../../../shared/capabilities";
 import type { CelestiteApi } from "../../../shared/ipc";
+import type {
+  ActiveRemoteSessionInfo,
+  TransportConnectionState,
+} from "../../../shared/remoteVault";
 import { createElectronAssetUrlResolver } from "./assets";
 import { createElectronTransport } from "./electronTransport";
 import {
-  createHttpTransport,
+  createHttpWsTransport,
   type HttpTransportOptions,
 } from "./httpTransport";
 import type { AssetUrlResolver, CelestiteTransport } from "./types";
@@ -21,19 +26,41 @@ export {
   createElectronAssetUrlResolver,
   createHttpAssetUrlResolver,
   encodeRelPathForUrl,
+  type HttpAssetUrlResolverOptions,
 } from "./assets";
 export { createElectronTransport } from "./electronTransport";
 export {
   createHttpTransport,
+  createHttpWsTransport,
   HttpStatusError,
   isAuthStatusError,
+  isRemoteFileConflictError,
+  RemoteFileConflictError,
   type HttpTransportOptions,
 } from "./httpTransport";
+export {
+  buildRemoteWsUrl,
+  RemoteWsClient,
+  WsRpcClientError,
+  type RemoteWsClientOptions,
+} from "./wsClient";
 
 let explicitTransport: CelestiteTransport | null = null;
 let cachedElectronApi: CelestiteApi | null = null;
 let cachedElectronTransport: CelestiteTransport | null = null;
 let cachedHttpTransport: CelestiteTransport | null = null;
+
+let unsubActiveCaps: (() => void) | null = null;
+let unsubActiveConn: (() => void) | null = null;
+let boundTransportRef: CelestiteTransport | null = null;
+
+const [transportVersion, setTransportVersion] = createSignal(0);
+const [capabilitiesSignal, setCapabilitiesSignal] =
+  createSignal<TransportCapabilities>({ ...DESKTOP_LOCAL_CAPABILITIES });
+const [connectionStateSignal, setConnectionStateSignal] =
+  createSignal<TransportConnectionState>("connected");
+const [activeRemoteSessionSignal, setActiveRemoteSessionSignal] =
+  createSignal<ActiveRemoteSessionInfo | null>(null);
 
 const fallbackAssets: AssetUrlResolver = createElectronAssetUrlResolver();
 
@@ -43,6 +70,7 @@ function createNodeFallbackTransport(): CelestiteTransport {
   return {
     capabilities: { ...DESKTOP_LOCAL_CAPABILITIES },
     assets: fallbackAssets,
+    connectionState: "connected",
     getCapabilities: async () => ({ ...DESKTOP_LOCAL_CAPABILITIES }),
     listAllFiles: async () => [],
     searchVault: async (query) => ({
@@ -163,15 +191,34 @@ function createNodeFallbackTransport(): CelestiteTransport {
 
 let nodeFallbackTransport: CelestiteTransport | null = null;
 
-/**
- * Returns the active transport.
- * - If `setTransport()` / `initTransport()` explicitly configured one, returns it.
- * - In Electron (`window.celestite` present), wraps it with `ElectronTransport`.
- * - In a browser without `window.celestite`, lazily creates an `HttpTransport`.
- * - In non-DOM environments (unit tests without `window`), returns a desktop-local
- *   fallback transport so pure URL/model helpers preserve `celestite-file://` defaults.
- */
-export function getTransport(): CelestiteTransport {
+function bindTransportSignals(transport: CelestiteTransport): void {
+  if (boundTransportRef === transport) return;
+  unsubActiveCaps?.();
+  unsubActiveCaps = null;
+  unsubActiveConn?.();
+  unsubActiveConn = null;
+  boundTransportRef = transport;
+
+  setCapabilitiesSignal({ ...transport.capabilities });
+  setConnectionStateSignal(transport.connectionState ?? "connected");
+
+  if (transport.onCapabilitiesChanged) {
+    unsubActiveCaps = transport.onCapabilitiesChanged((next) => {
+      if (boundTransportRef === transport) {
+        setCapabilitiesSignal({ ...next });
+      }
+    });
+  }
+  if (transport.onConnectionStateChanged) {
+    unsubActiveConn = transport.onConnectionStateChanged((next) => {
+      if (boundTransportRef === transport) {
+        setConnectionStateSignal(next);
+      }
+    });
+  }
+}
+
+function resolveCurrentTransport(): CelestiteTransport {
   if (explicitTransport) {
     return explicitTransport;
   }
@@ -185,7 +232,7 @@ export function getTransport(): CelestiteTransport {
       return cachedElectronTransport;
     }
     if (!cachedHttpTransport) {
-      cachedHttpTransport = createHttpTransport();
+      cachedHttpTransport = createHttpWsTransport();
     }
     return cachedHttpTransport;
   }
@@ -195,23 +242,151 @@ export function getTransport(): CelestiteTransport {
   return nodeFallbackTransport;
 }
 
+/**
+ * Returns the active transport synchronously.
+ */
+export function getTransport(): CelestiteTransport {
+  const transport = resolveCurrentTransport();
+  bindTransportSignals(transport);
+  return transport;
+}
+
+/**
+ * Reactive accessor returning the active transport (re-tracks on runtime transport switch).
+ */
+export function activeTransport(): CelestiteTransport {
+  transportVersion();
+  return getTransport();
+}
+
+/**
+ * Reactive accessor returning the active transport capabilities (re-tracks on
+ * async capability refresh, WS hello, or local <-> remote transport switch).
+ */
+export function transportCapabilities(): TransportCapabilities {
+  transportVersion();
+  const current = resolveCurrentTransport();
+  bindTransportSignals(current);
+  return capabilitiesSignal();
+}
+
+/**
+ * Reactive accessor returning the current remote/WS connection state.
+ */
+export function transportConnectionState(): TransportConnectionState {
+  transportVersion();
+  const current = resolveCurrentTransport();
+  bindTransportSignals(current);
+  return connectionStateSignal();
+}
+
+/**
+ * Reactive accessor returning active remote vault session metadata when in desktop-remote mode.
+ */
+export function activeRemoteSession(): ActiveRemoteSessionInfo | null {
+  return activeRemoteSessionSignal();
+}
+
+/**
+ * Returns the underlying Electron host API (`window.celestite`) if running in desktop Electron,
+ * even while the active workspace transport is switched to a remote `HttpWsTransport`.
+ */
+export function getElectronHostApi(): CelestiteApi | null {
+  if (typeof window !== "undefined") {
+    const winApi = (window as Partial<Window>).celestite;
+    if (winApi) return winApi;
+  }
+  return null;
+}
+
+/**
+ * True when Electron remote vault management IPC is available in this runtime.
+ */
+export function hasRemoteVaultSupport(): boolean {
+  const host = getElectronHostApi();
+  return Boolean(host?.remote);
+}
+
 export function getCapabilities(): TransportCapabilities {
   return getTransport().capabilities;
 }
 
 export function setTransport(transport: CelestiteTransport | null): void {
   explicitTransport = transport;
+  if (!transport) {
+    unsubActiveCaps?.();
+    unsubActiveCaps = null;
+    unsubActiveConn?.();
+    unsubActiveConn = null;
+    boundTransportRef = null;
+    setActiveRemoteSessionSignal(null);
+  }
+  const current = resolveCurrentTransport();
+  bindTransportSignals(current);
+  setTransportVersion((v) => v + 1);
 }
 
 export function initTransport(
   httpOptions?: HttpTransportOptions,
 ): CelestiteTransport {
-  if (typeof window !== "undefined" && (window as Partial<Window>).celestite) {
-    const t = createElectronTransport(window.celestite);
-    explicitTransport = t;
+  const host = getElectronHostApi();
+  if (host) {
+    const t = createElectronTransport(host);
+    setActiveRemoteSessionSignal(null);
+    setTransport(t);
     return t;
   }
-  const t = createHttpTransport(httpOptions);
-  explicitTransport = t;
+  const t = createHttpWsTransport(httpOptions);
+  setActiveRemoteSessionSignal(null);
+  setTransport(t);
   return t;
+}
+
+/**
+ * Runtime switch from local Electron (or previous remote) to a remote `HttpWsTransport`.
+ * Cleanly disposes any previous remote transport.
+ */
+export function switchToRemoteTransport(
+  options: Omit<HttpTransportOptions, "mode" | "electronHostApi">,
+  sessionInfo: ActiveRemoteSessionInfo,
+): CelestiteTransport {
+  const prev = explicitTransport;
+  if (prev && prev.capabilities.mode !== "desktop-local") {
+    prev.dispose?.();
+  }
+  const host = getElectronHostApi() ?? undefined;
+  const next = createHttpWsTransport({
+    ...options,
+    mode: "desktop-remote",
+    electronHostApi: host,
+    remoteVaultId: sessionInfo.vaultId,
+  });
+  setActiveRemoteSessionSignal(sessionInfo);
+  setTransport(next);
+  return next;
+}
+
+/**
+ * Runtime switch back to local `ElectronTransport`.
+ * Cleanly disposes the active remote transport.
+ */
+export function switchToLocalTransport(): CelestiteTransport {
+  const prev = explicitTransport;
+  if (prev && prev.capabilities.mode !== "desktop-local") {
+    prev.dispose?.();
+  }
+  const host = getElectronHostApi();
+  setActiveRemoteSessionSignal(null);
+  if (host) {
+    const local =
+      cachedElectronApi === host && cachedElectronTransport
+        ? cachedElectronTransport
+        : createElectronTransport(host);
+    cachedElectronApi = host;
+    cachedElectronTransport = local;
+    setTransport(local);
+    return local;
+  }
+  setTransport(null);
+  return getTransport();
 }

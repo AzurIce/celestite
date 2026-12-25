@@ -7,6 +7,7 @@ import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getNotistClient } from "../notist/client";
 import { getDocPath, isDocDirty } from "../store/workspace";
+import { transportCapabilities } from "../transport";
 import { formatShortcut } from "../workbench/shortcuts";
 import type { EditorContext } from "../workbench/types";
 import { syntaxLanguage } from "../highlighting/syntax";
@@ -172,13 +173,23 @@ export function NotistEditor(props: NotistEditorProps) {
   );
   const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
 
+  const isReadOnly = createMemo(() =>
+    Boolean(
+      props.ctx.doc()?.readOnly ||
+      props.ctx.doc()?.virtualUri ||
+      transportCapabilities().readOnly,
+    ),
+  );
+
   const extensions = createMemo(() => {
     const size = tabSize();
+    const readOnlyExt = isReadOnly() ? [EditorState.readOnly.of(true)] : [];
     return [
       semanticMode.of(mode()),
       imagePaste,
       ...lspExtensions(),
       ...previewExtensions(),
+      ...readOnlyExt,
       syntaxLanguage.of("notist_markdown"),
       baseNotistMermaidExtension,
       baseNotistListEditingExtension,
@@ -270,7 +281,7 @@ export function NotistEditor(props: NotistEditorProps) {
             virtualUri: doc().virtualUri ?? null,
             language: "notist_markdown",
             dirty: isDocDirty(doc()),
-            readOnly: Boolean(doc().readOnly || doc().virtualUri),
+            readOnly: isReadOnly(),
           })}
           onAskBot={props.ctx.askBot}
           askBotShortcut={formatShortcut(

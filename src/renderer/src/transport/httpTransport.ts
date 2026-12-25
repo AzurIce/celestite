@@ -1,9 +1,12 @@
 import {
   createWebCapabilities,
   type TransportCapabilities,
+  type TransportMode,
 } from "../../../shared/capabilities";
 import type {
   AppVersions,
+  CelestiteApi,
+  ExternalMemoryFileInput,
   FileStatInfo,
   GitStatusSnapshot,
   ImportExternalResult,
@@ -16,8 +19,10 @@ import type {
   WorkspaceEntry,
   WorkspaceInitResult,
   WorkspaceSessionState,
+  WorkspaceSettings,
 } from "../../../shared/ipc";
 import type {
+  LspLogEntry,
   LspNotificationEvent,
   LspServerStatus,
 } from "../../../shared/lsp";
@@ -35,6 +40,24 @@ import type {
   OrcaTurnUpdateEvent,
 } from "../../../shared/orca";
 import type {
+  RemoteFileConflictResponse,
+  RemoteFileWriteResponse,
+  RemotePasteImageResponse,
+  RemoteWsEventMap,
+  RemoteWsEventName,
+} from "../../../shared/remoteProtocol";
+import type {
+  RemoteAuthMode,
+  TransportConnectionState,
+} from "../../../shared/remoteVault";
+import type {
+  TerminalCreateOptions,
+  TerminalDataEvent,
+  TerminalExitEvent,
+  TerminalHostStatusEvent,
+  TerminalSessionInfo,
+} from "../../../shared/terminal";
+import type {
   RenderDocumentOptions,
   RenderDocumentResponse,
 } from "../notist/types";
@@ -44,6 +67,7 @@ import type {
   CelestiteTransport,
   DocumentOutlineResponse,
 } from "./types";
+import { RemoteWsClient } from "./wsClient";
 
 export class HttpStatusError extends Error {
   readonly status: number;
@@ -55,21 +79,65 @@ export class HttpStatusError extends Error {
   }
 }
 
+export class RemoteFileConflictError extends HttpStatusError {
+  readonly code = "conflict" as const;
+  readonly currentMtimeMs: number;
+  readonly currentSha256: string;
+  readonly currentContent: string;
+
+  constructor(payload: RemoteFileConflictResponse) {
+    super(409, payload.error || "File has changed on the remote server");
+    this.name = "RemoteFileConflictError";
+    this.currentMtimeMs = payload.currentMtimeMs;
+    this.currentSha256 = payload.currentSha256;
+    this.currentContent = payload.currentContent;
+  }
+}
+
 export function isAuthStatusError(err: unknown): boolean {
   return err instanceof HttpStatusError && err.status === 401;
+}
+
+export function isRemoteFileConflictError(
+  err: unknown,
+): err is RemoteFileConflictError {
+  return err instanceof RemoteFileConflictError;
 }
 
 export interface HttpTransportOptions {
   /** Base origin URL (e.g. "https://notes.example.ts.net"), or "" for same-origin */
   baseUrl?: string;
+  /** Optional Bearer token (also aliased as `bearerToken`) */
+  token?: string;
   /** Optional Bearer token for non-cookie clients */
   bearerToken?: string;
+  /** Optional authentication mode hint */
+  authMode?: RemoteAuthMode;
+  /** Transport mode ("web" for browser, "desktop-remote" for Electron connecting to remote) */
+  mode?: Extract<TransportMode, "web" | "desktop-remote">;
+  /** Optional Electron host API for desktop-remote window/dialog delegation */
+  electronHostApi?: CelestiteApi;
+  /** Optional stable remote vault ID used to scope session state in localStorage */
+  remoteVaultId?: string;
+  /** Initial capabilities snapshot (e.g. probed by Electron connectVault) */
+  initialCapabilities?: Partial<TransportCapabilities>;
   /** Custom fetch implementation (for testing) */
   fetchImpl?: typeof fetch;
-  /** Custom EventSource constructor (for testing) */
+  /** Custom WebSocket constructor (for testing) */
+  WebSocketImpl?: typeof WebSocket;
+  /** Custom EventSource constructor (for testing SSE fallback) */
   EventSourceImpl?: typeof EventSource;
+  /** Explicit location origin fallback (for non-DOM tests) */
+  locationOrigin?: string;
+  /** Optional reconnect base delay in ms (for testing) */
+  reconnectBaseDelayMs?: number;
   /** Optional clientId override (defaults to random UUID) */
   clientId?: string;
+}
+
+interface FileOptimisticMeta {
+  mtimeMs?: number;
+  sha256?: string;
 }
 
 const SESSION_STORAGE_PREFIX = "celestite.web.session.v1:";
@@ -90,10 +158,21 @@ function generateClientId(): string {
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function readLocalSessionState(rootPath: string): WorkspaceSessionState | null {
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function readLocalSessionState(
+  storageKey: string,
+): WorkspaceSessionState | null {
   if (typeof localStorage === "undefined") return null;
   try {
-    const raw = localStorage.getItem(`${SESSION_STORAGE_PREFIX}${rootPath}`);
+    const raw = localStorage.getItem(`${SESSION_STORAGE_PREFIX}${storageKey}`);
     if (!raw) return null;
     return JSON.parse(raw) as WorkspaceSessionState;
   } catch {
@@ -102,13 +181,13 @@ function readLocalSessionState(rootPath: string): WorkspaceSessionState | null {
 }
 
 function writeLocalSessionState(
-  rootPath: string,
+  storageKey: string,
   state: WorkspaceSessionState,
 ): void {
-  if (typeof localStorage === "undefined" || !rootPath) return;
+  if (typeof localStorage === "undefined" || !storageKey) return;
   try {
     localStorage.setItem(
-      `${SESSION_STORAGE_PREFIX}${rootPath}`,
+      `${SESSION_STORAGE_PREFIX}${storageKey}`,
       JSON.stringify(state),
     );
   } catch {
@@ -116,18 +195,64 @@ function writeLocalSessionState(
   }
 }
 
-export function createHttpTransport(
+function normalizeCapsForMode(
+  raw: TransportCapabilities,
+  mode: Extract<TransportMode, "web" | "desktop-remote">,
+  hasElectronHost: boolean,
+): TransportCapabilities {
+  return {
+    ...raw,
+    mode,
+    ...(mode === "desktop-remote" && hasElectronHost
+      ? {
+          nativeDialogs: true,
+          windowCloseGuard: true,
+        }
+      : {}),
+  };
+}
+
+export function createHttpWsTransport(
   options: HttpTransportOptions = {},
 ): CelestiteTransport {
+  const mode: Extract<TransportMode, "web" | "desktop-remote"> =
+    options.mode ?? "web";
+  const electronHost = options.electronHostApi;
   const prefix = (options.baseUrl ?? "").trim().replace(/\/+$/, "");
-  const assets = createHttpAssetUrlResolver(prefix);
-  const capabilities: TransportCapabilities = createWebCapabilities();
+  const effectiveToken = (options.token ?? options.bearerToken ?? "").trim();
+  const assets = createHttpAssetUrlResolver(prefix, {
+    localBundledAssets: mode === "desktop-remote" && Boolean(electronHost),
+  });
+
+  const capabilities: TransportCapabilities = normalizeCapsForMode(
+    {
+      ...createWebCapabilities(),
+      ...(options.initialCapabilities ?? {}),
+    },
+    mode,
+    Boolean(electronHost),
+  );
+
   const fetchFn: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   const EventSourceCtor =
     options.EventSourceImpl ??
     (typeof EventSource !== "undefined" ? EventSource : undefined);
   const clientId = options.clientId ?? generateClientId();
+  const sessionScopePrefix = options.remoteVaultId
+    ? `remote:${options.remoteVaultId}:`
+    : prefix
+      ? `origin:${prefix}:`
+      : "";
+
+  // Use bidirectional WebSocket by default unless a test explicitly supplies
+  // only an EventSource stub without a WebSocket stub.
+  const useWebSocket =
+    !(options.EventSourceImpl && !options.WebSocketImpl) &&
+    Boolean(options.WebSocketImpl ?? typeof WebSocket !== "undefined");
+
+  const fileMetaCache = new Map<string, FileOptimisticMeta>();
+  const pendingConflictMeta = new Map<string, FileOptimisticMeta>();
 
   const workspaceChangeListeners = new Set<
     (event?: WorkspaceChangeEvent) => void
@@ -137,6 +262,12 @@ export function createHttpTransport(
   const lspNotificationListeners = new Set<
     (event: LspNotificationEvent) => void
   >();
+  const lspLogListeners = new Set<(entry: LspLogEntry) => void>();
+  const terminalDataListeners = new Set<(event: TerminalDataEvent) => void>();
+  const terminalExitListeners = new Set<(event: TerminalExitEvent) => void>();
+  const terminalHostStatusListeners = new Set<
+    (status: TerminalHostStatusEvent) => void
+  >();
   const orcaTurnUpdateListeners = new Set<
     (event: OrcaTurnUpdateEvent) => void
   >();
@@ -145,6 +276,41 @@ export function createHttpTransport(
   >();
   const authRequiredListeners = new Set<() => void>();
   const offlineCacheListeners = new Set<(fromCache: boolean) => void>();
+  const capabilitiesListeners = new Set<
+    (caps: TransportCapabilities) => void
+  >();
+  const connectionStateListeners = new Set<
+    (state: TransportConnectionState) => void
+  >();
+  const reconnectedListeners = new Set<() => void>();
+
+  let lastWatchedDirs: string[] | null = null;
+  let connectionState: TransportConnectionState = useWebSocket
+    ? "connecting"
+    : "connected";
+  let disposed = false;
+
+  const notifyCapabilitiesChanged = () => {
+    const snapshot = { ...capabilities };
+    for (const listener of capabilitiesListeners) {
+      listener(snapshot);
+    }
+  };
+
+  const applyCapabilities = (raw: TransportCapabilities) => {
+    const normalized = normalizeCapsForMode(raw, mode, Boolean(electronHost));
+    Object.assign(capabilities, normalized);
+    notifyCapabilitiesChanged();
+    return { ...capabilities };
+  };
+
+  const setConnectionState = (next: TransportConnectionState) => {
+    if (connectionState === next) return;
+    connectionState = next;
+    for (const listener of connectionStateListeners) {
+      listener(next);
+    }
+  };
 
   const notifyAuthRequired = () => {
     for (const listener of authRequiredListeners) {
@@ -158,23 +324,116 @@ export function createHttpTransport(
     }
   };
 
+  const dispatchWsEvent = <E extends RemoteWsEventName>(
+    event: E,
+    payload: RemoteWsEventMap[E],
+  ) => {
+    switch (event) {
+      case "workspace:changed":
+        for (const listener of workspaceChangeListeners) {
+          listener(payload as WorkspaceChangeEvent);
+        }
+        break;
+      case "workspace:git-changed":
+        for (const listener of gitChangeListeners) {
+          listener();
+        }
+        break;
+      case "lsp:status":
+        for (const listener of lspStatusListeners) {
+          listener(payload as LspServerStatus);
+        }
+        break;
+      case "lsp:notification":
+        for (const listener of lspNotificationListeners) {
+          listener(payload as LspNotificationEvent);
+        }
+        break;
+      case "lsp:log":
+        for (const listener of lspLogListeners) {
+          listener(payload as LspLogEntry);
+        }
+        break;
+      case "orca:turn-update":
+        for (const listener of orcaTurnUpdateListeners) {
+          listener(payload as OrcaTurnUpdateEvent);
+        }
+        break;
+      case "orca:card-created":
+        for (const listener of orcaCardCreatedListeners) {
+          listener(payload as OrcaNotistCardRecord);
+        }
+        break;
+      case "terminal:data":
+        for (const listener of terminalDataListeners) {
+          listener(payload as TerminalDataEvent);
+        }
+        break;
+      case "terminal:exit":
+        for (const listener of terminalExitListeners) {
+          listener(payload as TerminalExitEvent);
+        }
+        break;
+      case "terminal:host-status":
+        for (const listener of terminalHostStatusListeners) {
+          listener(payload as TerminalHostStatusEvent);
+        }
+        break;
+      case "ws:hello":
+        break;
+    }
+  };
+
+  const wsClient: RemoteWsClient | null = useWebSocket
+    ? new RemoteWsClient({
+        baseUrl: prefix,
+        clientId,
+        WebSocketImpl: options.WebSocketImpl,
+        locationOrigin: options.locationOrigin,
+        reconnectBaseDelayMs: options.reconnectBaseDelayMs,
+        onConnectionStateChange: (state) => {
+          setConnectionState(state);
+        },
+        onHello: (hello, isReconnect) => {
+          if (hello.capabilities) {
+            applyCapabilities(hello.capabilities);
+          }
+          if (lastWatchedDirs !== null) {
+            void wsClient
+              ?.request("watch.setDirs", { dirs: lastWatchedDirs })
+              .catch(() => undefined);
+          }
+          if (isReconnect) {
+            for (const listener of reconnectedListeners) {
+              listener();
+            }
+          }
+        },
+        onEvent: dispatchWsEvent,
+      })
+    : null;
+
+  // Legacy SSE fallback (used only when WebSocket is unavailable / disabled in SSE-specific tests)
   let eventSource: EventSource | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let reconnectAttempt = 0;
-  let disposed = false;
+  let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let sseReconnectAttempt = 0;
 
   const hasAnyEventListener = () =>
     workspaceChangeListeners.size > 0 ||
     gitChangeListeners.size > 0 ||
     lspStatusListeners.size > 0 ||
     lspNotificationListeners.size > 0 ||
+    lspLogListeners.size > 0 ||
+    terminalDataListeners.size > 0 ||
+    terminalExitListeners.size > 0 ||
+    terminalHostStatusListeners.size > 0 ||
     orcaTurnUpdateListeners.size > 0 ||
     orcaCardCreatedListeners.size > 0;
 
   const closeEventSource = () => {
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+    if (sseReconnectTimer !== null) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
     }
     if (eventSource) {
       try {
@@ -186,12 +445,14 @@ export function createHttpTransport(
     }
   };
 
-  const scheduleReconnect = () => {
-    if (disposed || !hasAnyEventListener() || reconnectTimer !== null) return;
-    const delayMs = Math.min(30_000, 1000 * Math.pow(2, reconnectAttempt));
-    reconnectAttempt += 1;
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
+  const scheduleSseReconnect = () => {
+    if (disposed || !hasAnyEventListener() || sseReconnectTimer !== null) {
+      return;
+    }
+    const delayMs = Math.min(30_000, 1000 * Math.pow(2, sseReconnectAttempt));
+    sseReconnectAttempt += 1;
+    sseReconnectTimer = setTimeout(() => {
+      sseReconnectTimer = null;
       connectEventSource();
     }, delayMs);
   };
@@ -205,13 +466,13 @@ export function createHttpTransport(
     try {
       es = new EventSourceCtor(url, { withCredentials: true });
     } catch {
-      scheduleReconnect();
+      scheduleSseReconnect();
       return;
     }
     eventSource = es;
 
     es.addEventListener("open", () => {
-      reconnectAttempt = 0;
+      sseReconnectAttempt = 0;
     });
 
     es.addEventListener("workspace:changed", (evt: Event) => {
@@ -243,7 +504,7 @@ export function createHttpTransport(
           listener(status);
         }
       } catch {
-        // ignore malformed event
+        // ignore
       }
     });
 
@@ -292,20 +553,29 @@ export function createHttpTransport(
         }
         eventSource = null;
       }
-      scheduleReconnect();
+      scheduleSseReconnect();
     });
   };
 
-  const maybeCloseIdleEventSource = () => {
-    if (!hasAnyEventListener()) {
+  const ensureRealtimeChannel = () => {
+    if (disposed) return;
+    if (wsClient) {
+      wsClient.connect();
+      return;
+    }
+    connectEventSource();
+  };
+
+  const maybeCloseIdleRealtimeChannel = () => {
+    if (!wsClient && !hasAnyEventListener()) {
       closeEventSource();
     }
   };
 
   const buildHeaders = (extra?: Record<string, string>): Headers => {
     const headers = new Headers(extra);
-    if (options.bearerToken) {
-      headers.set("Authorization", `Bearer ${options.bearerToken}`);
+    if (effectiveToken) {
+      headers.set("Authorization", `Bearer ${effectiveToken}`);
     }
     return headers;
   };
@@ -338,10 +608,29 @@ export function createHttpTransport(
       }
       let detail = `${res.status} ${res.statusText}`;
       try {
-        const body = (await res.json()) as { error?: string };
+        const body = (await res.json()) as {
+          error?: string;
+          code?: string;
+          currentMtimeMs?: number;
+          currentSha256?: string;
+          currentContent?: string;
+        };
+        if (
+          res.status === 409 &&
+          body?.code === "conflict" &&
+          typeof body.currentContent === "string"
+        ) {
+          throw new RemoteFileConflictError({
+            code: "conflict",
+            error: body.error || "File changed on server",
+            currentMtimeMs: Number(body.currentMtimeMs ?? 0),
+            currentSha256: String(body.currentSha256 ?? ""),
+            currentContent: body.currentContent,
+          });
+        }
         if (body?.error) detail = body.error;
-      } catch {
-        // ignore
+      } catch (err) {
+        if (err instanceof RemoteFileConflictError) throw err;
       }
       throw new HttpStatusError(res.status, detail);
     }
@@ -350,7 +639,9 @@ export function createHttpTransport(
     return (await res.json()) as T;
   };
 
-  const requestText = async (path: string): Promise<string> => {
+  const requestTextWithMeta = async (
+    path: string,
+  ): Promise<{ text: string; mtimeMs?: number; sha256?: string }> => {
     const res = await fetchFn(`${prefix}${path}`, {
       method: "GET",
       headers: buildHeaders(),
@@ -370,26 +661,69 @@ export function createHttpTransport(
       throw new HttpStatusError(res.status, detail);
     }
     inspectResponseCacheHeader(res);
-    return res.text();
+    const sha256Hdr =
+      res.headers?.get?.("X-Celestite-Sha256")?.trim() || undefined;
+    const mtimeRaw = res.headers?.get?.("X-Celestite-Mtime-Ms")?.trim();
+    const parsedMtime = mtimeRaw ? Number(mtimeRaw) : Number.NaN;
+    const mtimeMs = Number.isFinite(parsedMtime) ? parsedMtime : undefined;
+    const text = await res.text();
+    return { text, mtimeMs, sha256: sha256Hdr };
   };
 
-  const rejectReadOnly = (op: string): Promise<never> =>
+  const assertWritable = (op: string): void => {
+    if (capabilities.readOnly || !capabilities.write) {
+      throw new Error(`Operation "${op}" is not supported in read-only mode`);
+    }
+  };
+
+  const rejectUnsupported = (op: string): Promise<never> =>
     Promise.reject(
-      new Error(`Operation "${op}" is not supported in web read-only mode`),
+      new Error(`Operation "${op}" is not supported in remote mode`),
     );
 
   const noopUnsub = () => () => {};
 
   const refreshCapabilities = async (): Promise<TransportCapabilities> => {
     const caps = await requestJson<TransportCapabilities>("/api/capabilities");
-    Object.assign(capabilities, caps);
-    return { ...capabilities };
+    return applyCapabilities(caps);
   };
+
+  const sessionKeyFor = (rootPath: string) =>
+    `${sessionScopePrefix}${rootPath}`;
 
   return {
     capabilities,
     assets,
+    get connectionState() {
+      return connectionState;
+    },
     refreshCapabilities,
+    onCapabilitiesChanged: (listener) => {
+      capabilitiesListeners.add(listener);
+      return () => {
+        capabilitiesListeners.delete(listener);
+      };
+    },
+    onConnectionStateChanged: (listener) => {
+      connectionStateListeners.add(listener);
+      listener(connectionState);
+      return () => {
+        connectionStateListeners.delete(listener);
+      };
+    },
+    onReconnected: (listener) => {
+      reconnectedListeners.add(listener);
+      return () => {
+        reconnectedListeners.delete(listener);
+      };
+    },
+    acceptConflictBaseline: (relPath: string) => {
+      const pending = pendingConflictMeta.get(relPath);
+      if (pending) {
+        fileMetaCache.set(relPath, pending);
+        pendingConflictMeta.delete(relPath);
+      }
+    },
     renderNotistDocument: async (
       relPath: string,
       renderOpts: RenderDocumentOptions = {},
@@ -453,20 +787,31 @@ export function createHttpTransport(
           headers: buildHeaders(),
           credentials: "include",
         }).catch(() => undefined);
+        wsClient?.disconnect();
         closeEventSource();
       },
     },
     dispose: () => {
       disposed = true;
+      wsClient?.dispose();
       closeEventSource();
+      fileMetaCache.clear();
+      pendingConflictMeta.clear();
       workspaceChangeListeners.clear();
       gitChangeListeners.clear();
       lspStatusListeners.clear();
       lspNotificationListeners.clear();
+      lspLogListeners.clear();
+      terminalDataListeners.clear();
+      terminalExitListeners.clear();
+      terminalHostStatusListeners.clear();
       orcaTurnUpdateListeners.clear();
       orcaCardCreatedListeners.clear();
       authRequiredListeners.clear();
       offlineCacheListeners.clear();
+      capabilitiesListeners.clear();
+      connectionStateListeners.clear();
+      reconnectedListeners.clear();
     },
 
     ping: async (message: string) => {
@@ -481,43 +826,61 @@ export function createHttpTransport(
         electron: "",
         chrome: "",
         node: res.node ?? "",
-        platform: res.platform ?? "web",
+        platform: res.platform ?? mode,
       };
     },
     getCapabilities: refreshCapabilities,
 
-    onCloseRequested: noopUnsub,
-    confirmCloseWindow: async () => {},
+    onCloseRequested: electronHost
+      ? (listener) => electronHost.onCloseRequested(listener)
+      : noopUnsub,
+    confirmCloseWindow: electronHost
+      ? () => electronHost.confirmCloseWindow()
+      : async () => {},
 
     getInitialWorkspace: async (): Promise<WorkspaceInitResult> => {
       await refreshCapabilities().catch(() => undefined);
       const result = await requestJson<WorkspaceInitResult>("/api/workspace");
       if (result.workspace) {
-        const saved = readLocalSessionState(result.workspace.rootPath);
+        const saved = readLocalSessionState(
+          sessionKeyFor(result.workspace.rootPath),
+        );
         if (saved) {
           result.workspace.sessionState = saved;
         }
+      }
+      if (wsClient) {
+        wsClient.connect();
       }
       return result;
     },
     pickWorkspaceFolder: async () => null,
     openWorkspace: async () => null,
     closeWorkspace: async () => {},
-    removeRecentWorkspace: async (): Promise<VaultRailSnapshot> => ({
-      recent: [],
-      railItems: [],
-    }),
-    updateVaultAppearance: async (): Promise<VaultRailSnapshot> => ({
-      recent: [],
-      railItems: [],
-    }),
-    saveVaultRailItems: async (): Promise<VaultRailSnapshot> => ({
-      recent: [],
-      railItems: [],
-    }),
-    pickVaultIconImage: async (): Promise<PickVaultIconResult> => ({
-      kind: "canceled",
-    }),
+    removeRecentWorkspace: electronHost
+      ? (dirPath) => electronHost.removeRecentWorkspace(dirPath)
+      : async (): Promise<VaultRailSnapshot> => ({
+          recent: [],
+          railItems: [],
+        }),
+    updateVaultAppearance: electronHost
+      ? (dirPath, appearance) =>
+          electronHost.updateVaultAppearance(dirPath, appearance)
+      : async (): Promise<VaultRailSnapshot> => ({
+          recent: [],
+          railItems: [],
+        }),
+    saveVaultRailItems: electronHost
+      ? (railItems) => electronHost.saveVaultRailItems(railItems)
+      : async (): Promise<VaultRailSnapshot> => ({
+          recent: [],
+          railItems: [],
+        }),
+    pickVaultIconImage: electronHost
+      ? () => electronHost.pickVaultIconImage()
+      : async (): Promise<PickVaultIconResult> => ({
+          kind: "canceled",
+        }),
     getGitStatus: async (): Promise<GitStatusSnapshot> => {
       if (!capabilities.git) return EMPTY_GIT;
       try {
@@ -526,30 +889,45 @@ export function createHttpTransport(
         return EMPTY_GIT;
       }
     },
-    saveWorkspaceSettings: () => rejectReadOnly("saveWorkspaceSettings"),
+    saveWorkspaceSettings: async (settings: WorkspaceSettings) => {
+      assertWritable("saveWorkspaceSettings");
+      await requestJson<{ ok: boolean }>("/api/workspace/settings", {
+        method: "POST",
+        body: JSON.stringify({ settings }),
+      });
+    },
     saveWorkspaceState: async (rootPath, state) => {
-      writeLocalSessionState(rootPath, state);
+      writeLocalSessionState(sessionKeyFor(rootPath), state);
     },
     saveWorkspaceStateSync: (rootPath, state) => {
-      writeLocalSessionState(rootPath, state);
+      writeLocalSessionState(sessionKeyFor(rootPath), state);
     },
     onWorkspaceChanged: (listener) => {
       workspaceChangeListeners.add(listener);
-      connectEventSource();
+      ensureRealtimeChannel();
       return () => {
         workspaceChangeListeners.delete(listener);
-        maybeCloseIdleEventSource();
+        maybeCloseIdleRealtimeChannel();
       };
     },
     onGitChanged: (listener) => {
       gitChangeListeners.add(listener);
-      connectEventSource();
+      ensureRealtimeChannel();
       return () => {
         gitChangeListeners.delete(listener);
-        maybeCloseIdleEventSource();
+        maybeCloseIdleRealtimeChannel();
       };
     },
     setWatchedDirs: async (relDirs: string[]) => {
+      lastWatchedDirs = [...relDirs];
+      if (wsClient && wsClient.isConnected) {
+        try {
+          await wsClient.request("watch.setDirs", { dirs: relDirs });
+          return;
+        } catch {
+          // Fall back to HTTP POST below
+        }
+      }
       await requestJson<void>("/api/watch/dirs", {
         method: "POST",
         body: JSON.stringify({ clientId, dirs: relDirs }),
@@ -580,21 +958,147 @@ export function createHttpTransport(
       requestJson<FileStatInfo>(
         `/api/fs/stat?path=${encodeURIComponent(relPath)}`,
       ),
-    readFile: (relPath: string) =>
-      requestText(`/api/fs/read?path=${encodeURIComponent(relPath)}`),
+    readFile: async (relPath: string) => {
+      const { text, mtimeMs, sha256 } = await requestTextWithMeta(
+        `/api/fs/read?path=${encodeURIComponent(relPath)}`,
+      );
+      if (mtimeMs !== undefined || sha256 !== undefined) {
+        fileMetaCache.set(relPath, { mtimeMs, sha256 });
+        pendingConflictMeta.delete(relPath);
+      }
+      return text;
+    },
 
-    savePastedImage: () => rejectReadOnly("savePastedImage"),
+    savePastedImage: async (
+      _rootPath: string,
+      folder: string,
+      mime: string,
+      bytes: Uint8Array,
+    ): Promise<string> => {
+      assertWritable("savePastedImage");
+      const headers = buildHeaders({
+        "Content-Type": mime || "application/octet-stream",
+      });
+      if (folder) {
+        headers.set("X-Folder", encodeURIComponent(folder));
+      }
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const res = await fetchFn(`${prefix}/api/fs/paste-image`, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: new Blob([copy], { type: mime || "application/octet-stream" }),
+      });
+      if (!res.ok) {
+        if (res.status === 401) notifyAuthRequired();
+        let detail = `${res.status} ${res.statusText}`;
+        try {
+          const body = (await res.json()) as { error?: string };
+          if (body?.error) detail = body.error;
+        } catch {
+          // ignore
+        }
+        throw new HttpStatusError(res.status, detail);
+      }
+      const data = (await res.json()) as RemotePasteImageResponse;
+      return data.path;
+    },
     getPathForFile: () => "",
     importExternalPaths: async (): Promise<ImportExternalResult> => ({
       imported: [],
       skipped: [],
     }),
-    importExternalFiles: () => rejectReadOnly("importExternalFiles"),
-    writeFile: () => rejectReadOnly("writeFile"),
-    createFile: () => rejectReadOnly("createFile"),
-    createFolder: () => rejectReadOnly("createFolder"),
-    renameEntry: () => rejectReadOnly("renameEntry"),
-    deleteEntry: () => rejectReadOnly("deleteEntry"),
+    importExternalFiles: async (
+      _rootPath: string,
+      targetFolder: string,
+      files: ExternalMemoryFileInput[],
+    ): Promise<ImportExternalResult> => {
+      assertWritable("importExternalFiles");
+      return requestJson<ImportExternalResult>("/api/fs/import-files", {
+        method: "POST",
+        body: JSON.stringify({
+          targetFolder,
+          files: files.map((file) => ({
+            name: file.name,
+            base64: uint8ArrayToBase64(file.bytes),
+          })),
+        }),
+      });
+    },
+    writeFile: async (relPath: string, content: string) => {
+      assertWritable("writeFile");
+      const cached = fileMetaCache.get(relPath);
+      try {
+        const res = await requestJson<RemoteFileWriteResponse>(
+          "/api/fs/write",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              path: relPath,
+              content,
+              ...(cached?.mtimeMs !== undefined
+                ? { expectedMtimeMs: cached.mtimeMs }
+                : {}),
+              ...(cached?.sha256 ? { expectedSha256: cached.sha256 } : {}),
+            }),
+          },
+        );
+        if (res && typeof res === "object") {
+          fileMetaCache.set(relPath, {
+            mtimeMs: res.mtimeMs,
+            sha256: res.sha256,
+          });
+          pendingConflictMeta.delete(relPath);
+        }
+      } catch (err) {
+        if (err instanceof RemoteFileConflictError) {
+          pendingConflictMeta.set(relPath, {
+            mtimeMs: err.currentMtimeMs,
+            sha256: err.currentSha256,
+          });
+        }
+        throw err;
+      }
+    },
+    createFile: async (relPath: string) => {
+      assertWritable("createFile");
+      await requestJson<{ ok: boolean }>("/api/fs/create-file", {
+        method: "POST",
+        body: JSON.stringify({ path: relPath }),
+      });
+      fileMetaCache.delete(relPath);
+      pendingConflictMeta.delete(relPath);
+    },
+    createFolder: async (relPath: string) => {
+      assertWritable("createFolder");
+      await requestJson<{ ok: boolean }>("/api/fs/create-folder", {
+        method: "POST",
+        body: JSON.stringify({ path: relPath }),
+      });
+    },
+    renameEntry: async (oldRelPath: string, newRelPath: string) => {
+      assertWritable("renameEntry");
+      await requestJson<{ ok: boolean }>("/api/fs/rename", {
+        method: "POST",
+        body: JSON.stringify({ oldPath: oldRelPath, newPath: newRelPath }),
+      });
+      const existing = fileMetaCache.get(oldRelPath);
+      if (existing) {
+        fileMetaCache.delete(oldRelPath);
+        fileMetaCache.set(newRelPath, existing);
+      }
+      pendingConflictMeta.delete(oldRelPath);
+    },
+    deleteEntry: async (relPath: string) => {
+      assertWritable("deleteEntry");
+      await requestJson<{ ok: boolean }>("/api/fs/delete", {
+        method: "POST",
+        body: JSON.stringify({ path: relPath }),
+      });
+      fileMetaCache.delete(relPath);
+      pendingConflictMeta.delete(relPath);
+    },
     openExternal: async (relPath: string) => {
       if (typeof window !== "undefined") {
         window.open(assets.workspaceFileUrl(relPath), "_blank", "noopener");
@@ -602,11 +1106,11 @@ export function createHttpTransport(
     },
     revealInFileManager: async () => {},
 
-    startSlides: () => rejectReadOnly("startSlides"),
+    startSlides: () => rejectUnsupported("startSlides"),
     stopSlides: async () => {},
     openSlides: async () => {},
     slidesUnavailable: async () =>
-      "Slides preview is only available on desktop.",
+      "Slides preview is only available for local vaults.",
     slideCursor: () => {},
     onSlideCursor: noopUnsub,
     onSlidesState: (listener) => {
@@ -615,8 +1119,20 @@ export function createHttpTransport(
     },
 
     lsp: {
-      listStatus: () => requestJson<LspServerStatus[]>("/api/lsp/status"),
+      listStatus: async () => {
+        if (wsClient) {
+          try {
+            return await wsClient.request("lsp.listStatus");
+          } catch {
+            // Fall back to HTTP GET
+          }
+        }
+        return requestJson<LspServerStatus[]>("/api/lsp/status");
+      },
       ensureStarted: async (serverId: string) => {
+        if (wsClient) {
+          return wsClient.request("lsp.ensureStarted", { serverId });
+        }
         const list = await requestJson<LspServerStatus[]>("/api/lsp/status");
         const found = list.find((s) => s.serverId === serverId);
         if (found) return found;
@@ -625,55 +1141,139 @@ export function createHttpTransport(
           name: serverId,
           state: "unavailable",
           command: "",
-          message: "Not available in web read-only mode",
+          message: "Not available in read-only mode",
         };
       },
-      request: (serverId: string, method: string, params?: unknown) =>
-        requestJson<unknown>("/api/lsp/request", {
+      request: async (serverId: string, method: string, params?: unknown) => {
+        if (wsClient) {
+          return wsClient.request("lsp.request", { serverId, method, params });
+        }
+        return requestJson<unknown>("/api/lsp/request", {
           method: "POST",
           body: JSON.stringify({ serverId, method, params }),
-        }),
-      notify: async () => {},
-      restart: async (serverId: string) => ({
-        serverId,
-        name: serverId,
-        state: "unavailable",
-        command: "",
-        message: "Restart is not available in web read-only mode",
-      }),
-      stop: async () => {},
-      getLogs: async () => [],
-      clearLogs: async () => {},
+        });
+      },
+      notify: async (serverId: string, method: string, params?: unknown) => {
+        if (capabilities.readOnly || !wsClient) return;
+        await wsClient.request("lsp.notify", { serverId, method, params });
+      },
+      restart: async (serverId: string) => {
+        if (capabilities.readOnly || !wsClient) {
+          return {
+            serverId,
+            name: serverId,
+            state: "unavailable",
+            command: "",
+            message: "Restart is not available in read-only mode",
+          };
+        }
+        return wsClient.request("lsp.restart", { serverId });
+      },
+      stop: async (serverId: string) => {
+        if (capabilities.readOnly || !wsClient) return;
+        await wsClient.request("lsp.stop", { serverId });
+      },
+      getLogs: async (serverId?: string) => {
+        if (!wsClient) return [];
+        return wsClient.request(
+          "lsp.getLogs",
+          serverId ? { serverId } : undefined,
+        );
+      },
+      clearLogs: async (serverId?: string) => {
+        if (capabilities.readOnly || !wsClient) return;
+        await wsClient.request(
+          "lsp.clearLogs",
+          serverId ? { serverId } : undefined,
+        );
+      },
       onNotification: (listener) => {
         lspNotificationListeners.add(listener);
-        connectEventSource();
+        ensureRealtimeChannel();
         return () => {
           lspNotificationListeners.delete(listener);
-          maybeCloseIdleEventSource();
+          maybeCloseIdleRealtimeChannel();
         };
       },
       onStatusChanged: (listener) => {
         lspStatusListeners.add(listener);
-        connectEventSource();
+        ensureRealtimeChannel();
         return () => {
           lspStatusListeners.delete(listener);
-          maybeCloseIdleEventSource();
+          maybeCloseIdleRealtimeChannel();
         };
       },
-      onLog: noopUnsub,
+      onLog: (listener) => {
+        lspLogListeners.add(listener);
+        ensureRealtimeChannel();
+        return () => {
+          lspLogListeners.delete(listener);
+          maybeCloseIdleRealtimeChannel();
+        };
+      },
     },
 
     terminal: {
-      create: () => rejectReadOnly("terminal.create"),
-      list: async () => [],
-      write: () => {},
-      resize: () => {},
-      ack: () => {},
-      kill: async () => {},
-      killAll: async () => {},
-      onData: noopUnsub,
-      onExit: noopUnsub,
-      onHostStatus: noopUnsub,
+      create: async (opts?: TerminalCreateOptions) => {
+        if (!capabilities.terminal || !wsClient) {
+          throw new Error("Terminal is disabled on this remote server");
+        }
+        return wsClient.request("terminal.create", opts);
+      },
+      list: async (): Promise<TerminalSessionInfo[]> => {
+        if (!capabilities.terminal || !wsClient) return [];
+        return wsClient.request("terminal.list");
+      },
+      write: (sessionId: string, data: string) => {
+        if (!capabilities.terminal || !wsClient) return;
+        void wsClient
+          .request("terminal.write", { sessionId, data })
+          .catch(() => undefined);
+      },
+      resize: (sessionId: string, cols: number, rows: number) => {
+        if (!capabilities.terminal || !wsClient) return;
+        void wsClient
+          .request("terminal.resize", { sessionId, cols, rows })
+          .catch(() => undefined);
+      },
+      ack: (sessionId: string, bytes: number) => {
+        if (!capabilities.terminal || !wsClient) return;
+        void wsClient
+          .request("terminal.ack", { sessionId, bytes })
+          .catch(() => undefined);
+      },
+      kill: async (sessionId: string) => {
+        if (!capabilities.terminal || !wsClient) return;
+        await wsClient.request("terminal.kill", { sessionId });
+      },
+      killAll: async () => {
+        if (!capabilities.terminal || !wsClient) return;
+        await wsClient.request("terminal.killAll");
+      },
+      onData: (listener) => {
+        terminalDataListeners.add(listener);
+        if (capabilities.terminal) ensureRealtimeChannel();
+        return () => {
+          terminalDataListeners.delete(listener);
+          maybeCloseIdleRealtimeChannel();
+        };
+      },
+      onExit: (listener) => {
+        terminalExitListeners.add(listener);
+        if (capabilities.terminal) ensureRealtimeChannel();
+        return () => {
+          terminalExitListeners.delete(listener);
+          maybeCloseIdleRealtimeChannel();
+        };
+      },
+      onHostStatus: (listener) => {
+        terminalHostStatusListeners.add(listener);
+        if (capabilities.terminal) ensureRealtimeChannel();
+        return () => {
+          terminalHostStatusListeners.delete(listener);
+          maybeCloseIdleRealtimeChannel();
+        };
+      },
     },
 
     orca: {
@@ -692,7 +1292,8 @@ export function createHttpTransport(
       },
       openApp: async () => ({
         ok: false,
-        error: "Launching the desktop Orca app is not available in web mode.",
+        error:
+          "Launching the desktop Orca app is not available in remote mode.",
       }),
       resolveBot: (botName: string) =>
         requestJson<OrcaBotResolution>(
@@ -817,49 +1418,49 @@ export function createHttpTransport(
       registerMcpBridge: async () => ({
         ok: false,
         registered: false,
-        toolName: "",
+        toolName: "celestite",
         command: "",
         message: "MCP bridge registration is only available on desktop.",
       }),
       unregisterMcpBridge: async () => ({
         ok: false,
         registered: false,
-        toolName: "",
+        toolName: "celestite",
         command: "",
         message: "MCP bridge registration is only available on desktop.",
       }),
       onTurnUpdate: (listener) => {
         orcaTurnUpdateListeners.add(listener);
-        connectEventSource();
+        ensureRealtimeChannel();
         return () => {
           orcaTurnUpdateListeners.delete(listener);
-          maybeCloseIdleEventSource();
+          maybeCloseIdleRealtimeChannel();
         };
       },
-      listCards: (vaultRoot?: string) => {
+      listCards: async (vaultRoot?: string) => {
+        if (!capabilities.orca) return [];
         const qs = vaultRoot
           ? `?vaultRoot=${encodeURIComponent(vaultRoot)}`
           : "";
         return requestJson<OrcaNotistCardRecord[]>(`/api/orca/cards${qs}`);
       },
       getCard: async (cardId: string) => {
+        if (!capabilities.orca) return null;
         try {
           return await requestJson<OrcaNotistCardRecord>(
             `/api/orca/cards/${encodeURIComponent(cardId)}`,
           );
         } catch (err) {
-          if (err instanceof HttpStatusError && err.status === 404) {
-            return null;
-          }
+          if (err instanceof HttpStatusError && err.status === 404) return null;
           throw err;
         }
       },
       onCardCreated: (listener) => {
         orcaCardCreatedListeners.add(listener);
-        connectEventSource();
+        ensureRealtimeChannel();
         return () => {
           orcaCardCreatedListeners.delete(listener);
-          maybeCloseIdleEventSource();
+          maybeCloseIdleRealtimeChannel();
         };
       },
       onMcpContextRequest: noopUnsub,
@@ -868,5 +1469,10 @@ export function createHttpTransport(
       sendMcpReadBufferResponse: () => {},
       onMcpNavigate: noopUnsub,
     },
+
+    ...(electronHost?.remote ? { remote: electronHost.remote } : {}),
   };
 }
+
+/** Backwards-compatible alias for `createHttpWsTransport`. */
+export const createHttpTransport = createHttpWsTransport;

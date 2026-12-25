@@ -1396,6 +1396,41 @@ export function createOrcaController(
   const currentTurnIndex = () =>
     messages().reduce((count, m) => (m.role === "user" ? count + 1 : count), 0);
 
+  const rebindTransport = () => {
+    clearPollTimer();
+    clearMcpNoticeTimer();
+    unsubTurnUpdate?.();
+    unsubTurnUpdate = null;
+    unsubCardCreated?.();
+    unsubCardCreated = null;
+    initialized = false;
+    syncEpoch += 1;
+    localWaitActive = false;
+    pendingOptimisticMessage = null;
+    wokenSessionIds.clear();
+    lastSentContextBySession.clear();
+    setStatus(null);
+    setBotResolution(null);
+    setSessions([]);
+    setBotChats([]);
+    setLastSelectedSessionId(null);
+    setActiveSessionId(null);
+    setMessages([]);
+    setTrailingCardSlots([]);
+    setSessionLimited(false);
+    setCards([]);
+    setLiveCardIds(new Set<string>());
+    setActiveTools([]);
+    setStageSummary(null);
+    setWorking(false);
+    setWorkingStartedAt(null);
+    setWorkingSource("idle");
+    setTurnState("idle");
+    setError(null);
+    setChatUnavailable(false);
+    setVaultRootSignal(null);
+  };
+
   const dispose = () => {
     disposed = true;
     clearPollTimer();
@@ -1472,6 +1507,7 @@ export function createOrcaController(
     requestFocusInput,
     refreshActiveSession,
     syncActiveSession,
+    rebindTransport,
     dispose,
   };
 }

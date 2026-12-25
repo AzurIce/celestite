@@ -17,6 +17,7 @@ import {
 import { IPC_CHANNELS, type AppVersions } from "@shared/ipc";
 import { isAllowedAppNavigation } from "./externalImport";
 import { LspManager, registerLspIpc } from "./lsp";
+import { registerRemoteIpc, type RemoteIpcHandle } from "./ipc/remoteIpc";
 import {
   CelestiteMcpServer,
   createElectronMcpRendererAdapter,
@@ -83,6 +84,8 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+let remoteIpcHandle: RemoteIpcHandle | null = null;
+
 function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PING, (_event, message: string): string => {
     return `pong: ${message}`;
@@ -114,6 +117,9 @@ function registerIpcHandlers(): void {
   registerLspIpc(lspManager);
   registerTerminalIpc(terminalManager);
   registerOrcaIpc(orcaBridge);
+  remoteIpcHandle = registerRemoteIpc({
+    devRendererUrl: isDev ? process.env["ELECTRON_RENDERER_URL"] : undefined,
+  });
   ipcMain.handle(IPC_CHANNELS.ORCA_LIST_CARDS, (_event, vaultRoot?: string) =>
     orcaCardStore.listCards(vaultRoot ? { vaultRoot } : undefined),
   );
@@ -241,6 +247,8 @@ void app.whenReady().then(() => {
 });
 
 app.on("before-quit", () => {
+  remoteIpcHandle?.dispose();
+  remoteIpcHandle = null;
   slides.stop();
   orcaBridge.dispose();
   void mcpServer.stop();

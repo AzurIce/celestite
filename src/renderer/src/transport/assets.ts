@@ -42,9 +42,22 @@ export function createElectronAssetUrlResolver(): AssetUrlResolver {
   };
 }
 
-export function createHttpAssetUrlResolver(baseUrl = ""): AssetUrlResolver {
+export interface HttpAssetUrlResolverOptions {
+  /**
+   * When running inside Electron connected to a remote server, bundled static
+   * PDF.js and OOXML WASM assets are still served locally via `celestite-file://`
+   * while workspace files & Orca attachments resolve to `<remoteOrigin>/api/...`.
+   */
+  localBundledAssets?: boolean;
+}
+
+export function createHttpAssetUrlResolver(
+  baseUrl = "",
+  options: HttpAssetUrlResolverOptions = {},
+): AssetUrlResolver {
   const prefix = baseUrl.trim().replace(/\/+$/, "");
   const filesPrefix = `${prefix}/api/files/`;
+  const useLocalBundled = Boolean(options.localBundledAssets);
 
   return {
     workspaceFileUrl(relPath: string, query?: string): string {
@@ -55,10 +68,14 @@ export function createHttpAssetUrlResolver(baseUrl = ""): AssetUrlResolver {
       return filesPrefix;
     },
     pdfjsAssetBaseUrl(category: PdfJsAssetCategory): string {
-      return `${prefix}/pdfjs/${category}/`;
+      return useLocalBundled
+        ? `celestite-file://pdfjs/${category}/`
+        : `${prefix}/pdfjs/${category}/`;
     },
     ooxmlWasmUrl(format: OfficeWasmFormat): string {
-      return `${prefix}/ooxml/${format}_parser_bg.wasm`;
+      return useLocalBundled
+        ? `celestite-file://ooxml/${format}_parser_bg.wasm`
+        : `${prefix}/ooxml/${format}_parser_bg.wasm`;
     },
     orcaAttachmentUrl(filename: string): string {
       return `${prefix}/api/orca/attachments/${encodeURIComponent(filename)}`;

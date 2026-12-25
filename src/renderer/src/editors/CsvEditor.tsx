@@ -7,7 +7,7 @@ import {
   Show,
 } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
-import { getTransport } from "../transport";
+import { transportCapabilities } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
 import {
   CsvAddColIcon,
@@ -130,7 +130,7 @@ export function CsvEditor(props: CsvEditorProps) {
   });
 
   const isReadOnly = createMemo(() =>
-    Boolean(loadedDoc()?.readOnly || getTransport().capabilities.readOnly),
+    Boolean(loadedDoc()?.readOnly || transportCapabilities().readOnly),
   );
 
   const csvDoc = createMemo<CsvDocument>(() => {

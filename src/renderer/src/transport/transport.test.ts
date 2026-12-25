@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createRoot } from "solid-js";
-import { DESKTOP_LOCAL_CAPABILITIES } from "../../../shared/capabilities";
+import { createRoot, flush } from "solid-js";
+import {
+  createWebCapabilities,
+  DESKTOP_LOCAL_CAPABILITIES,
+} from "../../../shared/capabilities";
 import {
   DEFAULT_WORKSPACE_SETTINGS,
   type CelestiteApi,
@@ -15,14 +18,28 @@ import {
   resolveMarkdownAssetUrl,
 } from "../editors/media";
 import { getOfficeWasmUrl } from "../editors/office/officeModel";
+import { fileUriToRelPath, relPathToFileUri } from "../lsp/client";
 import { getWorkspaceAssetBaseUrl } from "../notist/protocol";
 import { createWorkspaceState } from "../store/workspace";
 import {
+  createWorkbenchLayout,
+  filterWorkbenchViews,
+} from "../workbench/layout";
+import type { WorkbenchViewDefinition } from "../workbench/types";
+import {
+  buildRemoteWsUrl,
   createElectronAssetUrlResolver,
   createElectronTransport,
   createHttpAssetUrlResolver,
   createHttpTransport,
+  createHttpWsTransport,
+  isRemoteFileConflictError,
+  RemoteFileConflictError,
   setTransport,
+  switchToLocalTransport,
+  switchToRemoteTransport,
+  transportCapabilities,
+  transportConnectionState,
 } from "./index";
 
 afterEach(() => {
@@ -592,5 +609,569 @@ describe("ElectronTransport with contextBridge-frozen window.celestite", () => {
     unsub2();
     http.dispose?.();
     expect(calls.some((c) => c.url.includes("/api/orca/status"))).toBe(true);
+  });
+});
+
+class MockWebSocket {
+  static instances: MockWebSocket[] = [];
+  readonly url: string;
+  readyState = 0;
+  sentFrames: unknown[] = [];
+  private readonly listeners = new Map<string, Array<(evt: unknown) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+    MockWebSocket.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (evt: unknown) => void) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  send(raw: string) {
+    this.sentFrames.push(JSON.parse(raw));
+  }
+
+  close() {
+    this.readyState = 3;
+  }
+
+  emitOpen() {
+    this.readyState = 1;
+    for (const fn of this.listeners.get("open") ?? []) fn({});
+  }
+
+  emitMessage(frame: unknown) {
+    const evt = { data: JSON.stringify(frame) };
+    for (const fn of this.listeners.get("message") ?? []) fn(evt);
+  }
+
+  emitClose() {
+    this.readyState = 3;
+    for (const fn of this.listeners.get("close") ?? []) fn({});
+  }
+}
+
+describe("Phase 2B HttpWsTransport WS RPC, reconnect, virtual URIs, and optimistic 409 conflicts", () => {
+  test("derives ws/wss URLs properly for same-origin and cross-origin servers", () => {
+    expect(buildRemoteWsUrl("http://100.94.77.25:4711/", "c1")).toBe(
+      "ws://100.94.77.25:4711/api/ws?clientId=c1",
+    );
+    expect(buildRemoteWsUrl("https://notes.example.ts.net", "c2")).toBe(
+      "wss://notes.example.ts.net/api/ws?clientId=c2",
+    );
+    expect(buildRemoteWsUrl("", "c3", "https://web.example.com")).toBe(
+      "wss://web.example.com/api/ws?clientId=c3",
+    );
+  });
+
+  test("electron desktop-remote AssetUrlResolver uses remote origin for files/orca and local celestite-file for pdfjs/ooxml", () => {
+    const resolver = createHttpAssetUrlResolver("http://100.94.77.25:4711/", {
+      localBundledAssets: true,
+    });
+    expect(resolver.workspaceFileUrl("notes/a b.md")).toBe(
+      "http://100.94.77.25:4711/api/files/notes/a%20b.md",
+    );
+    expect(resolver.notistAssetBaseUrl()).toBe(
+      "http://100.94.77.25:4711/api/files/",
+    );
+    expect(resolver.orcaAttachmentUrl("shot 1.png")).toBe(
+      "http://100.94.77.25:4711/api/orca/attachments/shot%201.png",
+    );
+    expect(resolver.pdfjsAssetBaseUrl("cmaps")).toBe(
+      "celestite-file://pdfjs/cmaps/",
+    );
+    expect(resolver.ooxmlWasmUrl("docx")).toBe(
+      "celestite-file://ooxml/docx_parser_bg.wasm",
+    );
+  });
+
+  test("maps vault:/// virtual URIs in remote/web mode while keeping local file:// URIs unchanged", () => {
+    // Default desktop-local mode
+    expect(relPathToFileUri("/home/user/vault", "notes/hello world.md")).toBe(
+      "file:///home/user/vault/notes/hello%20world.md",
+    );
+    expect(
+      fileUriToRelPath(
+        "/home/user/vault",
+        "file:///home/user/vault/notes/hello%20world.md",
+      ),
+    ).toBe("notes/hello world.md");
+
+    // Web / Remote mode
+    const remoteTransport = createHttpWsTransport({
+      baseUrl: "http://100.94.77.25:4711",
+      mode: "desktop-remote",
+      WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
+    });
+    setTransport(remoteTransport);
+
+    expect(relPathToFileUri("/vault", "notes/hello world.md")).toBe(
+      "vault:///notes/hello%20world.md",
+    );
+    expect(relPathToFileUri("/vault", "")).toBe("vault:///");
+    expect(fileUriToRelPath("/vault", "vault:///notes/hello%20world.md")).toBe(
+      "notes/hello world.md",
+    );
+    expect(fileUriToRelPath("/vault", "vault:///../escape.md")).toBeNull();
+
+    remoteTransport.dispose?.();
+  });
+
+  test("handles WS RPC, ping->pong, reconnect recovery of watchedDirs, and reactive capabilities", async () => {
+    MockWebSocket.instances = [];
+    const transport = createHttpWsTransport({
+      baseUrl: "http://127.0.0.1:4799",
+      clientId: "ws-test-1",
+      WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
+      reconnectBaseDelayMs: 20,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch,
+    });
+    setTransport(transport);
+
+    let reconnectedCount = 0;
+    transport.onReconnected?.(() => {
+      reconnectedCount += 1;
+    });
+
+    const receivedLogs: unknown[] = [];
+    const unsubLog = transport.lsp.onLog((entry) => receivedLogs.push(entry));
+
+    expect(MockWebSocket.instances.length).toBe(1);
+    const ws1 = MockWebSocket.instances[0]!;
+    ws1.emitOpen();
+    expect(transportConnectionState()).toBe("connected");
+
+    // Server hello updates reactive capabilities signal (orca + write + terminal unlocked)
+    ws1.emitMessage({
+      type: "event",
+      event: "ws:hello",
+      payload: {
+        clientId: "ws-test-1",
+        virtualRoot: "/vault",
+        virtualUriPrefix: "vault:///",
+        capabilities: createWebCapabilities({
+          readOnly: false,
+          git: true,
+          lspFull: true,
+          orca: true,
+          terminal: true,
+        }),
+      },
+    });
+    flush();
+    expect(transportCapabilities().orca).toBe(true);
+    expect(transportCapabilities().write).toBe(true);
+    expect(transportCapabilities().terminal).toBe(true);
+
+    // Ping -> Pong
+    ws1.emitMessage({ type: "ping", ts: 123 });
+    expect(ws1.sentFrames.at(-1)).toMatchObject({ type: "pong" });
+
+    // LSP log event forwarded
+    ws1.emitMessage({
+      type: "event",
+      event: "lsp:log",
+      payload: {
+        id: 1,
+        serverId: "notist",
+        level: "info",
+        message: "ready",
+        timestamp: Date.now(),
+      },
+    });
+    expect(receivedLogs.length).toBe(1);
+
+    // Watch dirs over WS RPC
+    const watchPromise = transport.setWatchedDirs(["notes", "docs"]);
+    await Promise.resolve();
+    const watchReq = ws1.sentFrames.at(-1) as {
+      id: string;
+      method: string;
+      params: { dirs: string[] };
+    };
+    expect(watchReq.method).toBe("watch.setDirs");
+    expect(watchReq.params.dirs).toEqual(["notes", "docs"]);
+    ws1.emitMessage({
+      type: "res",
+      id: watchReq.id,
+      ok: true,
+      result: { count: 2 },
+    });
+    await watchPromise;
+
+    // Simulate disconnect + reconnect -> watchedDirs automatically replayed & onReconnected fires
+    ws1.emitClose();
+    expect(transportConnectionState()).toBe("reconnecting");
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(MockWebSocket.instances.length).toBe(2);
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.emitOpen();
+    ws2.emitMessage({
+      type: "event",
+      event: "ws:hello",
+      payload: {
+        clientId: "ws-test-1",
+        virtualRoot: "/vault",
+        virtualUriPrefix: "vault:///",
+        capabilities: createWebCapabilities({ readOnly: false, orca: true }),
+      },
+    });
+    await Promise.resolve();
+    expect(reconnectedCount).toBe(1);
+    const replayedWatch = ws2.sentFrames.find(
+      (f) => (f as { method?: string }).method === "watch.setDirs",
+    ) as { params?: { dirs?: string[] } } | undefined;
+    expect(replayedWatch?.params?.dirs).toEqual(["notes", "docs"]);
+
+    unsubLog();
+    transport.dispose?.();
+  });
+
+  test("enforces optimistic-lock 409 Conflict flow into workspace conflict banner without silent overwrite", async () => {
+    let writeCount = 0;
+    const writePayloads: Array<Record<string, unknown>> = [];
+
+    const mockFetch: typeof fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      if (url.endsWith("/api/capabilities")) {
+        return new Response(
+          JSON.stringify(
+            createWebCapabilities({
+              readOnly: false,
+              lspFull: true,
+              git: false,
+              orca: false,
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/workspace")) {
+        return new Response(
+          JSON.stringify({
+            workspace: {
+              rootPath: "/vault",
+              name: "RemoteVault",
+              displayPath: "RemoteVault",
+              entries: [
+                { kind: "file", path: "note.md", name: "note.md", folder: "" },
+              ],
+              git: {
+                isRepo: false,
+                statuses: {},
+                ignoredDirs: [],
+                untrackedDirs: [],
+              },
+              settings: { ...DEFAULT_WORKSPACE_SETTINGS },
+              sessionState: {
+                expandedFolders: [],
+                tabs: [],
+                activeTabPath: null,
+              },
+              recent: [],
+              railItems: [],
+            },
+            recent: [],
+            railItems: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/fs/read?")) {
+        return new Response("# v1", {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain",
+            "X-Celestite-Mtime-Ms": "1000",
+            "X-Celestite-Sha256": "sha-v1",
+          },
+        });
+      }
+      if (url.endsWith("/api/fs/write")) {
+        writeCount += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        writePayloads.push(body);
+        if (writeCount === 1) {
+          return new Response(
+            JSON.stringify({
+              code: "conflict",
+              error: "File changed on disk",
+              currentMtimeMs: 2000,
+              currentSha256: "sha-v2",
+              currentContent: "# remote v2",
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ mtimeMs: 3000, sha256: "sha-v3", size: 12 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    MockWebSocket.instances = [];
+    const transport = createHttpWsTransport({
+      baseUrl: "http://127.0.0.1:4798",
+      fetchImpl: mockFetch,
+      WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
+    });
+    setTransport(transport);
+
+    let disposeRoot!: () => void;
+    const ws = createRoot((dispose) => {
+      disposeRoot = dispose;
+      return createWorkspaceState({ draftStorage: null });
+    });
+
+    try {
+      await ws.initialize();
+      const doc = ws.documents[0]!;
+      await ws.ensureDocumentLoaded(doc.id);
+      ws.updateContent(doc.id, "# local edit");
+
+      // First save sends expected v1 lock -> server returns 409 -> triggers conflict banner!
+      const ok1 = await ws.saveDocument(doc.id);
+      expect(ok1).toBe(false);
+      expect(writePayloads[0]).toMatchObject({
+        path: "note.md",
+        content: "# local edit",
+        expectedMtimeMs: 1000,
+        expectedSha256: "sha-v1",
+      });
+      expect(ws.getDocument(doc.id)?.externalConflictContent).toBe(
+        "# remote v2",
+      );
+
+      // User clicks "Keep my edits" -> baseline advances to v2 -> retry save succeeds!
+      ws.keepLocalDocumentEdits(doc.id);
+      expect(ws.getDocument(doc.id)?.externalConflictContent).toBeNull();
+      const ok2 = await ws.saveDocument(doc.id);
+      expect(ok2).toBe(true);
+      expect(writePayloads[1]).toMatchObject({
+        path: "note.md",
+        content: "# local edit",
+        expectedMtimeMs: 2000,
+        expectedSha256: "sha-v2",
+      });
+    } finally {
+      disposeRoot();
+      transport.dispose?.();
+    }
+
+    // Verify helper predicate
+    const err = new RemoteFileConflictError({
+      code: "conflict",
+      error: "changed",
+      currentMtimeMs: 1,
+      currentSha256: "x",
+      currentContent: "y",
+    });
+    expect(isRemoteFileConflictError(err)).toBe(true);
+  });
+
+  test("WorkbenchLayout dynamically adds/removes Life (orca) dock view when capabilities update", () => {
+    const stubViews: WorkbenchViewDefinition[] = [
+      {
+        id: "files",
+        title: "Files",
+        defaultSide: "left",
+        icon: () => null,
+        render: () => null,
+      },
+      {
+        id: "outline",
+        title: "Outline",
+        defaultSide: "right",
+        icon: () => null,
+        render: () => null,
+      },
+      {
+        id: "orca",
+        title: "Life",
+        defaultSide: "right",
+        icon: () => null,
+        render: () => null,
+      },
+    ];
+
+    let disposeRoot!: () => void;
+    const layout = createRoot((dispose) => {
+      disposeRoot = dispose;
+      // Initially web default has orca: false
+      const initialCaps = createWebCapabilities({ orca: false });
+      return createWorkbenchLayout(
+        filterWorkbenchViews(stubViews, initialCaps),
+      );
+    });
+
+    try {
+      expect(layout.docks.right.viewIds).toEqual(["outline"]);
+      expect(layout.getView("orca")).toBeUndefined();
+
+      // Async /api/capabilities resolves with orca: true -> Life appears in right dock
+      layout.syncAvailableViews(
+        filterWorkbenchViews(stubViews, createWebCapabilities({ orca: true })),
+      );
+      expect(layout.docks.right.viewIds).toEqual(["outline", "orca"]);
+      expect(layout.getView("orca")?.title).toBe("Life");
+
+      // Switching to a remote server without Orca removes it cleanly
+      layout.openView("orca");
+      expect(layout.docks.right.activeViewId).toBe("orca");
+      layout.syncAvailableViews(
+        filterWorkbenchViews(stubViews, createWebCapabilities({ orca: false })),
+      );
+      expect(layout.docks.right.viewIds).toEqual(["outline"]);
+      expect(layout.docks.right.activeViewId).toBe("outline");
+    } finally {
+      disposeRoot();
+    }
+  });
+
+  test("runtime switch to desktop-remote preserves local recentWorkspaces & railItems", async () => {
+    MockWebSocket.instances = [];
+    const localRecent: RecentWorkspace[] = [
+      {
+        path: "/local/v1",
+        name: "Local V1",
+        displayPath: "~/v1",
+        lastOpenedAt: 100,
+      },
+    ];
+    const localRail: VaultRailItem[] = [{ kind: "vault", path: "/local/v1" }];
+
+    const localApi = {
+      getInitialWorkspace: async () => ({
+        workspace: {
+          rootPath: "/local/v1",
+          name: "Local V1",
+          displayPath: "~/v1",
+          entries: [],
+          git: {
+            isRepo: false,
+            statuses: {},
+            ignoredDirs: [],
+            untrackedDirs: [],
+          },
+          settings: { ...DEFAULT_WORKSPACE_SETTINGS },
+          sessionState: { expandedFolders: [], tabs: [], activeTabPath: null },
+          recent: localRecent,
+          railItems: localRail,
+        },
+        recent: localRecent,
+        railItems: localRail,
+      }),
+      listDir: async () => [],
+      onWorkspaceChanged: () => () => {},
+      onGitChanged: () => () => {},
+      onCloseRequested: () => () => {},
+      lsp: {
+        listStatus: async () => [],
+        onStatusChanged: () => () => {},
+        onNotification: () => () => {},
+        onLog: () => () => {},
+      },
+    } as unknown as CelestiteApi;
+
+    setTransport(createElectronTransport(localApi));
+
+    let disposeRoot!: () => void;
+    const ws = createRoot((dispose) => {
+      disposeRoot = dispose;
+      return createWorkspaceState({ draftStorage: null });
+    });
+
+    try {
+      await ws.initialize();
+      expect(ws.recentWorkspaces().length).toBe(1);
+
+      const remoteTransport = switchToRemoteTransport(
+        {
+          baseUrl: "http://100.94.77.25:4711",
+          WebSocketImpl: MockWebSocket as unknown as typeof WebSocket,
+          fetchImpl: (async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.endsWith("/api/capabilities")) {
+              return new Response(
+                JSON.stringify(createWebCapabilities({ readOnly: false })),
+                {
+                  status: 200,
+                  headers: { "Content-Type": "application/json" },
+                },
+              );
+            }
+            return new Response(
+              JSON.stringify({
+                workspace: {
+                  rootPath: "/vault",
+                  name: "RemoteServerVault",
+                  displayPath: "RemoteServerVault",
+                  entries: [],
+                  git: {
+                    isRepo: false,
+                    statuses: {},
+                    ignoredDirs: [],
+                    untrackedDirs: [],
+                  },
+                  settings: { ...DEFAULT_WORKSPACE_SETTINGS },
+                  sessionState: {
+                    expandedFolders: [],
+                    tabs: [],
+                    activeTabPath: null,
+                  },
+                  recent: [],
+                  railItems: [],
+                },
+                recent: [],
+                railItems: [],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }) as typeof fetch,
+        },
+        {
+          vaultId: "remote:abc",
+          name: "RemoteServerVault",
+          serverUrl: "http://100.94.77.25:4711",
+          hostLabel: "100.94.77.25:4711",
+          authMode: "token",
+        },
+      );
+
+      await ws.loadActiveTransportWorkspace({
+        displayNameOverride: "RemoteServerVault",
+        displayPathOverride: "Remote · 100.94.77.25:4711",
+      });
+
+      expect(ws.rootPath()).toBe("/vault");
+      expect(ws.workspaceName()).toBe("RemoteServerVault");
+      // Local vaults MUST remain preserved in VaultRail while connected to remote!
+      expect(ws.recentWorkspaces()).toEqual(localRecent);
+      expect(ws.vaultRailItems()).toEqual(localRail);
+
+      remoteTransport.dispose?.();
+      switchToLocalTransport();
+    } finally {
+      disposeRoot();
+    }
   });
 });

@@ -87,11 +87,61 @@ function normalizeFsRoot(rootPath: string): string {
   return rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+const VIRTUAL_VAULT_URI_PREFIX = "vault:///";
+
+function isRemoteTransportMode(): boolean {
+  return getTransport().capabilities.mode !== "desktop-local";
+}
+
+function encodeRelPathToVaultUri(relPath: string): string {
+  const clean = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!clean) return VIRTUAL_VAULT_URI_PREFIX;
+  const encoded = clean
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `${VIRTUAL_VAULT_URI_PREFIX}${encoded}`;
+}
+
+function decodeVaultUriToRelPath(uri: string): string | null {
+  if (!uri.startsWith(VIRTUAL_VAULT_URI_PREFIX)) return null;
+  const rawRel = uri.slice(VIRTUAL_VAULT_URI_PREFIX.length).replace(/\/+$/, "");
+  if (!rawRel) return "";
+  const segments = rawRel.split("/");
+  const decoded: string[] = [];
+  for (const seg of segments) {
+    if (!seg) return null;
+    let value: string;
+    try {
+      value = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (
+      !value ||
+      value === "." ||
+      value === ".." ||
+      value.includes("/") ||
+      value.includes("\\") ||
+      value.includes("\0")
+    ) {
+      return null;
+    }
+    decoded.push(value);
+  }
+  return decoded.join("/");
+}
+
 /**
- * Converts a Vault root + relative POSIX path to an RFC 8089 `file://` URI
- * matching Node's `pathToFileURL` and Rust's `url::Url::from_file_path`.
+ * Converts a Vault root + relative POSIX path to a document URI.
+ * - Local Electron desktop: RFC 8089 `file://` URI matching Node's `pathToFileURL`
+ *   and Rust's `url::Url::from_file_path`.
+ * - Remote / Web mode: virtual `vault:///` URI rewritten by server `lspUriRewrite`.
  */
 export function relPathToFileUri(rootPath: string, relPath: string): string {
+  if (isRemoteTransportMode()) {
+    return encodeRelPathToVaultUri(relPath);
+  }
   const normRoot = normalizeFsRoot(rootPath);
   const cleanRel = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   const full = cleanRel ? `${normRoot}/${cleanRel}` : normRoot;
@@ -110,15 +160,19 @@ export function relPathToFileUri(rootPath: string, relPath: string): string {
 }
 
 /**
- * Converts a `file://` URI back into a Vault-relative POSIX path.
- * Strictly enforces Vault isolation: returns `null` for non-file URIs or paths
- * outside the active Vault root.
+ * Converts a `vault:///` or `file://` URI back into a Vault-relative POSIX path.
+ * Strictly enforces Vault isolation: returns `null` for unrecognized schemes or
+ * paths outside the active Vault root.
  */
 export function fileUriToRelPath(
   rootPath: string | null,
   uri: string,
 ): string | null {
-  if (!rootPath || !uri.startsWith("file://")) return null;
+  if (!rootPath) return null;
+  if (uri.startsWith(VIRTUAL_VAULT_URI_PREFIX)) {
+    return decodeVaultUriToRelPath(uri);
+  }
+  if (!uri.startsWith("file://")) return null;
   let pathname: string;
   try {
     const parsed = new URL(uri);
@@ -169,6 +223,10 @@ export class LspClient {
   private statusCache: Record<string, LspServerStatus> = {};
   private statusEpoch = 0;
   private initializedIpc = false;
+  private unsubStatus: (() => void) | null = null;
+  private unsubNotif: (() => void) | null = null;
+  private unsubLog: (() => void) | null = null;
+  private unsubReconnected: (() => void) | null = null;
 
   get statuses(): () => Record<string, LspServerStatus> {
     return this.statusesSignal[0];
@@ -274,7 +332,8 @@ export class LspClient {
   init(): void {
     if (this.initializedIpc) return;
     if (typeof window === "undefined") return;
-    const lsp = getTransport().lsp;
+    const transport = getTransport();
+    const lsp = transport.lsp;
     if (!lsp) return;
     this.initializedIpc = true;
 
@@ -282,11 +341,11 @@ export class LspClient {
     const [, setLogs] = this.logsSignal;
     const [, setProgress] = this.progressSignal;
 
-    lsp.onStatusChanged((status) => {
+    this.unsubStatus = lsp.onStatusChanged((status) => {
       this.applyServerStatus(status);
     });
 
-    lsp.onNotification((event) => {
+    this.unsubNotif = lsp.onNotification((event) => {
       if (event.method === "workspace/semanticTokens/refresh") {
         this.refreshSemanticTokens(event.serverId);
       } else if (event.method === "textDocument/publishDiagnostics") {
@@ -358,20 +417,74 @@ export class LspClient {
       }
     });
 
-    lsp.onLog?.((entry) => {
-      setLogs((prev) => {
-        if (prev.length > 0 && prev[prev.length - 1].id >= entry.id) {
-          return prev;
-        }
-        const next = [...prev, entry];
-        return next.length > MAX_RENDERER_LOGS
-          ? next.slice(next.length - MAX_RENDERER_LOGS)
-          : next;
-      });
-    });
+    this.unsubLog =
+      lsp.onLog?.((entry) => {
+        setLogs((prev) => {
+          if (prev.length > 0 && prev[prev.length - 1].id >= entry.id) {
+            return prev;
+          }
+          const next = [...prev, entry];
+          return next.length > MAX_RENDERER_LOGS
+            ? next.slice(next.length - MAX_RENDERER_LOGS)
+            : next;
+        });
+      }) ?? null;
+
+    this.unsubReconnected =
+      transport.onReconnected?.(() => {
+        this.handleTransportReconnected();
+      }) ?? null;
 
     void this.refreshStatuses();
     void this.loadLogs();
+  }
+
+  private handleTransportReconnected(): void {
+    const serverIds = new Set<string>();
+    for (const doc of this.openDocs.values()) {
+      doc.syncedReady = false;
+      serverIds.add(doc.serverId);
+    }
+    void this.refreshStatuses().then(() => {
+      for (const serverId of serverIds) {
+        if (this.getStatus(serverId)?.state === "ready") {
+          this.replayOpenDocsForServer(serverId);
+        } else {
+          void this.ensureStarted(serverId).then((st) => {
+            if (st?.state === "ready") {
+              this.replayOpenDocsForServer(serverId);
+            }
+          });
+        }
+      }
+    });
+  }
+
+  rebindTransport(): void {
+    this.unsubStatus?.();
+    this.unsubStatus = null;
+    this.unsubNotif?.();
+    this.unsubNotif = null;
+    this.unsubLog?.();
+    this.unsubLog = null;
+    this.unsubReconnected?.();
+    this.unsubReconnected = null;
+    this.initializedIpc = false;
+
+    this.openDocs.clear();
+    this.diagOwners.clear();
+    this.statusEpoch += 1;
+    this.statusCache = {};
+    this.statusesSignal[1]({});
+    this.diagnosticsSignal[1]({});
+    this.logsSignal[1]([]);
+    this.progressSignal[1]({});
+    this.referencesSignal[1](null);
+    for (const [uri] of this.diagListeners) {
+      this.notifyDiagListeners(uri, []);
+    }
+
+    this.init();
   }
 
   async loadLogs(): Promise<void> {

@@ -7801,3 +7801,325 @@ body.is-col-resizing * {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* ── Remote Vault Rail Badge, StatusBar Pill & Connection Modal ─────── */
+
+.vault-rail-divider {
+  width: 18px;
+  height: 1px;
+  margin: 4px auto;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.vault-rail-btn.is-remote {
+  position: relative;
+}
+
+.vault-rail-remote-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.editor-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.editor-empty-actions .editor-empty-action {
+  margin-top: 0;
+}
+
+.status-remote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 3px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.status-remote-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--git-added);
+}
+
+.status-remote-dot.is-connecting,
+.status-remote-dot.is-reconnecting {
+  background: var(--git-modified);
+}
+
+.status-remote-dot.is-disconnected {
+  background: var(--git-conflict);
+}
+
+.status-remote-host {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-remote-perm {
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.status-remote-state {
+  color: var(--git-modified);
+  font-size: 10.5px;
+}
+
+.status-remote-badge.is-disconnected .status-remote-state {
+  color: var(--git-conflict);
+}
+
+.remote-modal {
+  width: min(460px, calc(100vw - 32px));
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+  user-select: none;
+}
+
+.remote-modal-header {
+  height: 44px;
+  padding: 0 12px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+}
+
+.remote-modal-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.remote-modal-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.remote-modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.remote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.remote-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.remote-field-optional {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.remote-text-input {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.remote-text-input:focus {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+}
+
+.remote-text-input.is-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.remote-auth-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border);
+}
+
+.remote-auth-option {
+  height: 26px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-secondary);
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.remote-auth-option:hover {
+  color: var(--text-primary);
+}
+
+.remote-auth-option.is-active {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.remote-field-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.remote-probe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.remote-probe-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.remote-probe-vault {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-probe-latency {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.remote-cap-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.remote-cap-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.remote-cap-pill.is-rw {
+  color: var(--git-added);
+  border-color: color-mix(in srgb, var(--git-added) 30%, transparent);
+  background: color-mix(in srgb, var(--git-added) 8%, transparent);
+}
+
+.remote-cap-pill.is-ro {
+  color: var(--git-modified);
+  border-color: color-mix(in srgb, var(--git-modified) 30%, transparent);
+  background: color-mix(in srgb, var(--git-modified) 8%, transparent);
+}
+
+.remote-modal-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--git-conflict) 30%, transparent);
+  background: color-mix(in srgb, var(--git-conflict) 8%, transparent);
+  color: var(--git-conflict);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.remote-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.remote-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-primary-btn {
+  background: var(--indicator);
+  color: var(--bg-canvas);
+  border-color: transparent;
+}
+
+.remote-primary-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.remote-primary-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.remote-remove-btn {
+  color: var(--git-conflict);
+}

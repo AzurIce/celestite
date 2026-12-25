@@ -4,6 +4,7 @@ import type {
   VaultSearchOptions,
   VaultSearchResult,
 } from "../../../shared/ipc";
+import type { TransportConnectionState } from "../../../shared/remoteVault";
 import type {
   RenderDocumentOptions,
   RenderDocumentResponse,
@@ -44,6 +45,8 @@ export interface AssetUrlResolver {
 export interface CelestiteTransport extends CelestiteApi {
   readonly capabilities: TransportCapabilities;
   readonly assets: AssetUrlResolver;
+  /** Current real-time connection state ("connected" for desktop-local) */
+  readonly connectionState?: TransportConnectionState;
   getCapabilities: () => Promise<TransportCapabilities>;
   listAllFiles: (scope?: string) => Promise<string[]>;
   searchVault: (
@@ -51,6 +54,21 @@ export interface CelestiteTransport extends CelestiteApi {
     options?: VaultSearchOptions,
   ) => Promise<VaultSearchResult>;
   refreshCapabilities?: () => Promise<TransportCapabilities>;
+  /** Subscribe to reactive capability updates (e.g. after /api/capabilities or ws:hello). */
+  onCapabilitiesChanged?: (
+    listener: (capabilities: TransportCapabilities) => void,
+  ) => () => void;
+  /** Subscribe to live WebSocket connection state changes. */
+  onConnectionStateChanged?: (
+    listener: (state: TransportConnectionState) => void,
+  ) => () => void;
+  /** Subscribe to WebSocket reconnection notifications (for replaying LSP open docs, etc.). */
+  onReconnected?: (listener: () => void) => () => void;
+  /**
+   * Called after the user chooses "Keep my edits" on an external/409 conflict
+   * so optimistic-lock writes advance their expected version to the remote baseline.
+   */
+  acceptConflictBaseline?: (relPath: string) => void;
   /** Direct HTTP/remote Notist document rendering (`POST /api/notist/render`). */
   renderNotistDocument?: (
     relPath: string,

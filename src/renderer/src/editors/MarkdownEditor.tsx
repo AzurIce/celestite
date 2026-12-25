@@ -6,6 +6,7 @@ import { sameLspServerConfig } from "@shared/lsp";
 import { getLspClient } from "../lsp/client";
 import { applyWorkspaceEdit } from "../lsp/workspaceEdit";
 import { getDocPath, isDocDirty } from "../store/workspace";
+import { transportCapabilities } from "../transport";
 import { formatShortcut } from "../workbench/shortcuts";
 import type { EditorContext } from "../workbench/types";
 import { syntaxLanguage } from "../highlighting/syntax";
@@ -156,8 +157,17 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   );
   const tabSize = createMemo(() => props.ctx.workspace.settings().tabSize);
 
+  const isReadOnly = createMemo(() =>
+    Boolean(
+      props.ctx.doc()?.readOnly ||
+      props.ctx.doc()?.virtualUri ||
+      transportCapabilities().readOnly,
+    ),
+  );
+
   const extensions = createMemo(() => {
     const size = tabSize();
+    const readOnlyExt = isReadOnly() ? [EditorState.readOnly.of(true)] : [];
     return [
       semanticMode.of(mode()),
       imagePaste,
@@ -165,6 +175,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       createMarkdownLinkNavigationExtension(navigateLink),
       previewExtension(),
       ...lspExtensions(),
+      ...readOnlyExt,
       EditorState.tabSize.of(size),
       indentUnit.of(" ".repeat(size)),
     ];
@@ -233,7 +244,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             virtualUri: doc().virtualUri ?? null,
             language: "markdown",
             dirty: isDocDirty(doc()),
-            readOnly: Boolean(doc().readOnly || doc().virtualUri),
+            readOnly: isReadOnly(),
           })}
           onAskBot={props.ctx.askBot}
           askBotShortcut={formatShortcut(

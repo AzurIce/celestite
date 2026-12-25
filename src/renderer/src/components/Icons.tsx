@@ -157,6 +157,25 @@ export function IrInspectorRailIcon(props: IconProps) {
   );
 }
 
+export function RemoteServerIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="8" cy="8" r="5.75" />
+      <path d="M2.5 8h11" />
+      <path d="M8 2.25a8.5 8.5 0 0 1 2.25 5.75A8.5 8.5 0 0 1 8 13.75 8.5 8.5 0 0 1 5.75 8 8.5 8.5 0 0 1 8 2.25Z" />
+    </svg>
+  );
+}
+
 export function ExternalLinkIcon(props: IconProps) {
   return (
     <svg

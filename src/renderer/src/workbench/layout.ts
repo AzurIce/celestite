@@ -1,6 +1,17 @@
 import { createSignal, createStore } from "solid-js";
+import type { TransportCapabilities } from "@shared/capabilities";
 import type { PersistedDockLayout } from "@shared/ipc";
 import type { DockSide, DockSlotState, WorkbenchViewDefinition } from "./types";
+
+export function filterWorkbenchViews(
+  views: readonly WorkbenchViewDefinition[],
+  capabilities: Pick<TransportCapabilities, "orca">,
+): WorkbenchViewDefinition[] {
+  return views.filter((view) => {
+    if (view.id === "orca" && !capabilities.orca) return false;
+    return true;
+  });
+}
 
 export const VIEW_DRAG_MIME = "application/x-celestite-view";
 
@@ -9,13 +20,14 @@ export const MIN_DOCK_WIDTH = 200;
 export const MAX_DOCK_WIDTH = 600;
 
 export function createWorkbenchLayout(
-  views: readonly WorkbenchViewDefinition[],
+  initialViews: readonly WorkbenchViewDefinition[],
 ) {
+  let currentViews: WorkbenchViewDefinition[] = [...initialViews];
   const viewMap = new Map<string, WorkbenchViewDefinition>();
   const initialLeft: string[] = [];
   const initialRight: string[] = [];
 
-  for (const view of views) {
+  for (const view of currentViews) {
     viewMap.set(view.id, view);
     if (view.defaultSide === "right") {
       initialRight.push(view.id);
@@ -194,7 +206,7 @@ export function createWorkbenchLayout(
         nextRightIds.push(id);
       }
     }
-    for (const view of views) {
+    for (const view of currentViews) {
       if (assigned.has(view.id)) continue;
       assigned.add(view.id);
       if (view.defaultSide === "right") {
@@ -227,6 +239,68 @@ export function createWorkbenchLayout(
     });
   };
 
+  /**
+   * Dynamically reconciles available workbench views when transport capabilities
+   * change (e.g. Web `/api/capabilities` finishes loading or Electron switches
+   * between local and remote vaults). Preserves existing dock order & open state.
+   */
+  const syncAvailableViews = (
+    nextViews: readonly WorkbenchViewDefinition[],
+  ) => {
+    currentViews = [...nextViews];
+    const nextMap = new Map<string, WorkbenchViewDefinition>();
+    for (const view of nextViews) {
+      nextMap.set(view.id, view);
+    }
+
+    const sameKeys =
+      nextMap.size === viewMap.size &&
+      Array.from(nextMap.keys()).every((id) => viewMap.has(id));
+    viewMap.clear();
+    for (const [id, view] of nextMap) {
+      viewMap.set(id, view);
+    }
+    if (sameKeys) return;
+
+    setDocks((draft) => {
+      const leftFiltered = draft.left.viewIds.filter((id) => nextMap.has(id));
+      const rightFiltered = draft.right.viewIds.filter((id) => nextMap.has(id));
+      const assigned = new Set<string>([...leftFiltered, ...rightFiltered]);
+
+      for (const view of nextViews) {
+        if (assigned.has(view.id)) continue;
+        assigned.add(view.id);
+        if (view.defaultSide === "right") {
+          rightFiltered.push(view.id);
+        } else {
+          leftFiltered.push(view.id);
+        }
+      }
+
+      draft.left.viewIds = leftFiltered;
+      if (
+        !draft.left.activeViewId ||
+        !leftFiltered.includes(draft.left.activeViewId)
+      ) {
+        draft.left.activeViewId = leftFiltered[0] ?? null;
+      }
+      if (leftFiltered.length === 0) {
+        draft.left.open = false;
+      }
+
+      draft.right.viewIds = rightFiltered;
+      if (
+        !draft.right.activeViewId ||
+        !rightFiltered.includes(draft.right.activeViewId)
+      ) {
+        draft.right.activeViewId = rightFiltered[0] ?? null;
+      }
+      if (rightFiltered.length === 0) {
+        draft.right.open = false;
+      }
+    });
+  };
+
   return {
     docks,
     getView,
@@ -237,6 +311,7 @@ export function createWorkbenchLayout(
     openView,
     setDockWidth,
     moveView,
+    syncAvailableViews,
     draggingViewId,
     dropSide,
     setDropSide,

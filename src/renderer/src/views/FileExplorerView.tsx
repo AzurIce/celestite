@@ -19,7 +19,7 @@ import {
   getParentFolder,
   type WorkspaceState,
 } from "../store/workspace";
-import { getTransport } from "../transport";
+import { getTransport, transportCapabilities } from "../transport";
 import type {
   ContextMenuState,
   ContextMenuTarget,
@@ -753,6 +753,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           })
         : [];
 
+      const readOnly = transportCapabilities().readOnly;
       return [
         {
           id: "open",
@@ -760,36 +761,47 @@ export function FileExplorerView(props: FileExplorerViewProps) {
           onSelect: () => props.tabs.openFile(target.docId, { preview: false }),
         },
         ...alternateItems,
-        {
-          id: "new-file",
-          label: "New file",
-          separatorBefore: true,
-          onSelect: () => startCreate("file", target.folder),
-        },
-        {
-          id: "new-folder",
-          label: "New folder",
-          onSelect: () => startCreate("folder", target.folder),
-        },
+        ...(!readOnly
+          ? [
+              {
+                id: "new-file",
+                label: "New file",
+                separatorBefore: true,
+                onSelect: () => startCreate("file", target.folder),
+              },
+              {
+                id: "new-folder",
+                label: "New folder",
+                onSelect: () => startCreate("folder", target.folder),
+              },
+            ]
+          : []),
         ...pathItems,
-        {
-          id: "rename",
-          label: "Rename",
-          shortcut: "F2",
-          separatorBefore: true,
-          onSelect: () => startRename({ kind: "file", docId: target.docId }),
-        },
-        {
-          id: "delete",
-          label: "Delete",
-          shortcut: IS_MAC ? "⌘⌫" : "Del",
-          onSelect: () => {
-            void props.workspace.deleteFile(target.docId).then((removed) => {
-              props.tabs.closeTabsForDocs(removed);
-              clearSelection();
-            });
-          },
-        },
+        ...(!readOnly
+          ? [
+              {
+                id: "rename",
+                label: "Rename",
+                shortcut: "F2",
+                separatorBefore: true,
+                onSelect: () =>
+                  startRename({ kind: "file", docId: target.docId }),
+              },
+              {
+                id: "delete",
+                label: "Delete",
+                shortcut: IS_MAC ? "⌘⌫" : "Del",
+                onSelect: () => {
+                  void props.workspace
+                    .deleteFile(target.docId)
+                    .then((removed) => {
+                      props.tabs.closeTabsForDocs(removed);
+                      clearSelection();
+                    });
+                },
+              },
+            ]
+          : []),
       ];
     }
 
@@ -833,64 +845,86 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         separatorBefore: true,
       });
 
+      const readOnly = transportCapabilities().readOnly;
       return [
-        {
-          id: "new-file",
-          label: "New file",
-          onSelect: () => startCreate("file", target.path),
-        },
-        {
-          id: "new-folder",
-          label: "New folder",
-          onSelect: () => startCreate("folder", target.path),
-        },
+        ...(!readOnly
+          ? [
+              {
+                id: "new-file",
+                label: "New file",
+                onSelect: () => startCreate("file", target.path),
+              },
+              {
+                id: "new-folder",
+                label: "New folder",
+                onSelect: () => startCreate("folder", target.path),
+              },
+            ]
+          : []),
         ...scopeItems,
         ...folderPathItems,
-        {
-          id: "rename",
-          label: "Rename",
-          shortcut: "F2",
-          separatorBefore: true,
-          onSelect: () => startRename({ kind: "folder", path: target.path }),
-        },
-        {
-          id: "delete",
-          label: "Delete",
-          shortcut: IS_MAC ? "⌘⌫" : "Del",
-          onSelect: () => {
-            if (
-              selectedFolder() === target.path ||
-              selectedFolder().startsWith(`${target.path}/`)
-            ) {
-              setSelectedFolder(baseFolder());
-            }
-            void props.workspace.deleteFolder(target.path).then((removed) => {
-              props.tabs.closeTabsForDocs(removed);
-              clearSelection();
-            });
-          },
-        },
+        ...(!readOnly
+          ? [
+              {
+                id: "rename",
+                label: "Rename",
+                shortcut: "F2",
+                separatorBefore: true,
+                onSelect: () =>
+                  startRename({ kind: "folder", path: target.path }),
+              },
+              {
+                id: "delete",
+                label: "Delete",
+                shortcut: IS_MAC ? "⌘⌫" : "Del",
+                onSelect: () => {
+                  if (
+                    selectedFolder() === target.path ||
+                    selectedFolder().startsWith(`${target.path}/`)
+                  ) {
+                    setSelectedFolder(baseFolder());
+                  }
+                  void props.workspace
+                    .deleteFolder(target.path)
+                    .then((removed) => {
+                      props.tabs.closeTabsForDocs(removed);
+                      clearSelection();
+                    });
+                },
+              },
+            ]
+          : []),
       ];
     }
 
     const base = baseFolder();
+    const readOnly = transportCapabilities().readOnly;
+    const shellIntegration = transportCapabilities().shellIntegration;
     return [
-      {
-        id: "new-file",
-        label: "New file",
-        onSelect: () => startCreate("file", base),
-      },
-      {
-        id: "new-folder",
-        label: "New folder",
-        onSelect: () => startCreate("folder", base),
-      },
-      {
-        id: "reveal-root",
-        label: REVEAL_IN_FILE_MANAGER_LABEL,
-        separatorBefore: true,
-        onSelect: () => revealEntryInFileManager(base),
-      },
+      ...(!readOnly
+        ? [
+            {
+              id: "new-file",
+              label: "New file",
+              onSelect: () => startCreate("file", base),
+            },
+            {
+              id: "new-folder",
+              label: "New folder",
+              onSelect: () => startCreate("folder", base),
+            },
+          ]
+        : []),
+      ...(shellIntegration
+        ? [
+            {
+              id: "reveal-root",
+              label: REVEAL_IN_FILE_MANAGER_LABEL,
+              separatorBefore: !readOnly,
+              onSelect: () => revealEntryInFileManager(base),
+            },
+          ]
+        : []),
       ...(rootPath
         ? [
             {
@@ -929,7 +963,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
     <div class="view-container">
       <DockViewHeader title="Files" badge={selectionBadge()}>
         <Show when={hasWorkspace()}>
-          <Show when={!getTransport().capabilities.readOnly}>
+          <Show when={!transportCapabilities().readOnly}>
             <button
               type="button"
               class="icon-btn"

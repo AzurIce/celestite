@@ -33,7 +33,7 @@ import { getLspClient } from "../lsp/client";
 import { parseNotistVirtualUri } from "../lsp/virtualUri";
 import { isNotistDependencyPath } from "../notist/protocol";
 import { getNotistClient } from "../notist/client";
-import { getTransport } from "../transport";
+import { getTransport, isRemoteFileConflictError } from "../transport";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
 import {
   decideDraftRestore,
@@ -852,7 +852,13 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       }
     }
 
-    const activeRecent = snapshot.recent.find(
+    const transportMode = getTransport().capabilities.mode;
+    const preserveLocalRail =
+      transportMode === "desktop-remote" && snapshot.recent.length === 0;
+    const effectiveRecent = preserveLocalRail
+      ? recentWorkspaces()
+      : snapshot.recent;
+    const activeRecent = effectiveRecent.find(
       (item) => item.path === snapshot.rootPath,
     );
     setRootPath(snapshot.rootPath);
@@ -860,10 +866,12 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       activeRecent ? getVaultDisplayName(activeRecent) : snapshot.name,
     );
     setWorkspaceDisplayPath(snapshot.displayPath);
-    setRecentWorkspaces(snapshot.recent);
-    setVaultRailItems(
-      normalizeVaultRailItems(snapshot.railItems, snapshot.recent),
-    );
+    if (!preserveLocalRail) {
+      setRecentWorkspaces(snapshot.recent);
+      setVaultRailItems(
+        normalizeVaultRailItems(snapshot.railItems, snapshot.recent),
+      );
+    }
     setGitStatus(snapshot.git);
     setSettings({
       ...DEFAULT_WORKSPACE_SETTINGS,
@@ -964,6 +972,29 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   const openWorkspace = async (dirPath: string): Promise<boolean> => {
     const snapshot = await getTransport().openWorkspace(dirPath);
     if (!snapshot) return false;
+    applyWorkspaceSnapshot(snapshot);
+    return true;
+  };
+
+  /**
+   * Loads the active workspace from the currently bound remote `HttpWsTransport`
+   * while preserving local `recentWorkspaces` and `vaultRailItems` on desktop.
+   */
+  const loadActiveTransportWorkspace = async (options?: {
+    displayNameOverride?: string;
+    displayPathOverride?: string;
+  }): Promise<boolean> => {
+    const result = await getTransport().getInitialWorkspace();
+    if (!result.workspace) return false;
+    const snapshot: WorkspaceSnapshot = {
+      ...result.workspace,
+      ...(options?.displayNameOverride
+        ? { name: options.displayNameOverride }
+        : {}),
+      ...(options?.displayPathOverride
+        ? { displayPath: options.displayPathOverride }
+        : {}),
+    };
     applyWorkspaceSnapshot(snapshot);
     return true;
   };
@@ -1526,6 +1557,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   };
 
   const keepLocalDocumentEdits = (docId: string): void => {
+    const existing = getDocument(docId);
     setDocuments((draft) => {
       const target = draft.find((d) => d.id === docId);
       if (!target) return;
@@ -1534,6 +1566,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         target.externalConflictContent = null;
       }
     });
+    if (existing && !existing.virtualUri) {
+      getTransport().acceptConflictBaseline?.(getDocPath(existing));
+    }
     flushUnsavedDraftsNow();
   };
 
@@ -2303,6 +2338,12 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       try {
         await getTransport().writeFile(relPath, contentToSave);
       } catch (err) {
+        if (isRemoteFileConflictError(err)) {
+          if (rootPath() === expectedRoot) {
+            markExternalReloadConflict(docId, err.currentContent);
+          }
+          return false;
+        }
         console.error("Failed to save file:", relPath, err);
         return false;
       }
@@ -2494,6 +2535,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     initialize,
     pickWorkspaceFolder,
     openWorkspace,
+    loadActiveTransportWorkspace,
     closeWorkspace,
     removeRecentWorkspace,
     updateVaultAppearance,

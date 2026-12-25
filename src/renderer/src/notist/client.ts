@@ -505,6 +505,15 @@ export class NotistClient {
     this.bumpHotReloadVersion();
   }
 
+  rebindTransport(): void {
+    this.unsubscribeFs?.();
+    this.unsubscribeFs = null;
+    this.resetWorkspace();
+    if (this.changeListeners.size > 0 || this.hotReloadListeners.size > 0) {
+      this.ensureWorkspaceListener();
+    }
+  }
+
   async parseDecor(
     rootPath: string,
     relPath: string,
@@ -618,7 +627,16 @@ export class NotistClient {
   ): Promise<RenderDocumentResponse | null> {
     if (!rootPath || !relPath || typeof window === "undefined") return null;
     const transport = getTransport();
-    if (transport.renderNotistDocument) {
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+
+    // Prefer HTTP /api/notist/render in read-only web/mobile mode or when
+    // bidirectional WS LSP is not ready yet; when full WS LSP is ready, go
+    // through LSP so unsaved didChange buffers stay synchronized.
+    if (
+      transport.renderNotistDocument &&
+      (!transport.capabilities.lspFull || !caps?.renderDocument)
+    ) {
       try {
         const res = await transport.renderNotistDocument(relPath, options);
         return await this.prepareRenderedDocument(res);
@@ -626,8 +644,6 @@ export class NotistClient {
         return null;
       }
     }
-    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
-    const caps = extractNotistLivePreviewCaps(status);
     if (!caps?.renderDocument) return null;
 
     const uri = relPathToFileUri(rootPath, relPath);

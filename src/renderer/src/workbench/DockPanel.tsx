@@ -1,4 +1,5 @@
 import { createSignal, Show } from "solid-js";
+import type { RemoteVaultProfile } from "@shared/ipc";
 import type { WorkspaceState } from "../store/workspace";
 import { VIEW_DRAG_MIME, type WorkbenchLayout } from "./layout";
 import type { TabManager } from "./tabs";
@@ -11,8 +12,12 @@ interface DockPanelProps {
   workspace: WorkspaceState;
   tabs: TabManager;
   showWorkspaceHeader?: boolean;
+  remoteVaults?: readonly RemoteVaultProfile[];
+  activeRemoteVaultId?: string | null;
   onRequestAddVault: () => void;
+  onRequestConnectRemote?: () => void;
   onRequestSwitchVault: (dirPath: string) => void;
+  onRequestSwitchRemoteVault?: (vault: RemoteVaultProfile) => void;
 }
 
 export function DockPanel(props: DockPanelProps) {
@@ -95,8 +100,12 @@ export function DockPanel(props: DockPanelProps) {
                 <VaultBreadcrumb
                   workspace={props.workspace}
                   side={props.side}
+                  remoteVaults={props.remoteVaults}
+                  activeRemoteVaultId={props.activeRemoteVaultId}
                   onRequestAddVault={props.onRequestAddVault}
+                  onRequestConnectRemote={props.onRequestConnectRemote}
                   onRequestSwitchVault={props.onRequestSwitchVault}
+                  onRequestSwitchRemoteVault={props.onRequestSwitchRemoteVault}
                 />
               </Show>
             </div>

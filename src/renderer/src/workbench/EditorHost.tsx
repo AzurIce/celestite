@@ -2,6 +2,7 @@ import { SlidesControl } from "./SlidesControl";
 import { createMemo, For, Show } from "solid-js";
 import type { ActiveEditorSnapshot } from "@shared/orca";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
+import { hasRemoteVaultSupport, transportCapabilities } from "../transport";
 import { PaneDropShield } from "./PaneDropShield";
 import { withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
@@ -17,6 +18,7 @@ interface EditorHostProps {
   workspace: WorkspaceState;
   onOpenReferencesView?: () => void;
   onAskBot?: (snapshot: ActiveEditorSnapshot) => void;
+  onRequestConnectRemote?: () => void;
 }
 
 interface ActiveEditorMount {
@@ -60,7 +62,11 @@ export function EditorHost(props: EditorHostProps) {
   );
 
   const isReadOnlyDoc = createMemo(() =>
-    Boolean(activeDoc()?.readOnly || activeDoc()?.virtualUri),
+    Boolean(
+      activeDoc()?.readOnly ||
+      activeDoc()?.virtualUri ||
+      transportCapabilities().readOnly,
+    ),
   );
 
   const hasExternalConflict = createMemo(
@@ -95,15 +101,30 @@ export function EditorHost(props: EditorHostProps) {
                 <>
                   <p class="editor-empty-title">No vault open</p>
                   <p class="editor-empty-hint">
-                    Add a local folder as a vault to browse and edit notes
+                    Add a local folder or connect a remote Celestite server
                   </p>
-                  <button
-                    type="button"
-                    class="subtle-btn editor-empty-action"
-                    onClick={() => void props.workspace.pickWorkspaceFolder()}
-                  >
-                    Add vault
-                  </button>
+                  <div class="editor-empty-actions">
+                    <button
+                      type="button"
+                      class="subtle-btn editor-empty-action"
+                      onClick={() => void props.workspace.pickWorkspaceFolder()}
+                    >
+                      Add vault
+                    </button>
+                    <Show
+                      when={
+                        hasRemoteVaultSupport() && props.onRequestConnectRemote
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="subtle-btn editor-empty-action"
+                        onClick={() => props.onRequestConnectRemote?.()}
+                      >
+                        Connect remote vault
+                      </button>
+                    </Show>
+                  </div>
                 </>
               }
             >

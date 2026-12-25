@@ -1,11 +1,10 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import type { SlidesState } from "@shared/ipc";
 import { isSlideDocument } from "@shared/languages";
-import { getTransport } from "../transport";
+import { activeTransport, transportCapabilities } from "../transport";
 
 export function SlidesControl(props: { path?: string }) {
-  const transport = getTransport();
-  if (!transport.capabilities.slides) return null;
+  const slidesEnabled = () => transportCapabilities().slides;
   const [state, setState] = createSignal<SlidesState>({ status: "idle" });
   const [visible, setVisible] = createSignal(false);
   const [reason, setReason] = createSignal<string | null>(
@@ -14,22 +13,35 @@ export function SlidesControl(props: { path?: string }) {
   const active = () => state().status !== "idle";
   let generation = 0;
   async function checkTool() {
-    if (active() || !isSlideDocument(props.path ?? "")) return;
+    if (!slidesEnabled() || active() || !isSlideDocument(props.path ?? ""))
+      return;
     const current = ++generation;
-    const message = await transport
+    const message = await activeTransport()
       .slidesUnavailable()
       .catch(() => "Could not check notist slide dev.");
     if (current === generation) setReason(message);
   }
   createEffect(
-    () => (active() ? undefined : props.path),
+    () => (slidesEnabled() && !active() ? props.path : undefined),
     () => {
       void checkTool();
     },
   );
   let toggle: HTMLButtonElement | undefined;
+  createEffect(
+    () => ({ t: activeTransport(), enabled: slidesEnabled() }),
+    ({ t, enabled }) => {
+      if (!enabled) {
+        setState({ status: "idle" });
+        return;
+      }
+      const unsubscribe = t.onSlidesState(setState);
+      return () => {
+        unsubscribe();
+      };
+    },
+  );
   onSettled(() => {
-    const unsubscribe = transport.onSlidesState(setState);
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && visible()) {
         event.stopPropagation();
@@ -40,7 +52,6 @@ export function SlidesControl(props: { path?: string }) {
     };
     window.addEventListener("keydown", escape, true);
     return () => {
-      unsubscribe();
       window.removeEventListener("keydown", escape, true);
     };
   });
@@ -63,7 +74,9 @@ export function SlidesControl(props: { path?: string }) {
     return s.status !== "starting" && s.error;
   };
   return (
-    <Show when={active() || isSlideDocument(props.path ?? "")}>
+    <Show
+      when={slidesEnabled() && (active() || isSlideDocument(props.path ?? ""))}
+    >
       <div
         class="slides-control"
         onMouseEnter={() => {
@@ -88,8 +101,8 @@ export function SlidesControl(props: { path?: string }) {
           aria-expanded={visible() ? "true" : "false"}
           onClick={() =>
             active()
-              ? void transport.stopSlides()
-              : void transport.startSlides(props.path!)
+              ? void activeTransport().stopSlides()
+              : void activeTransport().startSlides(props.path!)
           }
         >
           <svg
@@ -143,7 +156,7 @@ export function SlidesControl(props: { path?: string }) {
                     onAuxClick={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.preventDefault();
-                      void transport.openSlides();
+                      void activeTransport().openSlides();
                     }}
                   >
                     {href}

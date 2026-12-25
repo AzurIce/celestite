@@ -2,10 +2,12 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type {
   RecentWorkspace,
+  RemoteVaultProfile,
   VaultColorId,
   VaultRailFolderItem,
   VaultRailItem,
 } from "@shared/ipc";
+import { extractRemoteHostLabel } from "@shared/remoteVault";
 import {
   createFolderForVault,
   createFolderFromVaultDrop,
@@ -30,11 +32,12 @@ import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import {
   FolderOpenIcon,
   PlusIcon,
+  RemoteServerIcon,
   SettingsIcon,
   VaultPresetIconGlyph,
 } from "../components/Icons";
 import type { WorkspaceState } from "../store/workspace";
-import { getTransport } from "../transport";
+import { hasRemoteVaultSupport, transportCapabilities } from "../transport";
 import type { WorkbenchLayout } from "./layout";
 import { withShortcutHint } from "./shortcuts";
 import {
@@ -62,9 +65,16 @@ interface PendingPointerDrag {
 interface VaultRailSectionProps {
   workspace: WorkspaceState;
   layout: WorkbenchLayout;
+  remoteVaults?: readonly RemoteVaultProfile[];
+  activeRemoteVaultId?: string | null;
   onOpenSettings: () => void;
   onRequestAddVault: () => void;
+  onRequestConnectRemote?: () => void;
   onRequestSwitchVault: (dirPath: string) => void;
+  onRequestSwitchRemoteVault?: (vault: RemoteVaultProfile) => void;
+  onRequestEditRemoteVault?: (vault: RemoteVaultProfile) => void;
+  onRequestDisconnectRemote?: () => void;
+  onRequestRemoveRemoteVault?: (vaultId: string) => void;
   onRequestRemoveVault: (dirPath: string) => void;
 }
 
@@ -76,6 +86,14 @@ type RailContextMenuState =
       anchorX: number;
       anchorY: number;
       vaultPath: string;
+    }
+  | {
+      kind: "remote";
+      x: number;
+      y: number;
+      anchorX: number;
+      anchorY: number;
+      vaultId: string;
     }
   | {
       kind: "folder";
@@ -205,14 +223,42 @@ export function VaultRailSection(props: VaultRailSectionProps) {
     return props.layout.docks.right.open;
   };
 
+  const isLocalActive = (vaultPath: string) =>
+    !props.activeRemoteVaultId && vaultPath === props.workspace.rootPath();
+
   const handleVaultClick = (vault: RecentWorkspace) => {
-    if (vault.path === props.workspace.rootPath()) {
+    if (isLocalActive(vault.path)) {
       if (!isPrimaryOpen()) {
         props.layout.togglePrimaryDock();
       }
       return;
     }
     props.onRequestSwitchVault(vault.path);
+  };
+
+  const handleRemoteVaultClick = (vault: RemoteVaultProfile) => {
+    if (props.activeRemoteVaultId === vault.id) {
+      if (!isPrimaryOpen()) {
+        props.layout.togglePrimaryDock();
+      }
+      return;
+    }
+    props.onRequestSwitchRemoteVault?.(vault);
+  };
+
+  const openRemoteContextMenu = (e: MouseEvent, vaultId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    clearTooltip();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setContextMenu({
+      kind: "remote",
+      x: e.clientX,
+      y: e.clientY,
+      anchorX: rect.right + 10,
+      anchorY: rect.top,
+      vaultId,
+    });
   };
 
   const commitRailItems = (next: VaultRailItem[]) => {
@@ -603,9 +649,41 @@ export function VaultRailSection(props: VaultRailSectionProps) {
       ];
     }
 
+    if (menu.kind === "remote") {
+      const rv = (props.remoteVaults ?? []).find((v) => v.id === menu.vaultId);
+      if (!rv) return [];
+      const isCurrent = props.activeRemoteVaultId === rv.id;
+      const items: ContextMenuItem[] = [];
+      if (isCurrent) {
+        items.push({
+          id: "disconnect-remote",
+          label: "Disconnect",
+          onSelect: () => props.onRequestDisconnectRemote?.(),
+        });
+      } else {
+        items.push({
+          id: "connect-remote",
+          label: "Connect",
+          onSelect: () => props.onRequestSwitchRemoteVault?.(rv),
+        });
+      }
+      items.push({
+        id: "edit-remote",
+        label: "Edit connection…",
+        onSelect: () => props.onRequestEditRemoteVault?.(rv),
+      });
+      items.push({
+        id: "remove-remote",
+        label: "Remove from list",
+        separatorBefore: true,
+        onSelect: () => props.onRequestRemoveRemoteVault?.(rv.id),
+      });
+      return items;
+    }
+
     const vault = vaultByPath().get(menu.vaultPath);
     if (!vault) return [];
-    const isCurrent = vault.path === props.workspace.rootPath();
+    const isCurrent = isLocalActive(vault.path);
     const location = findVaultLocation(railItems(), vault.path);
     const currentFolderId =
       location?.kind === "folder" ? location.folderId : null;
@@ -778,7 +856,7 @@ export function VaultRailSection(props: VaultRailSectionProps) {
       topIndex?: () => number;
     },
   ) => {
-    const isActive = () => vault.path === props.workspace.rootPath();
+    const isActive = () => isLocalActive(vault.path);
     const isDragging = () => {
       const src = dragSource();
       return src?.kind === "vault" && src.path === vault.path;
@@ -899,6 +977,7 @@ export function VaultRailSection(props: VaultRailSectionProps) {
         .filter((v): v is RecentWorkspace => Boolean(v)),
     );
     const hasActiveVault = () =>
+      !props.activeRemoteVaultId &&
       isVaultActiveInFolder(folder, props.workspace.rootPath());
     const isDragging = () => {
       const src = dragSource();
@@ -1063,7 +1142,66 @@ export function VaultRailSection(props: VaultRailSectionProps) {
           )}
         </For>
 
-        <Show when={getTransport().capabilities.nativeDialogs}>
+        <Show when={(props.remoteVaults?.length ?? 0) > 0}>
+          <div class="vault-rail-divider" role="separator" />
+          <For each={props.remoteVaults ?? []}>
+            {(rv) => {
+              const isActive = () => props.activeRemoteVaultId === rv.id;
+              const displayName = () => getVaultDisplayName(rv);
+              const hostLabel = () => extractRemoteHostLabel(rv.serverUrl);
+              return (
+                <div class="vault-rail-slot" data-remote-vault-id={rv.id}>
+                  <button
+                    type="button"
+                    role="listitem"
+                    data-vault-color={rv.color ?? "slate"}
+                    data-remote-vault={rv.id}
+                    class={{
+                      "vault-rail-btn": true,
+                      "is-remote": true,
+                      "is-active": isActive(),
+                    }}
+                    aria-label={`${displayName()} (Remote)`}
+                    aria-current={isActive() ? "true" : undefined}
+                    onClick={() => handleRemoteVaultClick(rv)}
+                    onContextMenu={(e) => openRemoteContextMenu(e, rv.id)}
+                    onMouseEnter={(e) =>
+                      showTooltipForElement(
+                        e.currentTarget,
+                        displayName(),
+                        `Remote · ${hostLabel()}`,
+                        true,
+                      )
+                    }
+                    onMouseLeave={clearTooltip}
+                    onFocus={(e) =>
+                      showTooltipForElement(
+                        e.currentTarget,
+                        displayName(),
+                        `Remote · ${hostLabel()}`,
+                        true,
+                      )
+                    }
+                    onBlur={clearTooltip}
+                  >
+                    <VaultTileVisual
+                      name={rv.name}
+                      alias={rv.alias}
+                      shortLabel={rv.shortLabel}
+                      icon={rv.icon}
+                      iconSize={15}
+                    />
+                    <span class="vault-rail-remote-badge" aria-hidden="true">
+                      <RemoteServerIcon size={8} />
+                    </span>
+                  </button>
+                </div>
+              );
+            }}
+          </For>
+        </Show>
+
+        <Show when={transportCapabilities().nativeDialogs}>
           <div class="vault-rail-slot vault-rail-add-slot">
             <button
               type="button"
@@ -1094,6 +1232,35 @@ export function VaultRailSection(props: VaultRailSectionProps) {
               onBlur={clearTooltip}
             >
               <PlusIcon size={14} />
+            </button>
+          </div>
+        </Show>
+
+        <Show when={hasRemoteVaultSupport() && props.onRequestConnectRemote}>
+          <div class="vault-rail-slot vault-rail-add-slot">
+            <button
+              type="button"
+              class="vault-rail-add vault-rail-add-remote"
+              aria-label="Connect remote vault"
+              onClick={() => props.onRequestConnectRemote?.()}
+              onMouseEnter={(e) =>
+                showTooltipForElement(
+                  e.currentTarget,
+                  "Connect remote vault…",
+                  "Connect to celestite serve",
+                )
+              }
+              onMouseLeave={clearTooltip}
+              onFocus={(e) =>
+                showTooltipForElement(
+                  e.currentTarget,
+                  "Connect remote vault…",
+                  "Connect to celestite serve",
+                )
+              }
+              onBlur={clearTooltip}
+            >
+              <RemoteServerIcon size={13} />
             </button>
           </div>
         </Show>

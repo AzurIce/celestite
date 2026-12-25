@@ -883,6 +883,16 @@ export async function startCelestiteServer(
       return;
     }
 
+    // Authenticated OPTIONS preflight on /api/* (e.g. Electron desktop remote client;
+    // server intentionally emits no Access-Control-Allow-Origin headers so arbitrary
+    // browser origins remain blocked).
+    if (pathname.startsWith("/api/") && method === "OPTIONS") {
+      setSecurityHeaders(res, false);
+      res.writeHead(204, { "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
+
     // 4. API routes
     try {
       if (pathname === "/api/capabilities" && method === "GET") {
@@ -1282,10 +1292,13 @@ export async function startCelestiteServer(
           return;
         }
         const uri = pathToFileURL(absPath).href;
+        const trimmedAssetBase =
+          typeof body.assetBaseUrl === "string" ? body.assetBaseUrl.trim() : "";
         const rawAssetBase =
-          typeof body.assetBaseUrl === "string" &&
-          body.assetBaseUrl.startsWith("/")
-            ? body.assetBaseUrl
+          trimmedAssetBase.startsWith("/") ||
+          trimmedAssetBase.startsWith("http://") ||
+          trimmedAssetBase.startsWith("https://")
+            ? trimmedAssetBase
             : "/api/files/";
         const mathMode =
           typeof body.mathMode === "string" ? body.mathMode : "raw";

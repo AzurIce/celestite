@@ -5,8 +5,11 @@ import "./styles/notist-document.css";
 import type {
   ActiveEditorSnapshot,
   McpOpenTabSummary,
+  RemoteVaultProfile,
   WorkspaceSessionState,
 } from "@shared/ipc";
+import { extractRemoteHostLabel } from "@shared/remoteVault";
+import { getVaultDisplayName } from "@shared/vaultRail";
 import { EDITOR_PROVIDERS } from "./editors";
 import { getLspClient } from "./lsp/client";
 import { getNotistClient } from "./notist/client";
@@ -20,7 +23,16 @@ import {
 } from "./store/workspace";
 import { createTerminalController } from "./terminal/controller";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { getTransport } from "./transport";
+import {
+  activeRemoteSession,
+  activeTransport,
+  getElectronHostApi,
+  getTransport,
+  hasRemoteVaultSupport,
+  switchToLocalTransport,
+  switchToRemoteTransport,
+  transportCapabilities,
+} from "./transport";
 import { WORKBENCH_VIEWS } from "./views";
 import { buildDiagnosticsChipForActiveDoc } from "./views/OrcaBotView";
 import { DockDropZone } from "./workbench/DockDropZone";
@@ -28,9 +40,13 @@ import { DockPanel } from "./workbench/DockPanel";
 import { DockRail } from "./workbench/DockRail";
 import { EditorGrid } from "./workbench/EditorGrid";
 import { hasExternalFiles } from "./workbench/externalDrop";
-import { createWorkbenchLayout } from "./workbench/layout";
+import {
+  createWorkbenchLayout,
+  filterWorkbenchViews,
+} from "./workbench/layout";
 import { createEditorResolver } from "./workbench/resolver";
 import { LspLogModal } from "./workbench/LspLogModal";
+import { RemoteVaultModal } from "./workbench/RemoteVaultModal";
 import { SettingsModal, type SettingsSection } from "./workbench/SettingsModal";
 import { matchShortcutAction } from "./workbench/shortcuts";
 import { StatusBar } from "./workbench/StatusBar";
@@ -46,17 +62,14 @@ interface PendingUnsavedGuard {
 }
 
 export default function App() {
-  const transport = getTransport();
-  const caps = () => transport.capabilities;
+  const caps = () => transportCapabilities();
   const workspace = createWorkspaceState();
   const resolver = createEditorResolver(EDITOR_PROVIDERS);
   const tabs = createTabManager(resolver, workspace);
   workspace.setOpenDocIdsProvider(() => tabs.getOpenDocIds());
-  const availableViews = WORKBENCH_VIEWS.filter((view) => {
-    if (view.id === "orca" && !caps().orca) return false;
-    return true;
-  });
-  const layout = createWorkbenchLayout(availableViews);
+  const layout = createWorkbenchLayout(
+    filterWorkbenchViews(WORKBENCH_VIEWS, caps()),
+  );
   const terminal = createTerminalController({
     getDefaultCwd: () => {
       const root = workspace.rootPath();
@@ -68,6 +81,17 @@ export default function App() {
   });
 
   const orca = getOrcaController();
+
+  // Reactively sync dock views (e.g. Life / Orca sidebar) whenever capabilities
+  // refresh asynchronously in Web mode or when switching local <-> remote vaults.
+  createEffect(
+    () => caps(),
+    (nextCaps) => {
+      layout.syncAvailableViews(
+        filterWorkbenchViews(WORKBENCH_VIEWS, nextCaps),
+      );
+    },
+  );
 
   const openOrcaWithContext = (
     snapshotOverride?: ActiveEditorSnapshot | null,
@@ -106,6 +130,28 @@ export default function App() {
   const [lspLogServerId, setLspLogServerId] = createSignal<string | null>(null);
   const [lspLogOpen, setLspLogOpen] = createSignal(false);
   const [symbolPickerOpen, setSymbolPickerOpen] = createSignal(false);
+  const [remoteVaults, setRemoteVaults] = createSignal<RemoteVaultProfile[]>(
+    [],
+  );
+  const [remoteModalOpen, setRemoteModalOpen] = createSignal(false);
+  const [editingRemoteVault, setEditingRemoteVault] =
+    createSignal<RemoteVaultProfile | null>(null);
+
+  const refreshRemoteVaults = async () => {
+    const remoteApi = getElectronHostApi()?.remote;
+    if (!remoteApi) return;
+    try {
+      const list = await remoteApi.listVaults();
+      setRemoteVaults(list);
+    } catch (err) {
+      console.error("Failed to list remote vaults:", err);
+    }
+  };
+
+  const openConnectRemoteModal = (vault: RemoteVaultProfile | null = null) => {
+    setEditingRemoteVault(vault);
+    setRemoteModalOpen(true);
+  };
   const openSettings = (section: SettingsSection = "appearance") => {
     setSettingsSection(section);
     setSettingsOpen(true);
@@ -149,12 +195,13 @@ export default function App() {
     state: WorkspaceSessionState,
     fireAndForget = false,
   ): Promise<void> => {
+    const t = getTransport();
     if (fireAndForget) {
-      transport.saveWorkspaceStateSync?.(rootPath, state);
+      t.saveWorkspaceStateSync?.(rootPath, state);
       return Promise.resolve();
     }
     return (
-      transport.saveWorkspaceState?.(rootPath, state)?.catch((err) => {
+      t.saveWorkspaceState?.(rootPath, state)?.catch((err) => {
         console.error("Failed to save workspace session state:", err);
       }) ?? Promise.resolve()
     );
@@ -240,9 +287,10 @@ export default function App() {
     },
   );
 
-  // Sync open-tab, expanded, and scoped directories to main-process watchers
+  // Sync open-tab, expanded, and scoped directories to active transport watchers
   createEffect(
     () => {
+      const t = activeTransport();
       const root = workspace.rootPath();
       if (!root) return null;
       const openTabPaths: string[] = [];
@@ -252,11 +300,11 @@ export default function App() {
           openTabPaths.push(getDocPath(doc));
         }
       }
-      return workspace.getWatchedDirPaths(openTabPaths);
+      return { t, dirs: workspace.getWatchedDirPaths(openTabPaths) };
     },
-    (dirs) => {
-      if (!dirs) return;
-      void transport.setWatchedDirs?.(dirs);
+    (payload) => {
+      if (!payload) return;
+      void payload.t.setWatchedDirs?.(payload.dirs);
     },
   );
 
@@ -312,12 +360,45 @@ export default function App() {
     guardDirtyDocs(unreferencedDocIds, afterClose);
   };
 
+  const rebindSubsystemsAfterTransportSwitch = () => {
+    tabs.closeAllTabs();
+    getNotistClient().rebindTransport();
+    getLspClient().rebindTransport();
+    orca.rebindTransport();
+    terminal.rebindTransport();
+  };
+
+  const ensureLocalTransportActive = async () => {
+    if (getTransport().capabilities.mode === "desktop-local") return;
+    await terminal.resetAllSessions().catch(() => undefined);
+    switchToLocalTransport();
+    await getElectronHostApi()
+      ?.remote?.disconnectVault()
+      .catch(() => undefined);
+    rebindSubsystemsAfterTransportSwitch();
+  };
+
   const requestOpenFolder = () => {
     const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
     guardDirtyDocs(dirtyIds, async () => {
       await flushPendingSessionSave(false);
       const wasReady = sessionReady();
+      const wasRemote = activeRemoteSession() !== null;
       setSessionReady(false);
+      const host = getElectronHostApi();
+      if (wasRemote && host) {
+        const picked = await host.pickWorkspaceFolder();
+        if (!picked) {
+          if (wasReady) setSessionReady(true);
+          return;
+        }
+        await ensureLocalTransportActive();
+        const opened = await workspace.openWorkspace(picked.rootPath);
+        if (!opened && wasReady) {
+          setSessionReady(true);
+        }
+        return;
+      }
       const opened = await workspace.pickWorkspaceFolder();
       if (!opened && wasReady) {
         setSessionReady(true);
@@ -331,6 +412,7 @@ export default function App() {
       await flushPendingSessionSave(false);
       const wasReady = sessionReady();
       setSessionReady(false);
+      await ensureLocalTransportActive();
       const opened = await workspace.openWorkspace(dirPath);
       if (!opened && wasReady) {
         setSessionReady(true);
@@ -338,8 +420,107 @@ export default function App() {
     });
   };
 
+  const connectRemoteVault = async (
+    vault: RemoteVaultProfile,
+  ): Promise<boolean> => {
+    const remoteApi = getElectronHostApi()?.remote;
+    if (!remoteApi) return false;
+    const res = await remoteApi.connectVault(vault.id);
+    if (!res.ok || !res.serverUrl || !res.vault) {
+      throw new Error(res.error || "Failed to connect to remote vault");
+    }
+
+    await terminal.resetAllSessions().catch(() => undefined);
+    const hostLabel = extractRemoteHostLabel(res.serverUrl);
+    switchToRemoteTransport(
+      {
+        baseUrl: res.serverUrl,
+        authMode: res.vault.authMode,
+        initialCapabilities: res.capabilities,
+      },
+      {
+        vaultId: res.vault.id,
+        name: getVaultDisplayName(res.vault),
+        serverUrl: res.serverUrl,
+        hostLabel,
+        authMode: res.vault.authMode,
+      },
+    );
+    rebindSubsystemsAfterTransportSwitch();
+    await refreshRemoteVaults();
+
+    const loaded = await workspace.loadActiveTransportWorkspace({
+      displayNameOverride: getVaultDisplayName(res.vault),
+      displayPathOverride: `Remote · ${hostLabel}`,
+    });
+    if (!loaded) {
+      await ensureLocalTransportActive();
+      throw new Error("Remote server did not return an active workspace");
+    }
+    return true;
+  };
+
+  const requestSwitchRemoteVault = (vault: RemoteVaultProfile) => {
+    const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+    guardDirtyDocs(dirtyIds, async () => {
+      await flushPendingSessionSave(false);
+      const wasReady = sessionReady();
+      setSessionReady(false);
+      try {
+        await connectRemoteVault(vault);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        getLspClient().flashStatusNotice(
+          `Remote connection failed: ${msg}`,
+          4500,
+        );
+        if (wasReady) setSessionReady(true);
+      }
+    });
+  };
+
+  const requestDisconnectRemote = () => {
+    const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+    guardDirtyDocs(dirtyIds, async () => {
+      await flushPendingSessionSave(false);
+      setSessionReady(false);
+      await ensureLocalTransportActive();
+      const locals = workspace.recentWorkspaces();
+      if (locals.length > 0) {
+        await workspace.openWorkspace(locals[0].path);
+      } else {
+        await workspace.closeWorkspace();
+      }
+    });
+  };
+
+  const requestRemoveRemoteVault = (vaultId: string) => {
+    const isCurrent = activeRemoteSession()?.vaultId === vaultId;
+    const remoteApi = getElectronHostApi()?.remote;
+    if (!remoteApi) return;
+    if (!isCurrent) {
+      void remoteApi.removeVault(vaultId).then((next) => setRemoteVaults(next));
+      return;
+    }
+    const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+    guardDirtyDocs(dirtyIds, async () => {
+      await flushPendingSessionSave(false);
+      setSessionReady(false);
+      await ensureLocalTransportActive();
+      const next = await remoteApi.removeVault(vaultId);
+      setRemoteVaults(next);
+      const locals = workspace.recentWorkspaces();
+      if (locals.length > 0) {
+        await workspace.openWorkspace(locals[0].path);
+      } else {
+        await workspace.closeWorkspace();
+      }
+    });
+  };
+
   const requestRemoveVault = (dirPath: string) => {
-    const isCurrent = dirPath === workspace.rootPath();
+    const isCurrent =
+      !activeRemoteSession() && dirPath === workspace.rootPath();
     if (!isCurrent) {
       void workspace.removeRecentWorkspace(dirPath);
       return;
@@ -379,6 +560,111 @@ export default function App() {
     setUnsavedGuard(null);
     await guard.onProceed();
   };
+
+  // Reactively bind transport event subscriptions whenever transport switches
+  // (local <-> remote) or capabilities update asynchronously in Web mode.
+  createEffect(
+    () => ({ t: activeTransport(), c: caps() }),
+    ({ t, c }) => {
+      const unsubWatch = t.onWorkspaceChanged((event) => {
+        void workspace.refreshFromDisk(event);
+      });
+      const unsubGitWatch = c.git
+        ? t.onGitChanged?.(() => {
+            void workspace.refreshGitStatus();
+            void workspace.reconcileLoadedDocumentsFromDisk();
+          })
+        : undefined;
+      const unsubCloseRequest = c.windowCloseGuard
+        ? t.onCloseRequested?.(() => {
+            const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+            guardDirtyDocs(dirtyIds, async () => {
+              await flushPendingSessionSave(false);
+              await t.confirmCloseWindow();
+            });
+          })
+        : undefined;
+
+      const unsubMcpContext = c.orca
+        ? t.orca?.onMcpContextRequest?.((requestId) => {
+            const openTabs: McpOpenTabSummary[] = [];
+            for (const paneId of tabs.paneIds()) {
+              const pane = tabs.getPane(paneId);
+              if (!pane) continue;
+              for (const tab of pane.tabs) {
+                const doc = workspace.getDocument(tab.target.docId);
+                if (!doc) continue;
+                openTabs.push({
+                  tabId: tab.id,
+                  paneId,
+                  active:
+                    tabs.activePaneId() === paneId &&
+                    pane.activeTabId === tab.id,
+                  relPath: getDocPath(doc),
+                  ...(doc.virtualUri ? { virtualUri: doc.virtualUri } : {}),
+                  dirty: isDocDirty(doc),
+                  readOnly: Boolean(doc.readOnly || doc.virtualUri),
+                  editorId: tab.editorId,
+                });
+              }
+            }
+            t.orca?.sendMcpContextResponse(requestId, {
+              vaultRoot: workspace.rootPath(),
+              activeScope: workspace.activeScopePath(),
+              activePaneId: tabs.activePaneId(),
+              activeEditor: activeEditorSnapshot(),
+              openTabs,
+              activeOrcaSessionId: orca.activeSessionId(),
+              activeOrcaTurnIndex: orca.currentTurnIndex(),
+            });
+          })
+        : undefined;
+
+      const unsubMcpReadBuffer = c.orca
+        ? t.orca?.onMcpReadBufferRequest?.(({ requestId, relPath }) => {
+            const doc = workspace.documents.find(
+              (d) => d.loaded && !d.virtualUri && getDocPath(d) === relPath,
+            );
+            if (doc) {
+              t.orca?.sendMcpReadBufferResponse(requestId, {
+                found: true,
+                relPath,
+                content: doc.content,
+                savedContent: doc.savedContent,
+                dirty: isDocDirty(doc),
+                readOnly: Boolean(doc.readOnly),
+              });
+            } else {
+              t.orca?.sendMcpReadBufferResponse(requestId, {
+                found: false,
+                relPath,
+              });
+            }
+          })
+        : undefined;
+
+      const unsubMcpNavigate = c.orca
+        ? t.orca?.onMcpNavigate?.((req) => {
+            const lineZero = Math.max(0, req.line - 1);
+            const charZero = Math.max(0, (req.character ?? 1) - 1);
+            if (req.virtualUri) {
+              tabs.openVirtualLocation(req.virtualUri, lineZero, charZero);
+            } else if (req.relPath) {
+              tabs.openLocation(req.relPath, lineZero, charZero);
+            }
+          })
+        : undefined;
+
+      return () => {
+        unsubWatch();
+        unsubGitWatch?.();
+        unsubCloseRequest?.();
+        unsubMcpContext?.();
+        unsubMcpReadBuffer?.();
+        unsubMcpNavigate?.();
+      };
+    },
+  );
 
   onSettled(() => {
     const unsubSwitch = workspace.onWorkspaceSwitched(
@@ -452,94 +738,8 @@ export default function App() {
     const unsubEdited = workspace.onDocEdited((docId) => {
       tabs.pinTabsForDoc(docId);
     });
-    const unsubWatch = transport.onWorkspaceChanged((event) => {
-      void workspace.refreshFromDisk(event);
-    });
-    const unsubGitWatch = caps().git
-      ? transport.onGitChanged?.(() => {
-          void workspace.refreshGitStatus();
-          void workspace.reconcileLoadedDocumentsFromDisk();
-        })
-      : undefined;
-    const unsubCloseRequest = caps().windowCloseGuard
-      ? transport.onCloseRequested?.(() => {
-          const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
-          guardDirtyDocs(dirtyIds, async () => {
-            await flushPendingSessionSave(false);
-            await transport.confirmCloseWindow();
-          });
-        })
-      : undefined;
 
-    const unsubMcpContext = caps().orca
-      ? transport.orca?.onMcpContextRequest?.((requestId) => {
-          const openTabs: McpOpenTabSummary[] = [];
-          for (const paneId of tabs.paneIds()) {
-            const pane = tabs.getPane(paneId);
-            if (!pane) continue;
-            for (const tab of pane.tabs) {
-              const doc = workspace.getDocument(tab.target.docId);
-              if (!doc) continue;
-              openTabs.push({
-                tabId: tab.id,
-                paneId,
-                active:
-                  tabs.activePaneId() === paneId && pane.activeTabId === tab.id,
-                relPath: getDocPath(doc),
-                ...(doc.virtualUri ? { virtualUri: doc.virtualUri } : {}),
-                dirty: isDocDirty(doc),
-                readOnly: Boolean(doc.readOnly || doc.virtualUri),
-                editorId: tab.editorId,
-              });
-            }
-          }
-          transport.orca?.sendMcpContextResponse(requestId, {
-            vaultRoot: workspace.rootPath(),
-            activeScope: workspace.activeScopePath(),
-            activePaneId: tabs.activePaneId(),
-            activeEditor: activeEditorSnapshot(),
-            openTabs,
-            activeOrcaSessionId: orca.activeSessionId(),
-            activeOrcaTurnIndex: orca.currentTurnIndex(),
-          });
-        })
-      : undefined;
-
-    const unsubMcpReadBuffer = caps().orca
-      ? transport.orca?.onMcpReadBufferRequest?.(({ requestId, relPath }) => {
-          const doc = workspace.documents.find(
-            (d) => d.loaded && !d.virtualUri && getDocPath(d) === relPath,
-          );
-          if (doc) {
-            transport.orca?.sendMcpReadBufferResponse(requestId, {
-              found: true,
-              relPath,
-              content: doc.content,
-              savedContent: doc.savedContent,
-              dirty: isDocDirty(doc),
-              readOnly: Boolean(doc.readOnly),
-            });
-          } else {
-            transport.orca?.sendMcpReadBufferResponse(requestId, {
-              found: false,
-              relPath,
-            });
-          }
-        })
-      : undefined;
-
-    const unsubMcpNavigate = caps().orca
-      ? transport.orca?.onMcpNavigate?.((req) => {
-          const lineZero = Math.max(0, req.line - 1);
-          const charZero = Math.max(0, (req.character ?? 1) - 1);
-          if (req.virtualUri) {
-            tabs.openVirtualLocation(req.virtualUri, lineZero, charZero);
-          } else if (req.relPath) {
-            tabs.openLocation(req.relPath, lineZero, charZero);
-          }
-        })
-      : undefined;
-
+    void refreshRemoteVaults();
     void workspace.initialize();
 
     let lastFocusDirRefreshAt = 0;
@@ -718,12 +918,6 @@ export default function App() {
       unsubClosed();
       unsubRemoved();
       unsubEdited();
-      unsubWatch();
-      unsubGitWatch?.();
-      unsubCloseRequest?.();
-      unsubMcpContext?.();
-      unsubMcpReadBuffer?.();
-      unsubMcpNavigate?.();
       window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("blur", handleWindowBlur);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -751,9 +945,20 @@ export default function App() {
             <VaultRailSection
               workspace={workspace}
               layout={layout}
+              remoteVaults={remoteVaults()}
+              activeRemoteVaultId={activeRemoteSession()?.vaultId ?? null}
               onOpenSettings={() => openSettings("appearance")}
               onRequestAddVault={requestOpenFolder}
+              onRequestConnectRemote={
+                hasRemoteVaultSupport()
+                  ? () => openConnectRemoteModal(null)
+                  : undefined
+              }
               onRequestSwitchVault={requestSwitchWorkspace}
+              onRequestSwitchRemoteVault={requestSwitchRemoteVault}
+              onRequestEditRemoteVault={(rv) => openConnectRemoteModal(rv)}
+              onRequestDisconnectRemote={requestDisconnectRemote}
+              onRequestRemoveRemoteVault={requestRemoveRemoteVault}
               onRequestRemoveVault={requestRemoveVault}
             />
           }
@@ -765,8 +970,16 @@ export default function App() {
           workspace={workspace}
           tabs={tabs}
           showWorkspaceHeader={hasLeftViews()}
+          remoteVaults={remoteVaults()}
+          activeRemoteVaultId={activeRemoteSession()?.vaultId ?? null}
           onRequestAddVault={requestOpenFolder}
+          onRequestConnectRemote={
+            hasRemoteVaultSupport()
+              ? () => openConnectRemoteModal(null)
+              : undefined
+          }
           onRequestSwitchVault={requestSwitchWorkspace}
+          onRequestSwitchRemoteVault={requestSwitchRemoteVault}
         />
 
         <div
@@ -781,6 +994,11 @@ export default function App() {
             onRequestCloseTabs={requestCloseTabs}
             onOpenReferencesView={() => layout.openView("references")}
             onAskBot={(snap) => openOrcaWithContext(snap)}
+            onRequestConnectRemote={
+              hasRemoteVaultSupport()
+                ? () => openConnectRemoteModal(null)
+                : undefined
+            }
           />
 
           <Show when={caps().terminal}>
@@ -802,8 +1020,16 @@ export default function App() {
           workspace={workspace}
           tabs={tabs}
           showWorkspaceHeader={!hasLeftViews()}
+          remoteVaults={remoteVaults()}
+          activeRemoteVaultId={activeRemoteSession()?.vaultId ?? null}
           onRequestAddVault={requestOpenFolder}
+          onRequestConnectRemote={
+            hasRemoteVaultSupport()
+              ? () => openConnectRemoteModal(null)
+              : undefined
+          }
           onRequestSwitchVault={requestSwitchWorkspace}
+          onRequestSwitchRemoteVault={requestSwitchRemoteVault}
         />
 
         <Show when={hasRightViews()}>
@@ -833,6 +1059,13 @@ export default function App() {
         onOpenProblems={() => layout.openView("problems")}
         onOpenLspLogs={(serverId) => openLspLogs(serverId)}
         onOpenLspSettings={() => openSettings("lsp")}
+        onOpenRemoteConnection={() => {
+          const active = activeRemoteSession();
+          const found = active
+            ? (remoteVaults().find((v) => v.id === active.vaultId) ?? null)
+            : null;
+          openConnectRemoteModal(found);
+        }}
       />
 
       <Show when={settingsOpen()}>
@@ -861,6 +1094,28 @@ export default function App() {
           workspace={workspace}
           tabs={tabs}
           onClose={() => setSymbolPickerOpen(false)}
+        />
+      </Show>
+
+      <Show when={remoteModalOpen()}>
+        <RemoteVaultModal
+          initialVault={editingRemoteVault()}
+          onConnected={async (saved) => {
+            await refreshRemoteVaults();
+            const dirtyIds = workspace.getDirtyDocuments().map((d) => d.id);
+            if (dirtyIds.length > 0) {
+              requestSwitchRemoteVault(saved);
+              return;
+            }
+            await flushPendingSessionSave(false);
+            setSessionReady(false);
+            await connectRemoteVault(saved);
+          }}
+          onRemove={(id) => requestRemoveRemoteVault(id)}
+          onClose={() => {
+            setRemoteModalOpen(false);
+            setEditingRemoteVault(null);
+          }}
         />
       </Show>
 
