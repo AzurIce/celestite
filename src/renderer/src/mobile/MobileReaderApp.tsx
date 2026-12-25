@@ -31,10 +31,15 @@ import { getTransport, isAuthStatusError } from "../transport";
 import type { AuthStatusInfo } from "../transport/types";
 import { MobileDocumentView } from "./MobileDocumentView";
 import { MobileDrawer } from "./MobileDrawer";
+import {
+  isPathAffectedByDelete,
+  remapPathAfterRename,
+} from "./mobileEditorOps";
 import { MobileLoginView } from "./MobileLoginView";
 import { MobileOrcaView } from "./MobileOrcaView";
 import { MobileOutlineSheet, type OutlineEntry } from "./MobileOutlineSheet";
 import { MobileSearchSheet } from "./MobileSearchSheet";
+import { MobileTextEditor } from "./MobileTextEditor";
 import {
   buildBlockSelectionPayload,
   buildMobileFileSnapshot,
@@ -55,11 +60,14 @@ import {
   classifyMobileDocumentKind,
   getFileBaseName,
   getParentDir,
+  isMobileEditableDocumentKind,
   parseReaderLocation,
   READER_FONT_SIZE_PX,
   readReaderPreferences,
   readRecentReads,
   recordRecentRead,
+  removeRecentReadsByPrefix,
+  renameRecentReadsByPrefix,
   resolveMobileLinkTarget,
   writeReaderPreferences,
   type ReaderFontSize,
@@ -159,6 +167,24 @@ function BlockSelectIcon() {
   );
 }
 
+function EditPencilIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M12.65 3.35a1.55 1.55 0 0 1 2.2 2.2L6.8 13.6l-3.05.85.85-3.05 8.05-8.05Z" />
+      <path d="m11.15 4.85 2 2" />
+    </svg>
+  );
+}
+
 function ReaderTabIcon() {
   return (
     <svg
@@ -218,10 +244,16 @@ export default function MobileReaderApp() {
   const [gitEnabled, setGitEnabled] = createSignal(
     Boolean(transport.capabilities.git),
   );
+  const [writeEnabled, setWriteEnabled] = createSignal(
+    Boolean(transport.capabilities.write && !transport.capabilities.readOnly),
+  );
   const [gitStatus, setGitStatus] =
     createSignal<GitStatusSnapshot>(EMPTY_GIT_STATUS);
   const [activeTab, setActiveTab] = createSignal<"reader" | "chat">("reader");
   const [chatInputFocused, setChatInputFocused] = createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [editingDirty, setEditingDirty] = createSignal(false);
+  const [treeRefreshTick, setTreeRefreshTick] = createSignal(0);
 
   const [currentPath, setCurrentPath] = createSignal<string | null>(
     initialLoc.path,
@@ -361,6 +393,13 @@ export default function MobileReaderApp() {
     return kind === "notist" || kind === "code";
   });
 
+  const canEditCurrentDoc = createMemo(
+    () =>
+      writeEnabled() &&
+      Boolean(currentPath()) &&
+      isMobileEditableDocumentKind(currentDocKind()),
+  );
+
   const showBlockSelectButton = createMemo(() => {
     const kind = currentDocKind();
     return (
@@ -379,6 +418,7 @@ export default function MobileReaderApp() {
 
   const showNativeSelectionBar = createMemo(
     () =>
+      !editing() &&
       orcaEnabled() &&
       activeTab() === "reader" &&
       !blockSelectMode() &&
@@ -386,10 +426,15 @@ export default function MobileReaderApp() {
   );
 
   const showBlockSelectBar = createMemo(
-    () => orcaEnabled() && activeTab() === "reader" && blockSelectMode(),
+    () =>
+      !editing() &&
+      orcaEnabled() &&
+      activeTab() === "reader" &&
+      blockSelectMode(),
   );
 
   const showBottomTabBar = createMemo(() => {
+    if (editing()) return false;
     if (!orcaEnabled()) return false;
     if (showBlockSelectBar() || showNativeSelectionBar()) return false;
     if (activeTab() === "chat" && chatInputFocused()) return false;
@@ -446,6 +491,40 @@ export default function MobileReaderApp() {
       exitBlockSelectMode();
     } else {
       enterBlockSelectMode();
+    }
+  };
+
+  const enterEditMode = () => {
+    if (!canEditCurrentDoc()) return;
+    window.getSelection()?.removeAllRanges();
+    setNativeSelection(null);
+    if (blockSelectMode()) {
+      exitBlockSelectMode();
+    }
+    setAppearanceOpen(false);
+    setBreadcrumbOpen(false);
+    setDrawerOpen(false);
+    setOutlineOpen(false);
+    setSearchOpen(false);
+    setTopBarHidden(false);
+    setEditing(true);
+  };
+
+  const refreshDirectoryTree = async (): Promise<void> => {
+    if (!workspace()) return;
+    ensureFileIndex(true);
+    try {
+      const rootEntries = await transport.listDir("");
+      setWorkspace((prev) => (prev ? { ...prev, entries: rootEntries } : prev));
+    } catch (err) {
+      if (isAuthStatusError(err)) {
+        handleAuthRequired();
+        return;
+      }
+    }
+    setTreeRefreshTick((t) => t + 1);
+    if (gitEnabled()) {
+      void refreshGitStatus();
     }
   };
 
@@ -545,6 +624,11 @@ export default function MobileReaderApp() {
       setAuthRequired(false);
       setWorkspace(init.workspace);
       setOrcaEnabled(Boolean(transport.capabilities.orca));
+      setWriteEnabled(
+        Boolean(
+          transport.capabilities.write && !transport.capabilities.readOnly,
+        ),
+      );
       const nextGitEnabled = Boolean(transport.capabilities.git);
       setGitEnabled(nextGitEnabled);
       setGitStatus(
@@ -604,6 +688,11 @@ export default function MobileReaderApp() {
         setTargetLine(options.line);
       }
       return;
+    }
+
+    if (editing()) {
+      setEditing(false);
+      setEditingDirty(false);
     }
 
     setCurrentPath(relPath);
@@ -713,9 +802,10 @@ export default function MobileReaderApp() {
       path: currentPath(),
       kind: currentDocKind(),
       tick: refreshTick(),
+      isEditing: editing(),
     }),
-    ({ enabled, ws, path, kind }) => {
-      if (!enabled || !ws) return;
+    ({ enabled, ws, path, kind, isEditing }) => {
+      if (!enabled || !ws || isEditing) return;
       const seq = ++rawTextReqSeq;
       setCurrentRawText(null);
       orcaController.syncFromActiveEditor(buildMobileFileSnapshot(path, null));
@@ -873,6 +963,12 @@ export default function MobileReaderApp() {
 
     const unsubCaps = transport.onCapabilitiesChanged?.((caps) => {
       setOrcaEnabled(Boolean(caps.orca));
+      const nextWritable = Boolean(caps.write && !caps.readOnly);
+      setWriteEnabled(nextWritable);
+      if (!nextWritable) {
+        setEditing(false);
+        setEditingDirty(false);
+      }
       const wasGitEnabled = gitEnabled();
       const nextGitEnabled = Boolean(caps.git);
       setGitEnabled(nextGitEnabled);
@@ -903,7 +999,7 @@ export default function MobileReaderApp() {
         const cur = currentPath();
         if (!event || event.hasUnknownChanges) {
           setRefreshTick((t) => t + 1);
-          ensureFileIndex(true);
+          void refreshDirectoryTree();
           return;
         }
         const changedPaths = event.changes.map((c) => c.path);
@@ -915,7 +1011,7 @@ export default function MobileReaderApp() {
             (c) => c.kind === "created" || c.kind === "deleted",
           )
         ) {
-          ensureFileIndex(true);
+          void refreshDirectoryTree();
         }
       },
     );
@@ -925,6 +1021,24 @@ export default function MobileReaderApp() {
         window.location.search,
         window.location.hash,
       );
+      if (
+        editing() &&
+        editingDirty() &&
+        loc.path !== currentPath() &&
+        !window.confirm("当前文档有未保存的改动，确定离开编辑？")
+      ) {
+        const stayUrl = buildReaderUrl(
+          window.location.href,
+          currentPath(),
+          null,
+        );
+        try {
+          window.history.pushState({ path: currentPath() }, "", stayUrl);
+        } catch {
+          // Ignore history restrictions
+        }
+        return;
+      }
       setHistoryStack((prev) => {
         if (prev.length > 1 && prev[prev.length - 2] === loc.path) {
           return prev.slice(0, -1);
@@ -1076,6 +1190,19 @@ export default function MobileReaderApp() {
             </button>
 
             <div class="mobile-topbar-right">
+              <Show when={canEditCurrentDoc()}>
+                <button
+                  type="button"
+                  class="mobile-icon-btn"
+                  aria-label="编辑文档"
+                  title="编辑"
+                  data-mobile-edit-btn="true"
+                  onClick={enterEditMode}
+                >
+                  <EditPencilIcon />
+                </button>
+              </Show>
+
               <Show when={showBlockSelectButton()}>
                 <button
                   type="button"
@@ -1273,7 +1400,7 @@ export default function MobileReaderApp() {
                       <div class="mobile-home-hero">
                         <h1 class="mobile-home-title">{ws().name}</h1>
                         <p class="mobile-home-meta">
-                          只读阅读模式
+                          {writeEnabled() ? "阅读与编辑模式" : "只读阅读模式"}
                           <Show when={allFiles().length > 0}>
                             {" "}
                             · {allFiles().length} 个文件
@@ -1441,6 +1568,48 @@ export default function MobileReaderApp() {
               )}
             </Show>
           </main>
+
+          <Show when={editing() && currentPath()}>
+            {(editPath) => (
+              <MobileTextEditor
+                relPath={editPath()}
+                onSaved={(content) => {
+                  setCurrentRawText(content);
+                  if (orcaEnabled()) {
+                    orcaController.syncFromActiveEditor(
+                      buildMobileFileSnapshot(editPath(), content),
+                    );
+                  }
+                  setRefreshTick((t) => t + 1);
+                  if (gitEnabled()) {
+                    void refreshGitStatus();
+                  }
+                }}
+                onDone={(savedContent) => {
+                  if (savedContent !== undefined) {
+                    setCurrentRawText(savedContent);
+                    if (orcaEnabled()) {
+                      orcaController.syncFromActiveEditor(
+                        buildMobileFileSnapshot(editPath(), savedContent),
+                      );
+                    }
+                    setRefreshTick((t) => t + 1);
+                    if (gitEnabled()) {
+                      void refreshGitStatus();
+                    }
+                  }
+                  setEditing(false);
+                  setEditingDirty(false);
+                }}
+                onCancel={() => {
+                  setEditing(false);
+                  setEditingDirty(false);
+                }}
+                onDirtyChange={setEditingDirty}
+                onAuthRequired={handleAuthRequired}
+              />
+            )}
+          </Show>
         </div>
 
         <Show when={orcaEnabled() && workspace()}>
@@ -1628,10 +1797,49 @@ export default function MobileReaderApp() {
           recentReads={recentReads()}
           rootEntries={workspace()?.entries ?? []}
           getGitStatus={getGitStatus}
+          canWrite={writeEnabled()}
+          treeRefreshTick={treeRefreshTick()}
           canSwitchToWorkbench={isWebMode()}
           canLogout={canLogout()}
           onSelectScope={setActiveScopePath}
           onSelectFile={(path) => openFile(path)}
+          onCreatedFile={(relPath, openInEditor) => {
+            void refreshDirectoryTree();
+            setDrawerOpen(false);
+            openFile(relPath);
+            if (
+              openInEditor &&
+              writeEnabled() &&
+              isMobileEditableDocumentKind(classifyMobileDocumentKind(relPath))
+            ) {
+              setEditing(true);
+            }
+          }}
+          onCreatedFolder={() => {
+            void refreshDirectoryTree();
+          }}
+          onRenamedEntry={(oldPath, newPath) => {
+            setRecentReads(
+              renameRecentReadsByPrefix(vaultKey(), oldPath, newPath),
+            );
+            const cur = currentPath();
+            if (cur) {
+              const remapped = remapPathAfterRename(cur, oldPath, newPath);
+              if (remapped !== cur) {
+                openFile(remapped, { pushHistory: false });
+              }
+            }
+            void refreshDirectoryTree();
+          }}
+          onDeletedEntry={(relPath) => {
+            setRecentReads(removeRecentReadsByPrefix(vaultKey(), relPath));
+            if (isPathAffectedByDelete(currentPath(), relPath)) {
+              setEditing(false);
+              setEditingDirty(false);
+              openFile(null);
+            }
+            void refreshDirectoryTree();
+          }}
           onSwitchToWorkbench={handleSwitchToWorkbench}
           onLogout={() => void handleLogout()}
           onAuthRequired={handleAuthRequired}

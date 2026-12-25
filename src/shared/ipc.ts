@@ -440,6 +440,11 @@ export interface FileStatInfo {
   mtimeMs: number;
 }
 
+export interface WriteFileOptions {
+  expectedMtimeMs?: number;
+  expectedSha256?: string;
+}
+
 export interface VaultSearchOptions {
   /** Optional vault-relative subdirectory to restrict search to */
   scope?: string;
@@ -589,7 +594,11 @@ export interface CelestiteApi {
     targetFolder: string,
     files: ExternalMemoryFileInput[],
   ) => Promise<ImportExternalResult>;
-  writeFile: (relPath: string, content: string) => Promise<void>;
+  writeFile: (
+    relPath: string,
+    content: string,
+    options?: WriteFileOptions,
+  ) => Promise<void>;
   createFile: (relPath: string) => Promise<void>;
   createFolder: (relPath: string) => Promise<void>;
   renameEntry: (oldRelPath: string, newRelPath: string) => Promise<void>;

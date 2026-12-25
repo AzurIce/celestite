@@ -21,6 +21,7 @@ import type {
   WorkspaceInitResult,
   WorkspaceSessionState,
   WorkspaceSettings,
+  WriteFileOptions,
 } from "../../../shared/ipc";
 import type {
   LspLogEntry,
@@ -721,6 +722,10 @@ export function createHttpWsTransport(
         pendingConflictMeta.delete(relPath);
       }
     },
+    getCachedFileMeta: (relPath: string) => {
+      const cached = fileMetaCache.get(relPath);
+      return cached ? { ...cached } : undefined;
+    },
     renderNotistDocument: async (
       relPath: string,
       renderOpts: RenderDocumentOptions = {},
@@ -1023,9 +1028,15 @@ export function createHttpWsTransport(
         }),
       });
     },
-    writeFile: async (relPath: string, content: string) => {
+    writeFile: async (
+      relPath: string,
+      content: string,
+      writeOpts?: WriteFileOptions,
+    ) => {
       assertWritable("writeFile");
       const cached = fileMetaCache.get(relPath);
+      const expectedMtimeMs = writeOpts?.expectedMtimeMs ?? cached?.mtimeMs;
+      const expectedSha256 = writeOpts?.expectedSha256 ?? cached?.sha256;
       try {
         const res = await requestJson<RemoteFileWriteResponse>(
           "/api/fs/write",
@@ -1034,10 +1045,8 @@ export function createHttpWsTransport(
             body: JSON.stringify({
               path: relPath,
               content,
-              ...(cached?.mtimeMs !== undefined
-                ? { expectedMtimeMs: cached.mtimeMs }
-                : {}),
-              ...(cached?.sha256 ? { expectedSha256: cached.sha256 } : {}),
+              ...(expectedMtimeMs !== undefined ? { expectedMtimeMs } : {}),
+              ...(expectedSha256 ? { expectedSha256 } : {}),
             }),
           },
         );

@@ -69,6 +69,10 @@ export interface CelestiteTransport extends CelestiteApi {
    * so optimistic-lock writes advance their expected version to the remote baseline.
    */
   acceptConflictBaseline?: (relPath: string) => void;
+  /** Returns cached optimistic-lock metadata (`mtimeMs`, `sha256`) for a file if available. */
+  getCachedFileMeta?: (
+    relPath: string,
+  ) => { mtimeMs?: number; sha256?: string } | undefined;
   /** Direct HTTP/remote Notist document rendering (`POST /api/notist/render`). */
   renderNotistDocument?: (
     relPath: string,

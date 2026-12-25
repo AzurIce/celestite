@@ -176,6 +176,16 @@ export function classifyMobileDocumentKind(
   return "code";
 }
 
+/**
+ * Returns true if the document kind is a plain-text / note / code file suitable
+ * for direct editing in the lightweight native `<textarea>` mobile editor.
+ */
+export function isMobileEditableDocumentKind(
+  kind: MobileDocumentKind | null,
+): boolean {
+  return kind === "notist" || kind === "code" || kind === "csv";
+}
+
 export function readReaderPreferences(): ReaderPreferences {
   const defaults: ReaderPreferences = { theme: "system", fontSize: "md" };
   if (typeof localStorage === "undefined") return defaults;
@@ -257,6 +267,68 @@ export function recordRecentRead(
     }
   }
   return next;
+}
+
+function writeRecentReadsList(
+  vaultKey: string,
+  entries: RecentReadEntry[],
+): RecentReadEntry[] {
+  const bounded = entries.slice(0, MAX_RECENT_READS);
+  if (typeof localStorage !== "undefined" && vaultKey) {
+    try {
+      localStorage.setItem(
+        `${RECENT_READS_PREFIX}${vaultKey}`,
+        JSON.stringify(bounded),
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return bounded;
+}
+
+export function removeRecentReadsByPrefix(
+  vaultKey: string,
+  deletedPath: string,
+): RecentReadEntry[] {
+  const clean = normalizeReaderRelPath(deletedPath);
+  if (!clean) return readRecentReads(vaultKey);
+  const prefix = `${clean}/`;
+  const next = readRecentReads(vaultKey).filter(
+    (entry) => entry.path !== clean && !entry.path.startsWith(prefix),
+  );
+  return writeRecentReadsList(vaultKey, next);
+}
+
+export function renameRecentReadsByPrefix(
+  vaultKey: string,
+  oldPath: string,
+  newPath: string,
+): RecentReadEntry[] {
+  const cleanOld = normalizeReaderRelPath(oldPath);
+  const cleanNew = normalizeReaderRelPath(newPath);
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) {
+    return readRecentReads(vaultKey);
+  }
+  const prefix = `${cleanOld}/`;
+  const seen = new Set<string>();
+  const next: RecentReadEntry[] = [];
+  for (const entry of readRecentReads(vaultKey)) {
+    const mappedPath =
+      entry.path === cleanOld
+        ? cleanNew
+        : entry.path.startsWith(prefix)
+          ? `${cleanNew}${entry.path.slice(cleanOld.length)}`
+          : entry.path;
+    if (seen.has(mappedPath)) continue;
+    seen.add(mappedPath);
+    next.push({
+      ...entry,
+      path: mappedPath,
+      name: getFileBaseName(mappedPath),
+    });
+  }
+  return writeRecentReadsList(vaultKey, next);
 }
 
 /**
