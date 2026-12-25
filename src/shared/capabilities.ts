@@ -40,6 +40,7 @@ export function createWebCapabilities(options?: {
   notistRender?: boolean;
   lspFull?: boolean;
   search?: boolean;
+  terminal?: boolean;
   orca?: boolean;
 }): TransportCapabilities {
   const readOnly = options?.readOnly ?? true;
@@ -51,7 +52,7 @@ export function createWebCapabilities(options?: {
     lspFull: options?.lspFull ?? false,
     notistRender: options?.notistRender ?? true,
     search: options?.search ?? true,
-    terminal: false,
+    terminal: options?.terminal ?? false,
     orca: options?.orca ?? false,
     slides: false,
     nativeDialogs: false,

@@ -12,6 +12,10 @@ import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LspManager } from "../core/lsp";
 import {
+  rewriteClientToHostLspPayload,
+  rewriteHostToClientLspPayload,
+} from "../core/lspUriRewrite";
+import {
   DEFAULT_HTTP_ATTACHMENT_URL_PREFIX,
   OrcaBridgeError,
   OrcaBridgeService,
@@ -19,8 +23,10 @@ import {
   resolveSafeOrcaAttachmentPath,
 } from "../core/orcaBridge";
 import { isValidCardId, OrcaCardStore } from "../core/orcaCardStore";
+import { findPtyHostBinary, TerminalManager } from "../core/terminal";
 import {
   EMPTY_GIT_STATUS,
+  FileConflictError,
   ForbiddenPathError,
   getMimeType,
   handleWorkspaceAssetRequest,
@@ -34,7 +40,11 @@ import {
 } from "../shared/capabilities";
 import {
   EMPTY_WORKSPACE_SESSION_STATE,
+  MAX_EXTERNAL_MEMORY_FILE_BYTES,
+  MAX_EXTERNAL_MEMORY_TOTAL_BYTES,
+  type ExternalMemoryFileInput,
   type WorkspaceInitResult,
+  type WorkspaceSettings,
   type WorkspaceSnapshot,
 } from "../shared/ipc";
 import type { LspServerStatus } from "../shared/lsp";
@@ -43,15 +53,23 @@ import {
   type OrcaNotistCardRecord,
   type OrcaSessionRecord,
 } from "../shared/orca";
+import { pastedImageExtension } from "../shared/pastedImage";
 import {
   renderLoginPageHtml,
   ServerAuthManager,
   type AuthConfig,
 } from "./auth";
 import { SseHub } from "./sseHub";
+import { READ_ONLY_WS_LSP_METHODS, WsHub } from "./wsHub";
 
 const VIRTUAL_VAULT_ROOT = "/vault";
 const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024;
+const MAX_FS_WRITE_BODY_BYTES = 20 * 1024 * 1024;
+const MAX_PASTED_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_PASTED_IMAGE_JSON_BYTES = Math.ceil(MAX_PASTED_IMAGE_BYTES * 1.4);
+const MAX_IMPORT_JSON_BODY_BYTES = Math.ceil(
+  MAX_EXTERNAL_MEMORY_TOTAL_BYTES * 1.4,
+);
 const MAX_JSON_ATTACHMENT_BODY_BYTES = Math.ceil(
   MAX_ORCA_ATTACHMENT_BYTES * 1.4,
 );
@@ -64,19 +82,7 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-const READ_ONLY_LSP_METHODS = new Set([
-  "notist/renderDocument",
-  "notist/inspectDocument",
-  "notist/readPackageAsset",
-  "notist/readVirtualDocument",
-  "notist/evalWidgets",
-  "notist/editorDecor",
-  "textDocument/documentSymbol",
-  "workspace/symbol",
-  "textDocument/definition",
-  "textDocument/hover",
-  "textDocument/references",
-]);
+const READ_ONLY_LSP_METHODS = READ_ONLY_WS_LSP_METHODS;
 
 export interface CelestiteServerOptions {
   vaultPath: string;
@@ -85,6 +91,9 @@ export interface CelestiteServerOptions {
   readOnly?: boolean;
   enableGit?: boolean;
   enableOrca?: boolean;
+  enableTerminal?: boolean;
+  /** Optional explicit celestite-pty-host binary path (used when enableTerminal is true) */
+  ptyHostBin?: string;
   disableDirenv?: boolean;
   notistBin?: string;
   allowedLspServers?: readonly string[];
@@ -108,6 +117,8 @@ export interface RunningCelestiteServer {
   workspace: WorkspaceCore;
   lspManager: LspManager;
   sseHub: SseHub;
+  wsHub: WsHub;
+  terminalManager?: TerminalManager;
   orcaBridge?: OrcaBridgeService;
   orcaCardStore?: OrcaCardStore;
   close: () => Promise<void>;
@@ -135,6 +146,7 @@ function sendJson(
   res: ServerResponse,
   statusCode: number,
   body: unknown,
+  extraHeaders?: Record<string, string>,
 ): void {
   setSecurityHeaders(res, false);
   const payload = JSON.stringify(body);
@@ -142,6 +154,7 @@ function sendJson(
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": String(Buffer.byteLength(payload)),
     "Cache-Control": "no-store",
+    ...extraHeaders,
   });
   res.end(payload);
 }
@@ -151,12 +164,14 @@ function sendText(
   statusCode: number,
   text: string,
   contentType = "text/plain; charset=utf-8",
+  extraHeaders?: Record<string, string>,
 ): void {
   setSecurityHeaders(res, contentType.startsWith("text/html"));
   res.writeHead(statusCode, {
     "Content-Type": contentType,
     "Content-Length": String(Buffer.byteLength(text)),
     "Cache-Control": "no-store",
+    ...extraHeaders,
   });
   res.end(text);
 }
@@ -334,74 +349,27 @@ export function scrubHostPathsFromPayload(
   return value;
 }
 
-/**
- * Rewrites incoming virtual URIs (`file:///vault/<rel>` or `vault:///<rel>`)
- * inside LSP request params to validated real `file://<rootRealPath>/<rel>` URIs.
- */
-async function rewriteIncomingLspParams(
-  value: unknown,
-  workspace: WorkspaceCore,
-): Promise<unknown> {
-  if (typeof value === "string") {
-    let relPath: string | null = null;
-    if (value.startsWith(`file://${VIRTUAL_VAULT_ROOT}/`)) {
-      const raw = value.slice(`file://${VIRTUAL_VAULT_ROOT}/`.length);
-      relPath = raw
-        .split("/")
-        .map((seg) => decodeURIComponent(seg))
-        .join("/");
-    } else if (value.startsWith("vault:///")) {
-      const raw = value.slice("vault:///".length);
-      relPath = raw
-        .split("/")
-        .map((seg) => decodeURIComponent(seg))
-        .join("/");
-    } else if (value.startsWith("file://")) {
-      // Never allow arbitrary host file:// URIs from remote clients
-      const realRoot = workspace.getRootPath();
-      if (realRoot) {
-        try {
-          const fsPath = fileURLToPath(value);
-          const rel = relative(realRoot, fsPath).split(sep).join("/");
-          if (!rel || rel.startsWith("..")) {
-            throw new ForbiddenPathError("URI escapes workspace root");
-          }
-          relPath = rel;
-        } catch (err) {
-          if (err instanceof ForbiddenPathError) throw err;
-          throw new ForbiddenPathError("Invalid file URI");
-        }
-      }
-    }
-
-    if (relPath !== null) {
-      const abs = await workspace.resolveWorkspaceFile(relPath);
-      return pathToFileURL(abs).href;
-    }
-    return value;
-  }
-
+function sanitizeIncomingAssetBaseUrls(value: unknown): unknown {
   if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    for (const item of value) {
-      out.push(await rewriteIncomingLspParams(item, workspace));
-    }
-    return out;
+    return value.map((item) => sanitizeIncomingAssetBaseUrls(item));
   }
-
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (k === "assetBaseUrl" && typeof v === "string") {
-        // Force web-safe asset base URL on HTTP server
-        out[k] = v.startsWith("/") ? v : "/api/files/";
+        const trimmed = v.trim();
+        out[k] =
+          trimmed.startsWith("/") ||
+          trimmed.startsWith("http://") ||
+          trimmed.startsWith("https://")
+            ? trimmed
+            : "/api/files/";
       } else {
-        out[k] = await rewriteIncomingLspParams(v, workspace);
+        out[k] = sanitizeIncomingAssetBaseUrls(v);
       }
     }
     return out;
   }
-
   return value;
 }
 
@@ -430,10 +398,13 @@ function isWriteFsRoute(pathname: string, method: string): boolean {
   if (
     pathname === "/api/fs/write" ||
     pathname === "/api/fs/create" ||
+    pathname === "/api/fs/create-file" ||
+    pathname === "/api/fs/create-folder" ||
     pathname === "/api/fs/mkdir" ||
     pathname === "/api/fs/rename" ||
     pathname === "/api/fs/delete" ||
     pathname === "/api/fs/import" ||
+    pathname === "/api/fs/import-files" ||
     pathname === "/api/fs/paste-image" ||
     pathname === "/api/workspace/settings"
   ) {
@@ -454,8 +425,9 @@ export async function startCelestiteServer(
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 4711;
   const readOnly = options.readOnly ?? true;
-  const enableGit = options.enableGit ?? false;
+  const enableGit = options.enableGit ?? !readOnly;
   const enableOrca = options.enableOrca ?? false;
+  const enableTerminalRequested = options.enableTerminal ?? false;
   const webRoot = options.webRoot ?? resolveDefaultWebRoot();
   const effectiveDataDir =
     options.dataDir ?? join(homedir(), ".local", "share", "celestite-server");
@@ -468,6 +440,8 @@ export async function startCelestiteServer(
   const allowedServerIds =
     options.allowedLspServers ?? (readOnly ? ["notist"] : undefined);
 
+  let wsHub: WsHub | null = null;
+
   const sseHub = new SseHub({
     onMergedWatchedDirsChanged: async (mergedDirs) => {
       await workspace.setWatchedDirs(mergedDirs);
@@ -477,18 +451,25 @@ export async function startCelestiteServer(
   const lspManager = new LspManager(
     {
       onStatusChanged: (status) => {
-        sseHub.broadcastLspStatus(sanitizeLspStatusForHttp(status));
+        const sanitized = sanitizeLspStatusForHttp(status);
+        sseHub.broadcastLspStatus(sanitized);
+        wsHub?.broadcastLspStatus(sanitized);
       },
       onNotification: (event) => {
         const root = workspace.getRootPath();
         const safeParams = root
-          ? scrubHostPathsFromPayload(event.params, root, "virtualUri")
+          ? rewriteHostToClientLspPayload(event.params, root)
           : event.params;
-        sseHub.broadcastLspNotification({
+        const safeEvent = {
           serverId: event.serverId,
           method: event.method,
           params: safeParams,
-        });
+        };
+        sseHub.broadcastLspNotification(safeEvent);
+        wsHub?.broadcastLspNotification(event);
+      },
+      onLog: (entry) => {
+        wsHub?.broadcastLspLog(entry);
       },
     },
     {
@@ -507,9 +488,11 @@ export async function startCelestiteServer(
     emitter: {
       onWorkspaceChanged: (event) => {
         sseHub.broadcastWorkspaceChanged(event);
+        wsHub?.broadcastWorkspaceChanged(event);
       },
       onGitChanged: () => {
         sseHub.broadcastGitChanged();
+        wsHub?.broadcastGitChanged();
       },
     },
   });
@@ -523,6 +506,22 @@ export async function startCelestiteServer(
   }
 
   const rootRealPath = workspace.getRootPath()!;
+
+  const resolvedPtyHostBin = enableTerminalRequested
+    ? options.ptyHostBin !== undefined
+      ? options.ptyHostBin && existsSync(options.ptyHostBin)
+        ? options.ptyHostBin
+        : null
+      : findPtyHostBinary()
+    : null;
+  const terminalEnabled = Boolean(
+    enableTerminalRequested && resolvedPtyHostBin,
+  );
+  const terminalManager = terminalEnabled
+    ? new TerminalManager(() => workspace.getRootPath(), {
+        ptyHostBin: resolvedPtyHostBin!,
+      })
+    : undefined;
 
   const sanitizeSessionForHttp = (
     rec: OrcaSessionRecord,
@@ -559,13 +558,16 @@ export async function startCelestiteServer(
       });
     orcaBridge.setTurnUpdateEmitter((event) => {
       sseHub.broadcastOrcaTurnUpdate(event);
+      wsHub?.broadcastOrcaTurnUpdate(event);
     });
 
     orcaCardStore =
       options.orcaCardStore ??
       new OrcaCardStore(join(effectiveDataDir, "orca-cards"));
     orcaCardStore.setCardCreatedListener((card) => {
-      sseHub.broadcastOrcaCardCreated(sanitizeCardForHttp(card));
+      const sanitized = sanitizeCardForHttp(card);
+      sseHub.broadcastOrcaCardCreated(sanitized);
+      wsHub?.broadcastOrcaCardCreated(sanitized);
     });
   }
 
@@ -573,10 +575,25 @@ export async function startCelestiteServer(
     readOnly,
     git: enableGit,
     notistRender: true,
-    lspFull: false,
+    lspFull: !readOnly,
     search: true,
+    terminal: terminalEnabled,
     orca: enableOrca,
   });
+
+  const activeWsHub = new WsHub({
+    auth,
+    rootRealPath,
+    readOnly,
+    capabilities,
+    lspManager,
+    terminalManager,
+    setClientWatchedDirs: (clientId, dirs) =>
+      sseHub.setClientWatchedDirs(clientId, dirs),
+    removeClientWatchedDirs: (clientId) =>
+      sseHub.removeClientWatchedDirs(clientId),
+  });
+  wsHub = activeWsHub;
 
   if (options.prewarmNotist !== false) {
     void lspManager.ensureStarted("notist").catch(() => undefined);
@@ -911,8 +928,267 @@ export async function startCelestiteServer(
           sendJson(res, 400, { error: "Missing path parameter" });
           return;
         }
-        const content = await workspace.readFileContent(relPath);
-        sendText(res, 200, content, "text/plain; charset=utf-8");
+        const file = await workspace.readFileWithMeta(relPath);
+        const metaHeaders = {
+          "X-Celestite-Sha256": file.sha256,
+          "X-Celestite-Mtime-Ms": String(file.mtimeMs),
+          "X-Celestite-Size": String(file.size),
+          ETag: `"${file.sha256}"`,
+        };
+        const accept = req.headers.accept ?? "";
+        const wantsJson =
+          url.searchParams.get("format") === "json" ||
+          (accept.includes("application/json") &&
+            !accept.includes("*/*") &&
+            !accept.includes("text/plain"));
+        if (wantsJson) {
+          sendJson(
+            res,
+            200,
+            {
+              path: relPath,
+              content: file.content,
+              mtimeMs: file.mtimeMs,
+              sha256: file.sha256,
+              size: file.size,
+            },
+            metaHeaders,
+          );
+          return;
+        }
+        sendText(
+          res,
+          200,
+          file.content,
+          "text/plain; charset=utf-8",
+          metaHeaders,
+        );
+        return;
+      }
+
+      if (pathname === "/api/fs/write" && method === "POST") {
+        const body = await readJsonBody(req, MAX_FS_WRITE_BODY_BYTES);
+        const relPath =
+          typeof body.path === "string"
+            ? body.path
+            : typeof body.relPath === "string"
+              ? body.relPath
+              : "";
+        if (!relPath || typeof body.content !== "string") {
+          sendJson(res, 400, { error: "Missing path or content" });
+          return;
+        }
+        const expectedMtimeMs =
+          typeof body.expectedMtimeMs === "number" &&
+          Number.isFinite(body.expectedMtimeMs)
+            ? body.expectedMtimeMs
+            : undefined;
+        const expectedSha256 =
+          typeof body.expectedSha256 === "string" && body.expectedSha256.trim()
+            ? body.expectedSha256.trim()
+            : undefined;
+        const written = await workspace.writeFileWithLock(
+          relPath,
+          body.content,
+          { expectedMtimeMs, expectedSha256 },
+        );
+        sendJson(res, 200, written);
+        return;
+      }
+
+      if (pathname === "/api/fs/create-file" && method === "POST") {
+        const body = await readJsonBody(req);
+        const relPath =
+          typeof body.path === "string"
+            ? body.path
+            : typeof body.relPath === "string"
+              ? body.relPath
+              : "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing path" });
+          return;
+        }
+        await workspace.createEmptyFile(relPath);
+        sendJson(res, 200, { ok: true, path: relPath });
+        return;
+      }
+
+      if (pathname === "/api/fs/create-folder" && method === "POST") {
+        const body = await readJsonBody(req);
+        const relPath =
+          typeof body.path === "string"
+            ? body.path
+            : typeof body.relPath === "string"
+              ? body.relPath
+              : "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing path" });
+          return;
+        }
+        await workspace.createDirectory(relPath);
+        sendJson(res, 200, { ok: true, path: relPath });
+        return;
+      }
+
+      if (pathname === "/api/fs/rename" && method === "POST") {
+        const body = await readJsonBody(req);
+        const oldPath =
+          typeof body.oldPath === "string"
+            ? body.oldPath
+            : typeof body.oldRelPath === "string"
+              ? body.oldRelPath
+              : "";
+        const newPath =
+          typeof body.newPath === "string"
+            ? body.newPath
+            : typeof body.newRelPath === "string"
+              ? body.newRelPath
+              : "";
+        if (!oldPath || !newPath) {
+          sendJson(res, 400, { error: "Missing oldPath or newPath" });
+          return;
+        }
+        await workspace.renameOrMoveEntry(oldPath, newPath);
+        sendJson(res, 200, { ok: true, oldPath, newPath });
+        return;
+      }
+
+      if (pathname === "/api/fs/delete" && method === "POST") {
+        const body = await readJsonBody(req);
+        const relPath =
+          typeof body.path === "string"
+            ? body.path
+            : typeof body.relPath === "string"
+              ? body.relPath
+              : "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing path" });
+          return;
+        }
+        await workspace.deleteEntry(relPath);
+        sendJson(res, 200, { ok: true, path: relPath });
+        return;
+      }
+
+      if (pathname === "/api/fs/paste-image" && method === "POST") {
+        const contentType = (req.headers["content-type"] ?? "").toLowerCase();
+        let folder = "";
+        let mime = "";
+        let bytes: Uint8Array;
+
+        if (contentType.startsWith("application/json")) {
+          const body = await readJsonBody(req, MAX_PASTED_IMAGE_JSON_BYTES);
+          folder = typeof body.folder === "string" ? body.folder : "";
+          mime = typeof body.mime === "string" ? body.mime.trim() : "";
+          const b64 = typeof body.base64 === "string" ? body.base64 : "";
+          if (!b64) {
+            sendJson(res, 400, { error: "Missing image payload" });
+            return;
+          }
+          const buf = Buffer.from(b64, "base64");
+          if (buf.byteLength > MAX_PASTED_IMAGE_BYTES) {
+            sendJson(res, 413, {
+              error: `Pasted image exceeds ${Math.round(MAX_PASTED_IMAGE_BYTES / (1024 * 1024))}MB limit`,
+            });
+            return;
+          }
+          bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        } else {
+          mime = contentType.split(";")[0]?.trim() ?? "";
+          const rawFolder =
+            typeof req.headers["x-folder"] === "string"
+              ? req.headers["x-folder"]
+              : (url.searchParams.get("folder") ?? "");
+          try {
+            folder = rawFolder ? decodeURIComponent(rawFolder) : "";
+          } catch {
+            folder = rawFolder;
+          }
+          const buf = await readRawBody(req, MAX_PASTED_IMAGE_BYTES);
+          bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        }
+
+        if (bytes.byteLength === 0) {
+          sendJson(res, 400, { error: "Image payload is empty" });
+          return;
+        }
+        if (!pastedImageExtension(mime)) {
+          sendJson(res, 400, {
+            error:
+              "Unsupported image MIME type (supported: PNG, JPEG, WebP, GIF, BMP, AVIF)",
+          });
+          return;
+        }
+        const savedRelPath = await workspace.savePastedImage(
+          rootRealPath,
+          folder,
+          mime,
+          bytes,
+        );
+        sendJson(res, 200, { path: savedRelPath });
+        return;
+      }
+
+      if (pathname === "/api/fs/import-files" && method === "POST") {
+        const body = await readJsonBody(req, MAX_IMPORT_JSON_BODY_BYTES);
+        const targetFolder =
+          typeof body.targetFolder === "string" ? body.targetFolder : "";
+        if (!Array.isArray(body.files) || body.files.length === 0) {
+          sendJson(res, 400, { error: "Missing files array" });
+          return;
+        }
+        const memoryFiles: ExternalMemoryFileInput[] = [];
+        let totalBytes = 0;
+        for (const entry of body.files) {
+          if (!entry || typeof entry !== "object") {
+            sendJson(res, 400, { error: "Invalid file entry" });
+            return;
+          }
+          const rec = entry as Record<string, unknown>;
+          const name = typeof rec.name === "string" ? rec.name : "";
+          const b64 = typeof rec.base64 === "string" ? rec.base64 : "";
+          if (!name) {
+            sendJson(res, 400, { error: "File entry missing name" });
+            return;
+          }
+          const buf = Buffer.from(b64, "base64");
+          if (buf.byteLength > MAX_EXTERNAL_MEMORY_FILE_BYTES) {
+            sendJson(res, 413, {
+              error: `File "${name}" exceeds ${Math.round(MAX_EXTERNAL_MEMORY_FILE_BYTES / (1024 * 1024))}MB limit`,
+            });
+            return;
+          }
+          totalBytes += buf.byteLength;
+          if (totalBytes > MAX_EXTERNAL_MEMORY_TOTAL_BYTES) {
+            sendJson(res, 413, {
+              error: `Total upload exceeds ${Math.round(MAX_EXTERNAL_MEMORY_TOTAL_BYTES / (1024 * 1024))}MB limit`,
+            });
+            return;
+          }
+          memoryFiles.push({
+            name,
+            bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+          });
+        }
+        const result = await workspace.importExternalFiles(
+          rootRealPath,
+          targetFolder,
+          memoryFiles,
+        );
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (pathname === "/api/workspace/settings" && method === "POST") {
+        const body = await readJsonBody(req);
+        const rawSettings =
+          body.settings &&
+          typeof body.settings === "object" &&
+          !Array.isArray(body.settings)
+            ? (body.settings as WorkspaceSettings)
+            : (body as unknown as WorkspaceSettings);
+        await workspace.saveSettings(rawSettings);
+        sendJson(res, 200, { ok: true, settings: workspace.getSettings() });
         return;
       }
 
@@ -1123,20 +1399,17 @@ export async function startCelestiteServer(
           });
           return;
         }
-        const safeParams = await rewriteIncomingLspParams(
-          body.params,
-          workspace,
+        const safeParams = rewriteClientToHostLspPayload(
+          sanitizeIncomingAssetBaseUrls(body.params),
+          rootRealPath,
+          { blockSensitivePaths: true },
         );
         const result = await lspManager.request(
           serverId,
           lspMethod,
           safeParams,
         );
-        const scrubbed = scrubHostPathsFromPayload(
-          result,
-          rootRealPath,
-          "virtualUri",
-        );
+        const scrubbed = rewriteHostToClientLspPayload(result, rootRealPath);
         sendJson(res, 200, scrubbed ?? null);
         return;
       }
@@ -1451,12 +1724,26 @@ export async function startCelestiteServer(
 
       sendText(res, 405, "Method Not Allowed");
     } catch (err) {
+      if (err instanceof FileConflictError) {
+        sendJson(res, 409, {
+          code: err.code,
+          error: err.message,
+          currentMtimeMs: err.currentMtimeMs,
+          currentSha256: err.currentSha256,
+          currentContent: err.currentContent,
+        });
+        return;
+      }
       if (
         err instanceof ForbiddenPathError ||
         err instanceof ReadOnlyWorkspaceError ||
         err instanceof PayloadTooLargeError
       ) {
         sendJson(res, err.statusCode, { error: err.message });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: "Invalid JSON body" });
         return;
       }
       if (err instanceof OrcaBridgeError) {
@@ -1478,11 +1765,16 @@ export async function startCelestiteServer(
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
+      if (code === "EEXIST" || msg.includes("already exists")) {
+        sendJson(res, 409, { code: "exists", error: msg });
+        return;
+      }
       const statusCode =
         msg.includes("Invalid relative path") ||
         msg.includes("Unsafe relative path") ||
         msg.includes("escapes workspace root") ||
-        msg.includes("Invalid search scope")
+        msg.includes("Invalid search scope") ||
+        msg.includes("Expected JSON object")
           ? 400
           : 500;
       sendJson(res, statusCode, { error: msg });
@@ -1505,6 +1797,10 @@ export async function startCelestiteServer(
     });
   });
 
+  server.on("upgrade", (req, socket, head) => {
+    void activeWsHub.handleUpgrade(req, socket, head);
+  });
+
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
     server.listen(port, host, () => {
@@ -1523,6 +1819,8 @@ export async function startCelestiteServer(
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    terminalManager?.dispose();
+    activeWsHub.dispose();
     orcaBridge?.dispose();
     sseHub.dispose();
     workspace.dispose();
@@ -1542,6 +1840,8 @@ export async function startCelestiteServer(
     workspace,
     lspManager,
     sseHub,
+    wsHub: activeWsHub,
+    ...(terminalManager ? { terminalManager } : {}),
     ...(orcaBridge ? { orcaBridge } : {}),
     ...(orcaCardStore ? { orcaCardStore } : {}),
     close,

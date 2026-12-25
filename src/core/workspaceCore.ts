@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, watch, type FSWatcher } from "node:fs";
 import {
   access,
@@ -93,6 +93,49 @@ import {
 } from "./vaultState";
 
 export { ForbiddenPathError, ReadOnlyWorkspaceError, isBlockedSensitivePath };
+
+export interface FileReadWithMetaResult {
+  content: string;
+  mtimeMs: number;
+  sha256: string;
+  size: number;
+}
+
+export interface WriteFileWithLockOptions {
+  expectedMtimeMs?: number;
+  expectedSha256?: string;
+}
+
+export interface WriteFileResult {
+  mtimeMs: number;
+  sha256: string;
+  size: number;
+}
+
+export class FileConflictError extends Error {
+  readonly statusCode = 409;
+  readonly code = "conflict" as const;
+  readonly currentMtimeMs: number;
+  readonly currentSha256: string;
+  readonly currentContent: string;
+
+  constructor(details: {
+    relPath: string;
+    currentMtimeMs: number;
+    currentSha256: string;
+    currentContent: string;
+  }) {
+    super(`File has been modified externally: ${details.relPath}`);
+    this.name = "FileConflictError";
+    this.currentMtimeMs = details.currentMtimeMs;
+    this.currentSha256 = details.currentSha256;
+    this.currentContent = details.currentContent;
+  }
+}
+
+export function computeContentSha256(content: string | Uint8Array): string {
+  return createHash("sha256").update(content).digest("hex");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -932,6 +975,7 @@ export class WorkspaceCore {
     root: string;
     promise: Promise<GitStatusSnapshot>;
   } | null = null;
+  private readonly writeLocks = new Map<string, Promise<void>>();
 
   constructor(options: WorkspaceCoreOptions = {}) {
     this.lspManager = options.lspManager ?? null;
@@ -1641,6 +1685,18 @@ export class WorkspaceCore {
     return readFile(abs, "utf8");
   }
 
+  async readFileWithMeta(relPath: string): Promise<FileReadWithMetaResult> {
+    this.assertAllowedRelPath(relPath);
+    const abs = await resolveInsideRoot(this.requireRoot(), relPath);
+    const [buf, info] = await Promise.all([readFile(abs), stat(abs)]);
+    return {
+      content: buf.toString("utf8"),
+      mtimeMs: info.mtimeMs,
+      sha256: computeContentSha256(buf),
+      size: info.size,
+    };
+  }
+
   async savePastedImage(
     rootPath: string,
     folder: string,
@@ -1729,26 +1785,110 @@ export class WorkspaceCore {
     return this.finalizeExternalImport(result);
   }
 
-  async writeFileContent(relPath: string, content: string): Promise<void> {
+  private runSerializedWrite<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.writeLocks.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.writeLocks.set(key, tail);
+    void tail.finally(() => {
+      if (this.writeLocks.get(key) === tail) {
+        this.writeLocks.delete(key);
+      }
+    });
+    return run;
+  }
+
+  async writeFileWithLock(
+    relPath: string,
+    content: string,
+    options?: WriteFileWithLockOptions,
+  ): Promise<WriteFileResult> {
     this.assertWritable();
     this.assertAllowedRelPath(relPath);
     const root = this.requireRoot();
     const abs = await resolveInsideRoot(root, relPath);
-    const dir = dirname(abs);
-    const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
-    this.watcher.recordSelfWrite(relPath, content);
-    await mkdir(dir, { recursive: true });
-    try {
-      await writeFile(tmp, content, "utf8");
-      await rename(tmp, abs);
-      this.lspManager?.notifyWorkspaceFilesChanged([abs]);
-      if (this.isNotistWatchTriggerPath(relPath, "changed")) {
-        void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+
+    return this.runSerializedWrite(abs, async () => {
+      const hasExpectedMtime =
+        typeof options?.expectedMtimeMs === "number" &&
+        Number.isFinite(options.expectedMtimeMs);
+      const hasExpectedSha =
+        typeof options?.expectedSha256 === "string" &&
+        options.expectedSha256.length > 0;
+
+      if (hasExpectedMtime || hasExpectedSha) {
+        let currentMtimeMs = 0;
+        let currentSha256 = "";
+        let currentContent = "";
+        let fileExists = true;
+        try {
+          const [buf, info] = await Promise.all([readFile(abs), stat(abs)]);
+          currentMtimeMs = info.mtimeMs;
+          currentSha256 = computeContentSha256(buf);
+          currentContent = buf.toString("utf8");
+        } catch (err) {
+          const code =
+            err && typeof err === "object" && "code" in err
+              ? String((err as { code?: unknown }).code)
+              : "";
+          if (code === "ENOENT") {
+            fileExists = false;
+          } else {
+            throw err;
+          }
+        }
+
+        const shaMismatch =
+          hasExpectedSha &&
+          (!fileExists ||
+            currentSha256.toLowerCase() !==
+              options!.expectedSha256!.toLowerCase());
+        const mtimeMismatch =
+          hasExpectedMtime &&
+          (!fileExists ||
+            Math.abs(currentMtimeMs - options!.expectedMtimeMs!) > 0.5);
+
+        if (shaMismatch || mtimeMismatch) {
+          throw new FileConflictError({
+            relPath,
+            currentMtimeMs,
+            currentSha256,
+            currentContent,
+          });
+        }
       }
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => undefined);
-      throw err;
-    }
+
+      const dir = dirname(abs);
+      const tmp = join(dir, `${TEMP_PREFIX}${randomUUID()}`);
+      const contentBuf = Buffer.from(content, "utf8");
+      const sha256 = computeContentSha256(contentBuf);
+      this.watcher.recordSelfWrite(relPath, content);
+      await mkdir(dir, { recursive: true });
+      try {
+        await writeFile(tmp, contentBuf);
+        await rename(tmp, abs);
+        const info = await stat(abs);
+        this.lspManager?.notifyWorkspaceFilesChanged([abs]);
+        if (this.isNotistWatchTriggerPath(relPath, "changed")) {
+          void this.refreshNotistWatchedDirs(root, this.watchEpoch);
+        }
+        return {
+          mtimeMs: info.mtimeMs,
+          sha256,
+          size: info.size,
+        };
+      } catch (err) {
+        await rm(tmp, { force: true }).catch(() => undefined);
+        throw err;
+      }
+    });
+  }
+
+  async writeFileContent(relPath: string, content: string): Promise<void> {
+    await this.writeFileWithLock(relPath, content);
   }
 
   async createEmptyFile(relPath: string): Promise<void> {

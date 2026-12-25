@@ -15,6 +15,7 @@ export interface ParsedCliArgs {
   readOnly: boolean;
   enableGit: boolean;
   enableOrca: boolean;
+  enableTerminal: boolean;
   disableDirenv: boolean;
   notistBin?: string;
   webRoot?: string;
@@ -42,6 +43,7 @@ Options:
   --git                            Enable git status & watcher (default: false in read-only)
   --no-git                         Disable git status & watcher
   --enable-orca                    Enable headless Orca Bot bridge & /api/orca/* endpoints (default: false)
+  --enable-terminal                Enable remote PTY terminal over /api/ws when celestite-pty-host is available (default: false)
   --no-direnv                      Skip direnv env resolution for LSP servers
   --notist-bin <path>              Explicit path to the notist binary
   --web-root <dir>                 Path to built web bundle (default: auto-detect out/web)
@@ -71,6 +73,9 @@ export function parseServerCliArgs(argv: readonly string[]): ParsedCliArgs {
     enableOrca:
       process.env.CELESTITE_ENABLE_ORCA === "1" ||
       process.env.CELESTITE_ENABLE_ORCA === "true",
+    enableTerminal:
+      process.env.CELESTITE_ENABLE_TERMINAL === "1" ||
+      process.env.CELESTITE_ENABLE_TERMINAL === "true",
     disableDirenv: process.env.CELESTITE_LSP_USE_DIRENV === "0",
     notistBin: process.env.CELESTITE_NOTIST_BIN || undefined,
     webRoot: process.env.CELESTITE_WEB_ROOT || undefined,
@@ -131,6 +136,14 @@ export function parseServerCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (raw === "--enable-orca=false" || raw === "--no-enable-orca") {
       result.enableOrca = false;
+      continue;
+    }
+    if (raw === "--enable-terminal" || raw === "--enable-terminal=true") {
+      result.enableTerminal = true;
+      continue;
+    }
+    if (raw === "--enable-terminal=false" || raw === "--no-enable-terminal") {
+      result.enableTerminal = false;
       continue;
     }
     if (raw === "--no-direnv") {
@@ -272,6 +285,7 @@ export async function runServerCli(argv: readonly string[]): Promise<void> {
     readOnly: parsed.readOnly,
     enableGit: parsed.enableGit,
     enableOrca: parsed.enableOrca,
+    enableTerminal: parsed.enableTerminal,
     disableDirenv: parsed.disableDirenv,
     notistBin: parsed.notistBin,
     webRoot: parsed.webRoot,
@@ -290,7 +304,7 @@ export async function runServerCli(argv: readonly string[]): Promise<void> {
 
   const running = await startCelestiteServer(serverOptions);
   console.log(
-    `[celestite-server] Listening on ${running.baseUrl} (read-only=${running.capabilities.readOnly}, auth=${running.auth.mode}, orca=${running.capabilities.orca})`,
+    `[celestite-server] Listening on ${running.baseUrl} (read-only=${running.capabilities.readOnly}, auth=${running.auth.mode}, orca=${running.capabilities.orca}, terminal=${running.capabilities.terminal})`,
   );
 
   if (running.auth.mode === "token" && running.auth.token) {
