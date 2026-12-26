@@ -252,6 +252,27 @@ const api: CelestiteApi = {
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_SESSIONS, botName, vaultRoot),
     listBotChats: (botName) =>
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_BOT_CHATS, botName),
+    listAllBotChats: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_ALL_BOT_CHATS),
+    listPinnedChats: (vaultRoot) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_PINNED_CHATS, vaultRoot),
+    addPinnedChat: (vaultRoot, input) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_ADD_PINNED_CHAT, vaultRoot, input),
+    removePinnedChat: (vaultRoot, botName, sessionId) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_REMOVE_PINNED_CHAT,
+        vaultRoot,
+        botName,
+        sessionId,
+      ),
+    setActivePinnedChat: (vaultRoot, activeChat) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.ORCA_SET_ACTIVE_PINNED_CHAT,
+        vaultRoot,
+        activeChat,
+      ),
+    listBotWork: (botName) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ORCA_LIST_BOT_WORK, botName),
     getLastSelectedSession: (botName, vaultRoot) =>
       ipcRenderer.invoke(
         IPC_CHANNELS.ORCA_GET_LAST_SESSION,

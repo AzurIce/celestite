@@ -23,6 +23,541 @@
   user-select: none;
 }
 
+/* ── Scope-Style Pinned Multi-Bot Chats Header ──────────────────────── */
+
+.orca-pins-bar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  user-select: none;
+  background: var(--bg-chrome);
+}
+
+.orca-pins-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: 30px;
+  padding: 0 6px;
+  min-width: 0;
+}
+
+.orca-pins-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.orca-pins-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.orca-pins-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.orca-pins-title {
+  flex-shrink: 0;
+}
+
+.orca-pins-collapsed-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 450;
+}
+
+.orca-pins-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.orca-icon-btn.is-open {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.orca-pins-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 7px;
+  min-width: 0;
+}
+
+.orca-pin-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  max-width: 100%;
+  padding: 0 4px 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 450;
+  cursor: pointer;
+  min-width: 0;
+  box-sizing: border-box;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+
+.orca-pin-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.orca-pin-pill.is-active {
+  background: var(--bg-active);
+  border-color: var(--border);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.orca-pin-pill:focus-visible {
+  outline: 1px solid var(--indicator-soft);
+  outline-offset: -1px;
+}
+
+.orca-pin-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--indicator);
+  flex-shrink: 0;
+  margin-right: 1px;
+  animation: orca-breathe 1.8s ease-in-out infinite;
+}
+
+.orca-pin-bot {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 450;
+  flex-shrink: 0;
+  max-width: 68px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-pin-pill.is-active .orca-pin-bot {
+  color: var(--text-secondary);
+}
+
+.orca-pin-sep {
+  color: var(--text-faint, var(--text-muted));
+  opacity: 0.6;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.orca-pin-title {
+  color: inherit;
+  min-width: 0;
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-pin-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin-left: 1px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.orca-pin-pill:hover .orca-pin-remove,
+.orca-pin-pill.is-active .orca-pin-remove,
+.orca-pin-pill:focus-within .orca-pin-remove {
+  opacity: 0.8;
+}
+
+.orca-pin-remove:hover {
+  opacity: 1 !important;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* ── Cross-Bot Add Picker Popover ───────────────────────────────────── */
+
+.orca-add-new-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+}
+
+.orca-add-new-bot {
+  max-width: 82px;
+  flex-shrink: 0;
+  font-weight: 500;
+}
+
+.orca-add-new-title {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.orca-add-new-title:focus {
+  border-color: var(--border-strong);
+}
+
+.orca-add-new-title::placeholder {
+  color: var(--text-muted);
+}
+
+.orca-add-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orca-add-new-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.orca-picker-label {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.orca-picker-bot {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-picker-add-hint {
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-muted);
+  padding: 0 3px;
+}
+
+.orca-picker-pinned-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-chrome);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orca-picker-pinned-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+/* ── Empty Pinned Chats Guide ───────────────────────────────────────── */
+
+.orca-pins-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.orca-pins-empty-desc {
+  max-width: 240px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.orca-pins-empty-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+/* ── Active Background Worker Status Strip ──────────────────────────── */
+
+.orca-worker-strip {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.orca-worker-strip-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 7px;
+  min-width: 0;
+}
+
+.orca-worker-strip-header.is-clickable {
+  cursor: pointer;
+}
+
+.orca-worker-strip-header.is-clickable:hover {
+  background: var(--bg-hover);
+}
+
+.orca-worker-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.orca-worker-dot.is-running {
+  background: var(--indicator);
+  animation: orca-breathe 1.8s ease-in-out infinite;
+}
+
+.orca-worker-dot.is-done {
+  background: var(--text-muted);
+  opacity: 0.65;
+}
+
+.orca-worker-dot.is-error {
+  background: var(--danger, #d9534f);
+}
+
+.orca-worker-count {
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 3px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.orca-worker-title,
+.orca-worker-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 450;
+}
+
+.orca-worker-ws {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 3px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.orca-worker-elapsed {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.orca-worker-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orca-worker-toggle:hover {
+  color: var(--text-primary);
+}
+
+.orca-worker-strip-body {
+  border-top: 1px solid var(--border-subtle);
+  padding: 4px 7px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.orca-worker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.orca-worker-group.is-recent {
+  padding-top: 3px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.orca-worker-group:first-child.is-recent {
+  padding-top: 0;
+  border-top: none;
+}
+
+.orca-worker-group-label {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.orca-worker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.orca-worker-item.is-recent .orca-worker-item-title {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.orca-worker-state-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.orca-worker-state-tag.is-error {
+  color: var(--danger, #d9534f);
+}
+
+.orca-worker-strip.is-compact .orca-worker-strip-header {
+  min-height: 28px;
+  padding: 3px 8px;
+  gap: 5px;
+}
+
+.orca-worker-strip.is-compact .orca-worker-ws {
+  max-width: 84px;
+}
+
 .orca-select {
   appearance: none;
   background: var(--bg-canvas);

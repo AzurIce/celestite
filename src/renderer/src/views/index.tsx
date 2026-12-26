@@ -80,7 +80,7 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
     defaultSide: "right",
     icon: () => <OrcaBotRailIcon size={16} />,
     badge: () =>
-      getOrcaController().working()
+      getOrcaController().hasAnyWorkingChat()
         ? { count: 0, tone: "neutral", pulse: true }
         : null,
     render: (ctx) => <OrcaBotView workspace={ctx.workspace} tabs={ctx.tabs} />,

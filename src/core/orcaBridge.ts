@@ -23,12 +23,17 @@ import {
   sep,
 } from "node:path";
 import type {
+  OrcaActiveChatPointer,
+  OrcaAddPinnedChatInput,
+  OrcaAllBotChatItem,
   OrcaBotChatSummary,
   OrcaBotResolution,
   OrcaBotSummary,
+  OrcaBotWorkItem,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaMessageCardSlot,
+  OrcaPinnedChat,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -38,6 +43,7 @@ import type {
   OrcaStatusResult,
   OrcaToolActivity,
   OrcaTurnUpdateEvent,
+  OrcaVaultPinsState,
 } from "../shared/orca";
 import {
   MAX_ORCA_ATTACHMENT_BYTES,
@@ -256,6 +262,12 @@ export function extractBotChatsFromResponse(
           ? null
           : undefined;
 
+    const working =
+      Boolean(rec.working) ||
+      Boolean(rec.isWorking) ||
+      (typeof rec.state === "string" && isWorkingAgentState(rec.state)) ||
+      (typeof rec.status === "string" && isWorkingAgentState(rec.status));
+
     chats.push({
       id,
       title: rawTitle,
@@ -264,6 +276,7 @@ export function extractBotChatsFromResponse(
       ...(lastSaid !== undefined ? { lastSaid } : {}),
       home: Boolean(rec.home),
       closed,
+      ...(working ? { working: true } : {}),
     });
   }
 
@@ -276,6 +289,96 @@ export function extractBotChatsFromResponse(
   });
 
   return chats;
+}
+
+export function extractBotWorkFromResponse(
+  val: unknown,
+  botName: string,
+): OrcaBotWorkItem[] {
+  const rawItems =
+    getNestedValue(val, ["result", "items"]) ?? getNestedValue(val, ["items"]);
+  if (!Array.isArray(rawItems)) return [];
+
+  const cleanBot = botName.trim() || DEFAULT_BOT_NAME;
+  const items: OrcaBotWorkItem[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== "object") continue;
+    const rec = raw as Record<string, unknown>;
+    const id =
+      (typeof rec.id === "string" && rec.id.trim()) ||
+      (typeof rec.dispatchId === "string" && rec.dispatchId.trim()) ||
+      "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const title =
+      (typeof rec.title === "string" && rec.title.trim()) ||
+      `Worker ${id.slice(0, 8)}`;
+    const state =
+      (typeof rec.state === "string" && rec.state.trim()) ||
+      (typeof rec.status === "string" && rec.status.trim()) ||
+      "unknown";
+    const startedAt =
+      parseTimestampMs(rec.startedAt) ||
+      parseTimestampMs(rec.createdAt) ||
+      parseTimestampMs(rec.updatedAt);
+
+    let source: OrcaBotWorkItem["source"];
+    if (
+      rec.source &&
+      typeof rec.source === "object" &&
+      !Array.isArray(rec.source)
+    ) {
+      const sRec = rec.source as Record<string, unknown>;
+      const sKind =
+        typeof sRec.source === "string" && sRec.source.trim()
+          ? sRec.source.trim()
+          : undefined;
+      const sTitle =
+        typeof sRec.title === "string" && sRec.title.trim()
+          ? sRec.title.trim()
+          : undefined;
+      if (sKind || sTitle) {
+        source = {
+          ...(sKind ? { source: sKind } : {}),
+          ...(sTitle ? { title: sTitle } : {}),
+        };
+      }
+    }
+
+    items.push({
+      id,
+      botName: cleanBot,
+      title,
+      ...(typeof rec.agent === "string" && rec.agent.trim()
+        ? { agent: rec.agent.trim() }
+        : {}),
+      state,
+      ...(typeof rec.dispatchId === "string" && rec.dispatchId.trim()
+        ? { dispatchId: rec.dispatchId.trim() }
+        : {}),
+      ...(typeof rec.workspace === "string" && rec.workspace.trim()
+        ? { workspace: rec.workspace.trim() }
+        : {}),
+      ...(typeof rec.server === "string" || rec.server === null
+        ? { server: rec.server as string | null }
+        : {}),
+      ...(typeof rec.pr === "string" || rec.pr === null
+        ? { pr: rec.pr as string | null }
+        : {}),
+      startedAt,
+      ...(source ? { source } : {}),
+    });
+  }
+
+  items.sort((a, b) => {
+    if (b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+    return a.id.localeCompare(b.id);
+  });
+
+  return items;
 }
 
 const CHAT_UNAVAILABLE_PATTERNS = [
@@ -1049,14 +1152,159 @@ export function defaultRunCli(
   });
 }
 
+interface PersistedVaultPinsEntry {
+  pinnedChats: OrcaPinnedChat[];
+  activeChat: OrcaActiveChatPointer | null;
+}
+
 interface PersistedOrcaSessionsFile {
   version: 1;
   sessions: OrcaSessionRecord[];
   lastSelected: Record<string, string>;
+  vaultPins: Record<string, PersistedVaultPinsEntry>;
 }
 
 function makeSelectionKey(botName: string, vaultRoot: string): string {
   return `${botName}\0${vaultRoot}`;
+}
+
+function makeChatPinKey(botName: string, sessionId: string): string {
+  return `${botName}\0${sessionId}`;
+}
+
+function parseSelectionKey(
+  key: string,
+): { botName: string; vaultRoot: string } | null {
+  const idx = key.indexOf("\0");
+  if (idx <= 0 || idx === key.length - 1) return null;
+  return {
+    botName: key.slice(0, idx),
+    vaultRoot: key.slice(idx + 1),
+  };
+}
+
+function normalizePinnedChatList(raw: unknown): OrcaPinnedChat[] {
+  if (!Array.isArray(raw)) return [];
+  const result: OrcaPinnedChat[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const botName =
+      typeof rec.botName === "string" && rec.botName.trim()
+        ? rec.botName.trim()
+        : "";
+    const sessionId =
+      typeof rec.sessionId === "string"
+        ? normalizeOrcaSessionId(rec.sessionId)
+        : "";
+    if (!botName || !sessionId) continue;
+    const key = makeChatPinKey(botName, sessionId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title =
+      typeof rec.title === "string" && rec.title.trim()
+        ? rec.title.trim()
+        : undefined;
+    const addedAt =
+      typeof rec.addedAt === "number" && Number.isFinite(rec.addedAt)
+        ? rec.addedAt
+        : 0;
+    result.push({
+      botName,
+      sessionId,
+      ...(title ? { title } : {}),
+      addedAt,
+    });
+  }
+  return result;
+}
+
+function normalizeActiveChatPointer(
+  raw: unknown,
+): OrcaActiveChatPointer | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const botName =
+    typeof rec.botName === "string" && rec.botName.trim()
+      ? rec.botName.trim()
+      : "";
+  const sessionId =
+    typeof rec.sessionId === "string"
+      ? normalizeOrcaSessionId(rec.sessionId)
+      : "";
+  if (!botName || !sessionId) return null;
+  return { botName, sessionId };
+}
+
+function deriveLegacyVaultPins(
+  data: PersistedOrcaSessionsFile,
+  vaultRoot: string,
+): PersistedVaultPinsEntry | null {
+  const vaultSessions = data.sessions
+    .filter((s) => s.vaultRoot === vaultRoot)
+    .sort(
+      (a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt),
+    );
+
+  const sessionByKey = new Map<string, OrcaSessionRecord>();
+  for (const s of vaultSessions) {
+    sessionByKey.set(makeChatPinKey(s.botName, s.sessionId), s);
+  }
+
+  const lastSelectedMatches: Array<{ botName: string; sessionId: string }> = [];
+  for (const [key, sessionId] of Object.entries(data.lastSelected)) {
+    const parsed = parseSelectionKey(key);
+    if (!parsed || parsed.vaultRoot !== vaultRoot) continue;
+    const normSid = normalizeOrcaSessionId(sessionId);
+    if (!normSid) continue;
+    lastSelectedMatches.push({ botName: parsed.botName, sessionId: normSid });
+  }
+
+  // Prefer default bot ("Life") first among legacy lastSelected entries
+  lastSelectedMatches.sort((a, b) => {
+    const aDef = a.botName.toLowerCase() === DEFAULT_BOT_NAME.toLowerCase();
+    const bDef = b.botName.toLowerCase() === DEFAULT_BOT_NAME.toLowerCase();
+    if (aDef !== bDef) return aDef ? -1 : 1;
+    return a.botName.localeCompare(b.botName);
+  });
+
+  const pinnedChats: OrcaPinnedChat[] = [];
+  const seen = new Set<string>();
+  const now = Date.now();
+
+  for (const entry of lastSelectedMatches) {
+    const key = makeChatPinKey(entry.botName, entry.sessionId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const localRec = sessionByKey.get(key);
+    pinnedChats.push({
+      botName: entry.botName,
+      sessionId: entry.sessionId,
+      ...(localRec?.title ? { title: localRec.title } : {}),
+      addedAt: localRec?.updatedAt || localRec?.createdAt || now,
+    });
+  }
+
+  for (const s of vaultSessions) {
+    if (pinnedChats.length >= 8) break;
+    const key = makeChatPinKey(s.botName, s.sessionId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pinnedChats.push({
+      botName: s.botName,
+      sessionId: s.sessionId,
+      ...(s.title ? { title: s.title } : {}),
+      addedAt: s.updatedAt || s.createdAt || now,
+    });
+  }
+
+  if (pinnedChats.length === 0) return null;
+  const first = pinnedChats[0]!;
+  return {
+    pinnedChats,
+    activeChat: { botName: first.botName, sessionId: first.sessionId },
+  };
 }
 
 interface ActivePollHandle {
@@ -1325,6 +1573,7 @@ export class OrcaBridgeService {
         const parsedObj = parsed as {
           sessions?: unknown;
           lastSelected?: unknown;
+          vaultPins?: unknown;
         };
         const list = Array.isArray(parsedObj.sessions)
           ? parsedObj.sessions.filter((item): item is OrcaSessionRecord => {
@@ -1353,18 +1602,38 @@ export class OrcaBridgeService {
             }
           }
         }
-        return { version: 1, sessions: list, lastSelected };
+        const vaultPins: Record<string, PersistedVaultPinsEntry> = {};
+        if (
+          parsedObj.vaultPins &&
+          typeof parsedObj.vaultPins === "object" &&
+          !Array.isArray(parsedObj.vaultPins)
+        ) {
+          for (const [vRoot, rawEntry] of Object.entries(
+            parsedObj.vaultPins as Record<string, unknown>,
+          )) {
+            if (!vRoot.trim() || !rawEntry || typeof rawEntry !== "object") {
+              continue;
+            }
+            const entryRec = rawEntry as Record<string, unknown>;
+            vaultPins[vRoot] = {
+              pinnedChats: normalizePinnedChatList(entryRec.pinnedChats),
+              activeChat: normalizeActiveChatPointer(entryRec.activeChat),
+            };
+          }
+        }
+        return { version: 1, sessions: list, lastSelected, vaultPins };
       }
     } catch {
       // File missing or corrupt — start fresh
     }
-    return { version: 1, sessions: [], lastSelected: {} };
+    return { version: 1, sessions: [], lastSelected: {}, vaultPins: {} };
   }
 
   private async mutateSessionsFile<T>(
     mutator: (data: PersistedOrcaSessionsFile) => {
       sessions?: OrcaSessionRecord[];
       lastSelected?: Record<string, string>;
+      vaultPins?: Record<string, PersistedVaultPinsEntry>;
       result: T;
     },
   ): Promise<T> {
@@ -1376,6 +1645,7 @@ export class OrcaBridgeService {
         const outcome = mutator(data);
         const nextSessions = outcome.sessions ?? data.sessions;
         const nextLastSelected = outcome.lastSelected ?? data.lastSelected;
+        const nextVaultPins = outcome.vaultPins ?? data.vaultPins;
         const filePath = this.getSessionsFilePath();
         const dir = dirname(filePath);
         await mkdir(dir, { recursive: true });
@@ -1385,6 +1655,7 @@ export class OrcaBridgeService {
             version: 1,
             sessions: nextSessions,
             lastSelected: nextLastSelected,
+            vaultPins: nextVaultPins,
           },
           null,
           2,
@@ -1404,6 +1675,293 @@ export class OrcaBridgeService {
     );
     await task;
     return result;
+  }
+
+  private ensureVaultPinsEntry(
+    data: PersistedOrcaSessionsFile,
+    vaultRoot: string,
+  ): { entry: PersistedVaultPinsEntry; migrated: boolean } {
+    if (Object.prototype.hasOwnProperty.call(data.vaultPins, vaultRoot)) {
+      return { entry: data.vaultPins[vaultRoot]!, migrated: false };
+    }
+    const legacy = deriveLegacyVaultPins(data, vaultRoot);
+    if (legacy) {
+      return { entry: legacy, migrated: true };
+    }
+    return { entry: { pinnedChats: [], activeChat: null }, migrated: false };
+  }
+
+  async listPinnedChats(vaultRoot: string): Promise<OrcaVaultPinsState> {
+    const cleanRoot = vaultRoot.trim();
+    if (!cleanRoot) {
+      return { vaultRoot: "", pinnedChats: [], activeChat: null };
+    }
+    await this.sessionWriteQueue.catch(() => undefined);
+    const data = await this.loadSessionsFile();
+    const { entry, migrated } = this.ensureVaultPinsEntry(data, cleanRoot);
+    if (migrated) {
+      return this.mutateSessionsFile((latest) => {
+        const { entry: current } = this.ensureVaultPinsEntry(latest, cleanRoot);
+        const nextVaultPins = {
+          ...latest.vaultPins,
+          [cleanRoot]: current,
+        };
+        return {
+          vaultPins: nextVaultPins,
+          result: {
+            vaultRoot: cleanRoot,
+            pinnedChats: current.pinnedChats,
+            activeChat: current.activeChat,
+          },
+        };
+      });
+    }
+    return {
+      vaultRoot: cleanRoot,
+      pinnedChats: entry.pinnedChats,
+      activeChat: entry.activeChat,
+    };
+  }
+
+  async addPinnedChat(
+    vaultRoot: string,
+    input: OrcaAddPinnedChatInput,
+  ): Promise<OrcaVaultPinsState> {
+    const cleanRoot = vaultRoot.trim();
+    const cleanBot = input.botName.trim() || DEFAULT_BOT_NAME;
+    const cleanSession = normalizeOrcaSessionId(input.sessionId);
+    const cleanTitle = input.title?.trim() || undefined;
+    if (!cleanRoot || !cleanSession) {
+      return this.listPinnedChats(cleanRoot);
+    }
+
+    return this.mutateSessionsFile((data) => {
+      const { entry } = this.ensureVaultPinsEntry(data, cleanRoot);
+      const existingIdx = entry.pinnedChats.findIndex(
+        (p) => p.botName === cleanBot && p.sessionId === cleanSession,
+      );
+      let nextPinned: OrcaPinnedChat[];
+      if (existingIdx >= 0) {
+        nextPinned = entry.pinnedChats.map((p, idx) =>
+          idx === existingIdx && cleanTitle ? { ...p, title: cleanTitle } : p,
+        );
+      } else {
+        nextPinned = [
+          ...entry.pinnedChats,
+          {
+            botName: cleanBot,
+            sessionId: cleanSession,
+            ...(cleanTitle ? { title: cleanTitle } : {}),
+            addedAt: Date.now(),
+          },
+        ];
+      }
+
+      const shouldActivate =
+        input.activate !== false || entry.activeChat === null;
+      const nextActive: OrcaActiveChatPointer | null = shouldActivate
+        ? { botName: cleanBot, sessionId: cleanSession }
+        : entry.activeChat;
+
+      const nextEntry: PersistedVaultPinsEntry = {
+        pinnedChats: nextPinned,
+        activeChat: nextActive,
+      };
+      const nextLastSelected = shouldActivate
+        ? {
+            ...data.lastSelected,
+            [makeSelectionKey(cleanBot, cleanRoot)]: cleanSession,
+          }
+        : data.lastSelected;
+
+      return {
+        lastSelected: nextLastSelected,
+        vaultPins: {
+          ...data.vaultPins,
+          [cleanRoot]: nextEntry,
+        },
+        result: {
+          vaultRoot: cleanRoot,
+          pinnedChats: nextEntry.pinnedChats,
+          activeChat: nextEntry.activeChat,
+        },
+      };
+    });
+  }
+
+  async removePinnedChat(
+    vaultRoot: string,
+    botName: string,
+    sessionId: string,
+  ): Promise<OrcaVaultPinsState> {
+    const cleanRoot = vaultRoot.trim();
+    const cleanBot = botName.trim() || DEFAULT_BOT_NAME;
+    const cleanSession = normalizeOrcaSessionId(sessionId);
+    if (!cleanRoot || !cleanSession) {
+      return this.listPinnedChats(cleanRoot);
+    }
+
+    return this.mutateSessionsFile((data) => {
+      const { entry } = this.ensureVaultPinsEntry(data, cleanRoot);
+      const removeIdx = entry.pinnedChats.findIndex(
+        (p) => p.botName === cleanBot && p.sessionId === cleanSession,
+      );
+      const nextPinned =
+        removeIdx >= 0
+          ? entry.pinnedChats.filter((_, idx) => idx !== removeIdx)
+          : entry.pinnedChats;
+
+      let nextActive = entry.activeChat;
+      if (
+        nextActive &&
+        nextActive.botName === cleanBot &&
+        nextActive.sessionId === cleanSession
+      ) {
+        const fallback =
+          nextPinned[Math.min(Math.max(0, removeIdx), nextPinned.length - 1)] ??
+          null;
+        nextActive = fallback
+          ? { botName: fallback.botName, sessionId: fallback.sessionId }
+          : null;
+      }
+
+      const nextEntry: PersistedVaultPinsEntry = {
+        pinnedChats: nextPinned,
+        activeChat: nextActive,
+      };
+      return {
+        vaultPins: {
+          ...data.vaultPins,
+          [cleanRoot]: nextEntry,
+        },
+        result: {
+          vaultRoot: cleanRoot,
+          pinnedChats: nextEntry.pinnedChats,
+          activeChat: nextEntry.activeChat,
+        },
+      };
+    });
+  }
+
+  async setActivePinnedChat(
+    vaultRoot: string,
+    activeChat: OrcaActiveChatPointer | null,
+  ): Promise<OrcaVaultPinsState> {
+    const cleanRoot = vaultRoot.trim();
+    if (!cleanRoot) {
+      return { vaultRoot: "", pinnedChats: [], activeChat: null };
+    }
+    const normalizedActive = activeChat
+      ? {
+          botName: activeChat.botName.trim() || DEFAULT_BOT_NAME,
+          sessionId: normalizeOrcaSessionId(activeChat.sessionId),
+        }
+      : null;
+
+    return this.mutateSessionsFile((data) => {
+      const { entry } = this.ensureVaultPinsEntry(data, cleanRoot);
+      const nextActive =
+        normalizedActive && normalizedActive.sessionId
+          ? normalizedActive
+          : null;
+      const nextEntry: PersistedVaultPinsEntry = {
+        pinnedChats: entry.pinnedChats,
+        activeChat: nextActive,
+      };
+      const nextLastSelected = nextActive
+        ? {
+            ...data.lastSelected,
+            [makeSelectionKey(nextActive.botName, cleanRoot)]:
+              nextActive.sessionId,
+          }
+        : data.lastSelected;
+
+      return {
+        lastSelected: nextLastSelected,
+        vaultPins: {
+          ...data.vaultPins,
+          [cleanRoot]: nextEntry,
+        },
+        result: {
+          vaultRoot: cleanRoot,
+          pinnedChats: nextEntry.pinnedChats,
+          activeChat: nextEntry.activeChat,
+        },
+      };
+    });
+  }
+
+  async listAllBotChats(): Promise<OrcaAllBotChatItem[]> {
+    let bots: OrcaBotSummary[] = [];
+    try {
+      const { json } = await this.runJson(["bot", "list", "--json"], {
+        timeoutMs: 10_000,
+      });
+      bots = extractBotsFromBotListResponse(json);
+    } catch {
+      bots = [{ name: DEFAULT_BOT_NAME }];
+    }
+
+    if (bots.length === 0) {
+      bots = [{ name: DEFAULT_BOT_NAME }];
+    }
+
+    const settled = await Promise.allSettled(
+      bots.map(async (bot) => {
+        const chats = await this.listBotChats(bot.name);
+        return { botName: bot.name, chats };
+      }),
+    );
+
+    const items: OrcaAllBotChatItem[] = [];
+    const seen = new Set<string>();
+
+    for (const outcome of settled) {
+      if (outcome.status !== "fulfilled") continue;
+      const { botName, chats } = outcome.value;
+      for (const chat of chats) {
+        if (chat.closed) continue;
+        const key = makeChatPinKey(botName, chat.id);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          botName,
+          sessionId: chat.id,
+          title: chat.title,
+          updatedAt: chat.lastActivityAt,
+          isHome: chat.home,
+          isWorking: Boolean(chat.working) || this.activePolls.has(chat.id),
+          ...(chat.lastAsked !== undefined
+            ? { lastAsked: chat.lastAsked }
+            : {}),
+          ...(chat.lastSaid !== undefined ? { lastSaid: chat.lastSaid } : {}),
+          closed: chat.closed,
+        });
+      }
+    }
+
+    items.sort((a, b) => {
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+      if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
+      const botCmp = a.botName.localeCompare(b.botName);
+      if (botCmp !== 0) return botCmp;
+      return a.title.localeCompare(b.title);
+    });
+
+    return items;
+  }
+
+  async listBotWork(botName: string): Promise<OrcaBotWorkItem[]> {
+    const cleanBot = botName.trim() || DEFAULT_BOT_NAME;
+    try {
+      const { json } = await this.runJson(
+        ["bot", "work", "list", "--bot", cleanBot, "--json"],
+        { timeoutMs: 10_000 },
+      );
+      return extractBotWorkFromResponse(json, cleanBot);
+    } catch {
+      return [];
+    }
   }
 
   async listSessions(
@@ -1525,9 +2083,36 @@ export class OrcaBridgeService {
             [makeSelectionKey(target.botName, vaultRoot)]: sessionId,
           }
         : data.lastSelected;
+      let nextVaultPins = data.vaultPins;
+      const cleanRoot = vaultRoot.trim();
+      if (cleanRoot) {
+        const { entry } = this.ensureVaultPinsEntry(data, cleanRoot);
+        const alreadyPinned = entry.pinnedChats.some(
+          (p) => p.botName === target.botName && p.sessionId === sessionId,
+        );
+        const nextPinned = alreadyPinned
+          ? entry.pinnedChats
+          : [
+              ...entry.pinnedChats,
+              {
+                botName: target.botName,
+                sessionId,
+                title: resolvedTitle,
+                addedAt: now,
+              },
+            ];
+        nextVaultPins = {
+          ...data.vaultPins,
+          [cleanRoot]: {
+            pinnedChats: nextPinned,
+            activeChat: { botName: target.botName, sessionId },
+          },
+        };
+      }
       return {
         sessions: [record, ...filtered].slice(0, 200),
         lastSelected: nextLastSelected,
+        vaultPins: nextVaultPins,
         result: record,
       };
     });

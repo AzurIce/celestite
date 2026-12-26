@@ -1779,7 +1779,7 @@ export default function MobileReaderApp() {
             >
               <span class="mobile-bottom-tab-icon-wrap">
                 <ChatTabIcon />
-                <Show when={orcaController.working()}>
+                <Show when={orcaController.hasAnyWorkingChat()}>
                   <span class="mobile-bottom-tab-pulse" aria-hidden="true" />
                 </Show>
               </span>

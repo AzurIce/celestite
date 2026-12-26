@@ -5,6 +5,8 @@ import {
 } from "../core/orcaBridge";
 import {
   IPC_CHANNELS,
+  type OrcaActiveChatPointer,
+  type OrcaAddPinnedChatInput,
   type OrcaSaveAttachmentInput,
   type OrcaSendOptions,
 } from "../shared/ipc";
@@ -61,6 +63,31 @@ export function registerOrcaIpc(service: CoreOrcaBridgeService): void {
   );
   ipcMain.handle(IPC_CHANNELS.ORCA_LIST_BOT_CHATS, (_event, botName: string) =>
     service.listBotChats(botName),
+  );
+  ipcMain.handle(IPC_CHANNELS.ORCA_LIST_ALL_BOT_CHATS, () =>
+    service.listAllBotChats(),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_LIST_PINNED_CHATS,
+    (_event, vaultRoot: string) => service.listPinnedChats(vaultRoot),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_ADD_PINNED_CHAT,
+    (_event, vaultRoot: string, input: OrcaAddPinnedChatInput) =>
+      service.addPinnedChat(vaultRoot, input),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_REMOVE_PINNED_CHAT,
+    (_event, vaultRoot: string, botName: string, sessionId: string) =>
+      service.removePinnedChat(vaultRoot, botName, sessionId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ORCA_SET_ACTIVE_PINNED_CHAT,
+    (_event, vaultRoot: string, activeChat: OrcaActiveChatPointer | null) =>
+      service.setActivePinnedChat(vaultRoot, activeChat),
+  );
+  ipcMain.handle(IPC_CHANNELS.ORCA_LIST_BOT_WORK, (_event, botName: string) =>
+    service.listBotWork(botName),
   );
   ipcMain.handle(
     IPC_CHANNELS.ORCA_GET_LAST_SESSION,

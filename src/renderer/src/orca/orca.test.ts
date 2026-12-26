@@ -25,7 +25,10 @@ import {
   canonicalizeUserMessageForMatch,
   createOrcaController,
   doUserMessagesMatchForReconciliation,
+  filterAndSortAllBotChats,
   isNearBottom,
+  isWorkingWorkState,
+  matchWorkersForChat,
   reconcileChatMessages,
   shouldSendOnComposerKeyDown,
   type OrcaBridgeApi,
@@ -1538,6 +1541,325 @@ describe("Keep-alive OrcaController", () => {
     expect(createCalls).toBe(1);
     expect(sentCalls).toEqual(["只发一次"]);
     expect(ctrl.messages()).toHaveLength(1);
+
+    ctrl.dispose();
+  });
+
+  test("matchWorkersForChat and filterAndSortAllBotChats match accurately by source.title, isHome, and state", () => {
+    const now = 1_800_000_000_000;
+    const items = [
+      {
+        id: "w1",
+        botName: "Life",
+        title: "Active refactor",
+        state: "working",
+        workspace: "celestite-orca-pins",
+        startedAt: now - 45_000,
+        source: { source: "app", title: "Vault & notist" },
+      },
+      {
+        id: "w2",
+        botName: "Life",
+        title: "Just finished",
+        state: "completed",
+        workspace: "main",
+        startedAt: now - 120_000,
+        source: { source: "app", title: "Vault & notist" },
+      },
+      {
+        id: "w3",
+        botName: "Life",
+        title: "Old finished",
+        state: "completed",
+        workspace: "main",
+        startedAt: now - 20 * 60_000,
+        source: { source: "app", title: "Vault & notist" },
+      },
+      {
+        id: "w4",
+        botName: "Life",
+        title: "Other chat worker",
+        state: "running",
+        workspace: "other",
+        startedAt: now - 10_000,
+        source: { source: "app", title: "craft-helper" },
+      },
+      {
+        id: "w5",
+        botName: "Life",
+        title: "Home task",
+        state: "working",
+        startedAt: now - 30_000,
+        source: { source: "home" },
+      },
+    ];
+
+    expect(isWorkingWorkState("working")).toBe(true);
+    expect(isWorkingWorkState("running")).toBe(true);
+    expect(isWorkingWorkState("completed")).toBe(false);
+    expect(isWorkingWorkState("failed")).toBe(false);
+
+    const matchedVault = matchWorkersForChat(items, {
+      chatTitle: "Vault & notist",
+      isHome: false,
+      nowMs: now,
+      recentWindowMs: 5 * 60_000,
+    });
+    expect(matchedVault.active.map((w) => w.id)).toEqual(["w1"]);
+    expect(matchedVault.recent.map((w) => w.id)).toEqual(["w2"]);
+
+    const matchedHome = matchWorkersForChat(items, {
+      chatTitle: "Home",
+      isHome: true,
+      nowMs: now,
+    });
+    expect(matchedHome.active.map((w) => w.id)).toEqual(["w5"]);
+
+    const filtered = filterAndSortAllBotChats(
+      [
+        {
+          botName: "Life",
+          sessionId: "s1",
+          title: "Vault & notist",
+          updatedAt: 200,
+          isHome: false,
+          isWorking: false,
+        },
+        {
+          botName: "运营",
+          sessionId: "s2",
+          title: "首发视频",
+          updatedAt: 300,
+          isHome: false,
+          isWorking: true,
+        },
+      ],
+      "运营",
+    );
+    expect(filtered.map((c) => c.sessionId)).toEqual(["s2"]);
+  });
+
+  test("multi-bot pinned chats switching, unpin without deleting, working pulse dots, and worker completion auto-sync", async () => {
+    let pinnedState = {
+      vaultRoot: "/vault/test",
+      pinnedChats: [
+        {
+          botName: "Life",
+          sessionId: "sess-life-1",
+          title: "Vault & notist",
+          addedAt: 1000,
+        },
+        {
+          botName: "运营",
+          sessionId: "sess-ops-1",
+          title: "首发视频",
+          addedAt: 2000,
+        },
+      ],
+      activeChat: { botName: "Life", sessionId: "sess-life-1" } as {
+        botName: string;
+        sessionId: string;
+      } | null,
+    };
+
+    let workerRunning = true;
+    const readCounts = new Map<string, number>();
+    let deleteLocalCalls = 0;
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life" }, { name: "运营" }],
+        defaultBot: "Life",
+      }),
+      openApp: async () => ({ ok: true }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: `folder:${botName}`,
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [],
+      listAllBotChats: async () => [
+        {
+          botName: "Life",
+          sessionId: "sess-life-1",
+          title: "Vault & notist",
+          updatedAt: 5000,
+          isHome: false,
+          isWorking: false,
+        },
+        {
+          botName: "运营",
+          sessionId: "sess-ops-1",
+          title: "首发视频",
+          updatedAt: 4000,
+          isHome: false,
+          isWorking: false,
+        },
+      ],
+      listPinnedChats: async () => ({
+        ...pinnedState,
+        pinnedChats: [...pinnedState.pinnedChats],
+      }),
+      addPinnedChat: async (_root, input) => {
+        pinnedState = {
+          ...pinnedState,
+          pinnedChats: [
+            ...pinnedState.pinnedChats,
+            {
+              botName: input.botName,
+              sessionId: input.sessionId,
+              title: input.title,
+              addedAt: Date.now(),
+            },
+          ],
+          activeChat:
+            input.activate !== false
+              ? { botName: input.botName, sessionId: input.sessionId }
+              : pinnedState.activeChat,
+        };
+        return {
+          ...pinnedState,
+          pinnedChats: [...pinnedState.pinnedChats],
+        };
+      },
+      removePinnedChat: async (_root, botName, sessionId) => {
+        const next = pinnedState.pinnedChats.filter(
+          (p) => !(p.botName === botName && p.sessionId === sessionId),
+        );
+        pinnedState = {
+          ...pinnedState,
+          pinnedChats: next,
+          activeChat:
+            pinnedState.activeChat?.botName === botName &&
+            pinnedState.activeChat?.sessionId === sessionId
+              ? next[0]
+                ? { botName: next[0].botName, sessionId: next[0].sessionId }
+                : null
+              : pinnedState.activeChat,
+        };
+        return {
+          ...pinnedState,
+          pinnedChats: [...pinnedState.pinnedChats],
+        };
+      },
+      setActivePinnedChat: async (_root, activeChat) => {
+        pinnedState = { ...pinnedState, activeChat };
+        return {
+          ...pinnedState,
+          pinnedChats: [...pinnedState.pinnedChats],
+        };
+      },
+      listBotWork: async (botName) =>
+        botName === "Life"
+          ? [
+              {
+                id: "worker-1",
+                botName: "Life",
+                title: "Refactor pinned bar",
+                state: workerRunning ? "working" : "completed",
+                workspace: "celestite-orca-pins",
+                startedAt: Date.now() - 30_000,
+                source: { source: "app", title: "Vault & notist" },
+              },
+            ]
+          : [],
+      createSession: async (botName, vaultRoot, title) => ({
+        sessionId: "sess-created-1",
+        botName,
+        vaultRoot,
+        title: title ?? "New Chat",
+        createdAt: 6000,
+        updatedAt: 6000,
+      }),
+      deleteLocalSession: async () => {
+        deleteLocalCalls += 1;
+      },
+      readSession: async (sessionId) => {
+        readCounts.set(sessionId, (readCounts.get(sessionId) ?? 0) + 1);
+        return {
+          sessionId,
+          state: "idle",
+          messages: [
+            {
+              id: `${sessionId}-m1`,
+              role: "assistant",
+              text:
+                sessionId === "sess-life-1" && !workerRunning
+                  ? "Worker finished summary!"
+                  : `Hello from ${sessionId}`,
+            },
+          ],
+          activeTools: [],
+          limited: false,
+        };
+      },
+      sendMessage: async (sessionId) => ({ sessionId, state: "working" }),
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({
+      api: () => mockApi,
+      workActivePollIntervalMs: 5000,
+      workIdlePollIntervalMs: 15000,
+    });
+    ctrl.setVaultRoot("/vault/test");
+    await ctrl.refreshStatus();
+
+    // Loads active pinned chat (Life / Vault & notist) and sees active worker
+    expect(ctrl.pinnedChats()).toHaveLength(2);
+    expect(ctrl.selectedBot()).toBe("Life");
+    expect(ctrl.activeSessionId()).toBe("sess-life-1");
+    expect(ctrl.activeChatWorkers().active).toHaveLength(1);
+    expect(ctrl.isPinnedChatWorking(ctrl.pinnedChats()[0]!)).toBe(true);
+    expect(ctrl.hasAnyWorkingChat()).toBe(true);
+
+    // Switching to another bot's pinned chat updates selectedBot + activeSessionId,
+    // while background worker on Life still keeps Life's pill & rail pulsing!
+    await ctrl.selectPinnedChat("运营", "sess-ops-1");
+    expect(ctrl.selectedBot()).toBe("运营");
+    expect(ctrl.activeSessionId()).toBe("sess-ops-1");
+    expect(ctrl.messages()[0]?.text).toBe("Hello from sess-ops-1");
+    expect(ctrl.activeChatWorkers().active).toHaveLength(0);
+    expect(ctrl.isPinnedChatWorking(ctrl.pinnedChats()[0]!)).toBe(true);
+    expect(ctrl.hasAnyWorkingChat()).toBe(true);
+
+    // Switch back to Life and simulate worker completing -> triggers readSession refresh
+    await ctrl.selectPinnedChat("Life", "sess-life-1");
+    const readsBeforeComplete = readCounts.get("sess-life-1") ?? 0;
+    workerRunning = false;
+    await ctrl.refreshBotWork();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ctrl.activeChatWorkers().active).toHaveLength(0);
+    expect(ctrl.hasAnyWorkingChat()).toBe(false);
+    expect(readCounts.get("sess-life-1") ?? 0).toBeGreaterThan(
+      readsBeforeComplete,
+    );
+    expect(ctrl.messages()[0]?.text).toBe("Worker finished summary!");
+
+    // Unpinning never calls deleteLocalSession
+    await ctrl.unpinChat("Life", "sess-life-1");
+    expect(deleteLocalCalls).toBe(0);
+    expect(ctrl.pinnedChats()).toHaveLength(1);
+    expect(ctrl.selectedBot()).toBe("运营");
+    expect(ctrl.activeSessionId()).toBe("sess-ops-1");
 
     ctrl.dispose();
   });

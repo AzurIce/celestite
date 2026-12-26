@@ -42,6 +42,63 @@ export interface OrcaBotChatSummary {
   lastSaid?: string | null;
   home: boolean;
   closed: boolean;
+  working?: boolean;
+}
+
+export interface OrcaPinnedChat {
+  botName: string;
+  sessionId: string;
+  title?: string;
+  addedAt: number;
+}
+
+export interface OrcaActiveChatPointer {
+  botName: string;
+  sessionId: string;
+}
+
+export interface OrcaVaultPinsState {
+  vaultRoot: string;
+  pinnedChats: OrcaPinnedChat[];
+  activeChat: OrcaActiveChatPointer | null;
+}
+
+export interface OrcaAddPinnedChatInput {
+  botName: string;
+  sessionId: string;
+  title?: string;
+  activate?: boolean;
+}
+
+export interface OrcaAllBotChatItem {
+  botName: string;
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  isHome: boolean;
+  isWorking: boolean;
+  lastAsked?: string | null;
+  lastSaid?: string | null;
+  closed?: boolean;
+}
+
+export interface OrcaBotWorkSource {
+  source?: string;
+  title?: string;
+}
+
+export interface OrcaBotWorkItem {
+  id: string;
+  botName: string;
+  title: string;
+  agent?: string;
+  state: string;
+  dispatchId?: string;
+  workspace?: string;
+  server?: string | null;
+  pr?: string | null;
+  startedAt: number;
+  source?: OrcaBotWorkSource;
 }
 
 export const MAX_ORCA_ATTACHMENT_BYTES = 20 * 1024 * 1024;

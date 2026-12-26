@@ -55,6 +55,7 @@ import {
   type OrcaReadSessionResult,
   type OrcaSessionRecord,
   type OrcaTurnUpdateEvent,
+  type OrcaVaultPinsState,
 } from "../shared/orca";
 import { pastedImageExtension } from "../shared/pastedImage";
 import {
@@ -619,6 +620,14 @@ export async function startCelestiteServer(
     ...rec,
     vaultRoot:
       rec.vaultRoot === rootRealPath ? VIRTUAL_VAULT_ROOT : rec.vaultRoot,
+  });
+
+  const sanitizeVaultPinsForHttp = (
+    state: OrcaVaultPinsState,
+  ): OrcaVaultPinsState => ({
+    ...state,
+    vaultRoot:
+      state.vaultRoot === rootRealPath ? VIRTUAL_VAULT_ROOT : state.vaultRoot,
   });
 
   const sanitizeCardForHttp = (
@@ -1575,6 +1584,116 @@ export async function startCelestiteServer(
             "Life";
           const chats = await orcaBridge.listBotChats(botName);
           sendJson(res, 200, chats);
+          return;
+        }
+
+        if (pathname === "/api/orca/all-bot-chats" && method === "GET") {
+          const chats = await orcaBridge.listAllBotChats();
+          sendJson(res, 200, chats);
+          return;
+        }
+
+        if (pathname === "/api/orca/work" && method === "GET") {
+          const botName =
+            url.searchParams.get("bot") ??
+            url.searchParams.get("name") ??
+            "Life";
+          const items = await orcaBridge.listBotWork(botName);
+          sendJson(res, 200, items);
+          return;
+        }
+
+        if (pathname === "/api/orca/pinned-chats" && method === "GET") {
+          const vRoot = resolveVaultRootParam(
+            url.searchParams.get("vaultRoot"),
+          );
+          const state = await orcaBridge.listPinnedChats(vRoot);
+          sendJson(res, 200, sanitizeVaultPinsForHttp(state));
+          return;
+        }
+
+        if (pathname === "/api/orca/pinned-chats" && method === "POST") {
+          const body = await readJsonBody(req);
+          const vRoot = resolveVaultRootParam(
+            typeof body.vaultRoot === "string" ? body.vaultRoot : undefined,
+          );
+          const botName =
+            typeof body.botName === "string" && body.botName.trim()
+              ? body.botName.trim()
+              : "Life";
+          const sessionId =
+            typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+          if (!sessionId) {
+            sendJson(res, 400, { error: "sessionId is required" });
+            return;
+          }
+          const title =
+            typeof body.title === "string" && body.title.trim()
+              ? body.title.trim()
+              : undefined;
+          const activate =
+            typeof body.activate === "boolean" ? body.activate : undefined;
+          const state = await orcaBridge.addPinnedChat(vRoot, {
+            botName,
+            sessionId,
+            ...(title ? { title } : {}),
+            ...(activate !== undefined ? { activate } : {}),
+          });
+          sendJson(res, 200, sanitizeVaultPinsForHttp(state));
+          return;
+        }
+
+        if (pathname === "/api/orca/pinned-chats" && method === "DELETE") {
+          const vRoot = resolveVaultRootParam(
+            url.searchParams.get("vaultRoot"),
+          );
+          const botName =
+            url.searchParams.get("bot") ??
+            url.searchParams.get("botName") ??
+            "Life";
+          const sessionId = url.searchParams.get("sessionId")?.trim() ?? "";
+          if (!sessionId) {
+            sendJson(res, 400, { error: "sessionId is required" });
+            return;
+          }
+          const state = await orcaBridge.removePinnedChat(
+            vRoot,
+            botName,
+            sessionId,
+          );
+          sendJson(res, 200, sanitizeVaultPinsForHttp(state));
+          return;
+        }
+
+        if (
+          pathname === "/api/orca/pinned-chats/active" &&
+          (method === "POST" || method === "PUT")
+        ) {
+          const body = await readJsonBody(req);
+          const vRoot = resolveVaultRootParam(
+            typeof body.vaultRoot === "string" ? body.vaultRoot : undefined,
+          );
+          let activeChat: { botName: string; sessionId: string } | null = null;
+          if (
+            body.activeChat &&
+            typeof body.activeChat === "object" &&
+            !Array.isArray(body.activeChat)
+          ) {
+            const ac = body.activeChat as Record<string, unknown>;
+            if (
+              typeof ac.botName === "string" &&
+              ac.botName.trim() &&
+              typeof ac.sessionId === "string" &&
+              ac.sessionId.trim()
+            ) {
+              activeChat = {
+                botName: ac.botName.trim(),
+                sessionId: ac.sessionId.trim(),
+              };
+            }
+          }
+          const state = await orcaBridge.setActivePinnedChat(vRoot, activeChat);
+          sendJson(res, 200, sanitizeVaultPinsForHttp(state));
           return;
         }
 

@@ -9,6 +9,7 @@ import type {
 } from "@shared/terminal";
 import { getTransport } from "../transport";
 import { IS_MAC, matchesShortcut } from "../workbench/shortcuts";
+import { createTerminalKeyEventHandler } from "./keyHandler";
 import {
   getTerminalFontFamily,
   getTerminalTheme,
@@ -185,67 +186,28 @@ export function createTerminalController(
       disposed: false,
     };
 
-    xterm.attachCustomKeyEventHandler((ev) => {
-      if (ev.type !== "keydown") return true;
-
-      // Let toggle-terminal shortcut escape xterm to the app handler
-      const toggleBinding = options.getToggleShortcut();
-      if (toggleBinding && matchesShortcut(ev, toggleBinding)) {
-        return false;
-      }
-
-      // Ctrl+Shift+` creates a new terminal session
-      if (
-        ev.ctrlKey &&
-        ev.shiftKey &&
-        !ev.altKey &&
-        !ev.metaKey &&
-        ev.code === "Backquote"
-      ) {
-        ev.preventDefault();
-        void createSession();
-        return false;
-      }
-
-      // Copy / Paste / Clear shortcuts
-      if (IS_MAC) {
-        if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
-          const lower = ev.key.toLowerCase();
-          if (lower === "c" && xterm.hasSelection()) {
-            void navigator.clipboard.writeText(xterm.getSelection());
-            return false;
-          }
-          if (lower === "v") {
-            void navigator.clipboard.readText().then((text) => {
-              if (text) xterm.paste(text);
-            });
-            return false;
-          }
-          if (lower === "k") {
-            xterm.clear();
-            return false;
-          }
-        }
-      } else {
-        if (ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey) {
-          const lower = ev.key.toLowerCase();
-          if (lower === "c") {
-            if (xterm.hasSelection()) {
-              void navigator.clipboard.writeText(xterm.getSelection());
-            }
-            return false;
-          }
-          if (lower === "v") {
-            void navigator.clipboard.readText().then((text) => {
-              if (text) xterm.paste(text);
-            });
-            return false;
-          }
-        }
-      }
-
-      return true;
-    });
+    xterm.attachCustomKeyEventHandler(
+      createTerminalKeyEventHandler({
+        isMac: IS_MAC,
+        isToggleShortcut: (ev) => {
+          const toggleBinding = options.getToggleShortcut();
+          return Boolean(
+            toggleBinding &&
+            matchesShortcut(ev as unknown as KeyboardEvent, toggleBinding),
+          );
+        },
+        hasSelection: () => xterm.hasSelection(),
+        getSelection: () => xterm.getSelection(),
+        clearSelection: () => xterm.clearSelection(),
+        clearTerminal: () => xterm.clear(),
+        copyText: (text) => {
+          void navigator.clipboard?.writeText(text);
+        },
+        onCreateSession: () => {
+          void createSession();
+        },
+      }),
+    );
 
     xterm.onData((data) => {
       if (runtime.disposed) return;

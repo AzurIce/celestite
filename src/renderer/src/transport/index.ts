@@ -164,6 +164,28 @@ function createNodeFallbackTransport(): CelestiteTransport {
       resolveBot: noop,
       listSessions: async () => [],
       listBotChats: async () => [],
+      listAllBotChats: async () => [],
+      listPinnedChats: async (vaultRoot) => ({
+        vaultRoot,
+        pinnedChats: [],
+        activeChat: null,
+      }),
+      addPinnedChat: async (vaultRoot) => ({
+        vaultRoot,
+        pinnedChats: [],
+        activeChat: null,
+      }),
+      removePinnedChat: async (vaultRoot) => ({
+        vaultRoot,
+        pinnedChats: [],
+        activeChat: null,
+      }),
+      setActivePinnedChat: async (vaultRoot) => ({
+        vaultRoot,
+        pinnedChats: [],
+        activeChat: null,
+      }),
+      listBotWork: async () => [],
       getLastSelectedSession: async () => null,
       setLastSelectedSession: async () => {},
       createSession: noop,

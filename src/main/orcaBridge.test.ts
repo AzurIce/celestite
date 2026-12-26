@@ -15,6 +15,7 @@ const {
   CELESTITE_MCP_TOOL_NAME,
   extractBotChatsFromResponse,
   extractBotTargetFromToolsResponse,
+  extractBotWorkFromResponse,
   extractSessionIdFromLaunchResponse,
   formatMcpBridgeCommand,
   isInternalOrcaMessage,
@@ -898,5 +899,283 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
         bytes: new Uint8Array(20 * 1024 * 1024 + 1),
       }),
     ).rejects.toThrow(/20MB/i);
+  });
+
+  test("per-vault pinnedChats persistence, legacy migration, and unpin without re-migrating", async () => {
+    const dir = await makeTempDir();
+    const sessionsPath = join(dir, "orca-sessions.json");
+    const { writeFile, readFile } = await import("node:fs/promises");
+
+    // Seed legacy orca-sessions.json (version 1 without vaultPins)
+    await writeFile(
+      sessionsPath,
+      JSON.stringify({
+        version: 1,
+        sessions: [
+          {
+            sessionId: "sess-vault-a-1",
+            botName: "Life",
+            vaultRoot: "/vault/A",
+            title: "Vault & notist",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          {
+            sessionId: "sess-vault-b-1",
+            botName: "运营",
+            vaultRoot: "/vault/B",
+            title: "首发视频",
+            createdAt: 1500,
+            updatedAt: 2500,
+          },
+        ],
+        lastSelected: {
+          "Life\0/vault/A": "sess-vault-a-1",
+        },
+      }),
+      "utf8",
+    );
+
+    const service = new OrcaBridgeService({
+      sessionsFilePath: sessionsPath,
+      resolveCliCommand: async () => "orca-ide",
+      runCli: async () => ({ stdout: '{"ok":true}', stderr: "", exitCode: 0 }),
+    });
+
+    // First read migrates Vault A smoothly from lastSelected + sessions
+    const migratedA = await service.listPinnedChats("/vault/A");
+    expect(migratedA.pinnedChats).toHaveLength(1);
+    expect(migratedA.pinnedChats[0]?.botName).toBe("Life");
+    expect(migratedA.pinnedChats[0]?.sessionId).toBe("sess-vault-a-1");
+    expect(migratedA.pinnedChats[0]?.title).toBe("Vault & notist");
+    expect(migratedA.activeChat).toEqual({
+      botName: "Life",
+      sessionId: "sess-vault-a-1",
+    });
+
+    // Adding a second chat from a different bot keeps Vault A isolated from Vault B
+    const afterAdd = await service.addPinnedChat("/vault/A", {
+      botName: "运营",
+      sessionId: "orca_session_id:sess-ops-99",
+      title: "首发视频",
+    });
+    expect(afterAdd.pinnedChats).toHaveLength(2);
+    expect(afterAdd.pinnedChats[1]?.sessionId).toBe("sess-ops-99");
+    expect(afterAdd.activeChat).toEqual({
+      botName: "运营",
+      sessionId: "sess-ops-99",
+    });
+
+    // Set active back to Life
+    const afterSetActive = await service.setActivePinnedChat("/vault/A", {
+      botName: "Life",
+      sessionId: "sess-vault-a-1",
+    });
+    expect(afterSetActive.activeChat).toEqual({
+      botName: "Life",
+      sessionId: "sess-vault-a-1",
+    });
+
+    // Unpinning removes only from pinnedChats and advances activeChat to remaining item
+    const afterUnpin1 = await service.removePinnedChat(
+      "/vault/A",
+      "Life",
+      "sess-vault-a-1",
+    );
+    expect(afterUnpin1.pinnedChats).toHaveLength(1);
+    expect(afterUnpin1.activeChat).toEqual({
+      botName: "运营",
+      sessionId: "sess-ops-99",
+    });
+
+    // Unpinning the last item leaves empty pinnedChats and does NOT re-migrate legacy data
+    const afterUnpin2 = await service.removePinnedChat(
+      "/vault/A",
+      "运营",
+      "sess-ops-99",
+    );
+    expect(afterUnpin2.pinnedChats).toEqual([]);
+    expect(afterUnpin2.activeChat).toBeNull();
+    const rereadA = await service.listPinnedChats("/vault/A");
+    expect(rereadA.pinnedChats).toEqual([]);
+    expect(rereadA.activeChat).toBeNull();
+
+    // Vault B still migrates independently
+    const migratedB = await service.listPinnedChats("/vault/B");
+    expect(migratedB.pinnedChats).toHaveLength(1);
+    expect(migratedB.pinnedChats[0]?.botName).toBe("运营");
+
+    // Brand-new vault C has empty state
+    const brandNewC = await service.listPinnedChats("/vault/C");
+    expect(brandNewC.pinnedChats).toEqual([]);
+    expect(brandNewC.activeChat).toBeNull();
+
+    // Verify stored inside sessionsPath (dataDir), never inside vault folders
+    const persisted = JSON.parse(await readFile(sessionsPath, "utf8")) as {
+      vaultPins: Record<string, unknown>;
+    };
+    expect(Object.keys(persisted.vaultPins)).toContain("/vault/A");
+    expect(Object.keys(persisted.vaultPins)).toContain("/vault/B");
+  });
+
+  test("listAllBotChats fans out across all bots with per-bot fault tolerance", async () => {
+    const dir = await makeTempDir();
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      resolveCliCommand: async () => "orca-ide",
+      runCli: async (_cmd, args) => {
+        if (args[0] === "bot" && args[1] === "list") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                bots: [
+                  { name: "Life", agent: "antigravity" },
+                  { name: "BrokenBot", agent: "pi" },
+                  { name: "运营", agent: "claude" },
+                ],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "bot" && args[1] === "chats") {
+          const botIdx = args.indexOf("--bot");
+          const bot = botIdx >= 0 ? args[botIdx + 1] : "";
+          if (bot === "BrokenBot") {
+            return {
+              stdout: JSON.stringify({
+                ok: false,
+                error: { code: "bot_offline", message: "Bot offline" },
+              }),
+              stderr: "",
+              exitCode: 1,
+            };
+          }
+          if (bot === "Life") {
+            return {
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  chats: [
+                    {
+                      id: "life-home",
+                      title: "Home",
+                      lastActivityAt: 1000,
+                      home: true,
+                      closed: false,
+                    },
+                    {
+                      id: "life-vault",
+                      title: "Vault & notist",
+                      lastActivityAt: 3000,
+                      home: false,
+                      closed: false,
+                      working: true,
+                    },
+                    {
+                      id: "life-closed",
+                      title: "Archived",
+                      lastActivityAt: 5000,
+                      home: false,
+                      closed: true,
+                    },
+                  ],
+                },
+              }),
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          if (bot === "运营") {
+            return {
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  chats: [
+                    {
+                      id: "ops-video",
+                      title: "首发视频",
+                      lastActivityAt: 2000,
+                      home: false,
+                      closed: false,
+                    },
+                  ],
+                },
+              }),
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+        }
+        return { stdout: '{"ok":true}', stderr: "", exitCode: 0 };
+      },
+    });
+
+    const all = await service.listAllBotChats();
+    expect(all.map((c) => `${c.botName}/${c.title}`)).toEqual([
+      "Life/Vault & notist",
+      "运营/首发视频",
+      "Life/Home",
+    ]);
+    expect(all[0]?.isWorking).toBe(true);
+    expect(all[0]?.sessionId).toBe("life-vault");
+    expect(all[2]?.isHome).toBe(true);
+  });
+
+  test("listBotWork & extractBotWorkFromResponse parse items and fail gracefully", async () => {
+    const parsed = extractBotWorkFromResponse(
+      {
+        ok: true,
+        result: {
+          items: [
+            {
+              id: "w-old",
+              title: "Earlier completed job",
+              agent: "antigravity",
+              state: "completed",
+              dispatchId: "ctx_old",
+              workspace: "main",
+              server: null,
+              pr: null,
+              startedAt: 1798260735000,
+              source: { source: "app", title: "craft-helper" },
+            },
+            {
+              id: "w-active",
+              title: "Refactor Orca topbar",
+              agent: "antigravity",
+              state: "working",
+              dispatchId: "ctx_new",
+              workspace: "celestite-orca-pins-and-term-paste",
+              server: null,
+              pr: null,
+              startedAt: 1798261519000,
+              source: { source: "app", title: "Vault & notist" },
+            },
+          ],
+        },
+      },
+      "Life",
+    );
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.id).toBe("w-active");
+    expect(parsed[0]?.botName).toBe("Life");
+    expect(parsed[0]?.workspace).toBe("celestite-orca-pins-and-term-paste");
+    expect(parsed[0]?.source?.title).toBe("Vault & notist");
+    expect(parsed[1]?.state).toBe("completed");
+
+    const dir = await makeTempDir();
+    const failingService = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      resolveCliCommand: async () => "orca-ide",
+      runCli: async () => ({
+        stdout: "",
+        stderr: "connection refused",
+        exitCode: 1,
+      }),
+    });
+    expect(await failingService.listBotWork("Life")).toEqual([]);
   });
 });

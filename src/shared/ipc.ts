@@ -12,13 +12,19 @@ import type {
   McpOpenTabSummary,
   McpRendererContextResponse,
   McpRendererReadBufferResponse,
+  OrcaActiveChatPointer,
+  OrcaAddPinnedChatInput,
+  OrcaAllBotChatItem,
   OrcaBotChatSummary,
   OrcaBotResolution,
   OrcaBotSummary,
+  OrcaBotWorkItem,
+  OrcaBotWorkSource,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaMessageCardSlot,
   OrcaNotistCardRecord,
+  OrcaPinnedChat,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -28,6 +34,7 @@ import type {
   OrcaStatusResult,
   OrcaToolActivity,
   OrcaTurnUpdateEvent,
+  OrcaVaultPinsState,
 } from "./orca";
 import type {
   RemoteAuthMode,
@@ -64,13 +71,19 @@ export type {
   McpOpenTabSummary,
   McpRendererContextResponse,
   McpRendererReadBufferResponse,
+  OrcaActiveChatPointer,
+  OrcaAddPinnedChatInput,
+  OrcaAllBotChatItem,
   OrcaBotChatSummary,
   OrcaBotResolution,
   OrcaBotSummary,
+  OrcaBotWorkItem,
+  OrcaBotWorkSource,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaMessageCardSlot,
   OrcaNotistCardRecord,
+  OrcaPinnedChat,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -80,6 +93,7 @@ export type {
   OrcaStatusResult,
   OrcaToolActivity,
   OrcaTurnUpdateEvent,
+  OrcaVaultPinsState,
   PersistedTerminalLayout,
   RemoteAuthMode,
   RemoteConnectionTestResult,
@@ -184,6 +198,12 @@ export const IPC_CHANNELS = {
   ORCA_RESOLVE_BOT: "orca:resolve-bot",
   ORCA_LIST_SESSIONS: "orca:list-sessions",
   ORCA_LIST_BOT_CHATS: "orca:list-bot-chats",
+  ORCA_LIST_ALL_BOT_CHATS: "orca:list-all-bot-chats",
+  ORCA_LIST_PINNED_CHATS: "orca:list-pinned-chats",
+  ORCA_ADD_PINNED_CHAT: "orca:add-pinned-chat",
+  ORCA_REMOVE_PINNED_CHAT: "orca:remove-pinned-chat",
+  ORCA_SET_ACTIVE_PINNED_CHAT: "orca:set-active-pinned-chat",
+  ORCA_LIST_BOT_WORK: "orca:list-bot-work",
   ORCA_GET_LAST_SESSION: "orca:get-last-session",
   ORCA_SET_LAST_SESSION: "orca:set-last-session",
   ORCA_CREATE_SESSION: "orca:create-session",
@@ -653,6 +673,22 @@ export interface CelestiteApi {
       vaultRoot: string,
     ) => Promise<OrcaSessionRecord[]>;
     listBotChats: (botName: string) => Promise<OrcaBotChatSummary[]>;
+    listAllBotChats: () => Promise<OrcaAllBotChatItem[]>;
+    listPinnedChats: (vaultRoot: string) => Promise<OrcaVaultPinsState>;
+    addPinnedChat: (
+      vaultRoot: string,
+      input: OrcaAddPinnedChatInput,
+    ) => Promise<OrcaVaultPinsState>;
+    removePinnedChat: (
+      vaultRoot: string,
+      botName: string,
+      sessionId: string,
+    ) => Promise<OrcaVaultPinsState>;
+    setActivePinnedChat: (
+      vaultRoot: string,
+      activeChat: OrcaActiveChatPointer | null,
+    ) => Promise<OrcaVaultPinsState>;
+    listBotWork: (botName: string) => Promise<OrcaBotWorkItem[]>;
     getLastSelectedSession: (
       botName: string,
       vaultRoot: string,

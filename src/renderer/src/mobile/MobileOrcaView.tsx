@@ -8,9 +8,11 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type {
-  OrcaBotChatSummary,
+  OrcaAllBotChatItem,
+  OrcaBotSummary,
   OrcaChatMessage,
   OrcaNotistCardRecord,
+  OrcaPinnedChat,
   OrcaToolActivity,
 } from "../../../shared/orca";
 import { ORCA_ATTACHMENT_MIME_TO_EXT } from "../../../shared/orca";
@@ -36,7 +38,6 @@ import {
 import { resolveMessageRenderCards } from "../orca/cards";
 import {
   extractSourceReferences,
-  filterAndSortBotChats,
   formatElapsedDuration,
   formatRelativeTime,
   parseInlineCodePathReference,
@@ -46,11 +47,13 @@ import {
   type ParsedSourceReference,
 } from "../orca/contextBuilder";
 import {
+  filterAndSortAllBotChats,
   getOrcaController,
   isNearBottom,
   shouldSendOnComposerKeyDown,
   type OrcaController,
 } from "../orca/controller";
+import { WorkerStatusStrip } from "../orca/WorkerStatusStrip";
 import {
   parseInlineMarkdownTokens,
   parseMarkdownBlocks,
@@ -799,23 +802,34 @@ function MobileWorkingStatusCard(props: {
   );
 }
 
-function MobileChatPickerSheet(props: {
+function MobilePinnedChatSheet(props: {
   open: boolean;
-  chats: readonly OrcaBotChatSummary[];
-  activeSessionId: string | null;
-  lastSelectedSessionId: string | null;
-  localSessionIds: ReadonlySet<string>;
+  chats: readonly OrcaAllBotChatItem[];
+  bots: readonly OrcaBotSummary[];
+  defaultBot: string;
+  pinnedChats: readonly OrcaPinnedChat[];
+  activeKey: string | null;
   loading: boolean;
   canCreate: boolean;
-  onSelect: (sessionId: string) => void;
-  onCreateNew: () => void;
+  getPinnedTitle: (pin: OrcaPinnedChat) => string;
+  isPinnedWorking: (pin: OrcaPinnedChat) => boolean;
+  onPin: (chat: OrcaAllBotChatItem) => void;
+  onUnpin: (botName: string, sessionId: string) => void;
+  onSelectPinned: (botName: string, sessionId: string) => void;
+  onCreateNew: (botName: string, title?: string) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = createSignal("");
+  const [newBot, setNewBot] = createSignal(props.defaultBot);
+  const [newTitle, setNewTitle] = createSignal("");
   let inputEl: HTMLInputElement | undefined;
 
+  const pinnedKeys = createMemo(
+    () => new Set(props.pinnedChats.map((p) => `${p.botName}\0${p.sessionId}`)),
+  );
+
   const filteredChats = createMemo(() =>
-    filterAndSortBotChats(props.chats, query()),
+    filterAndSortAllBotChats(props.chats, query()),
   );
 
   createEffect(
@@ -823,11 +837,20 @@ function MobileChatPickerSheet(props: {
     (isOpen) => {
       if (!isOpen) {
         setQuery("");
+        setNewTitle("");
         return;
       }
+      setNewBot(props.defaultBot);
       queueMicrotask(() => inputEl?.focus());
     },
   );
+
+  const handleCreate = () => {
+    if (!props.canCreate) return;
+    const title = newTitle().trim() || undefined;
+    props.onCreateNew(newBot(), title);
+    props.onClose();
+  };
 
   return (
     <Show when={props.open}>
@@ -836,11 +859,11 @@ function MobileChatPickerSheet(props: {
         <div
           class="mobile-sheet mobile-orca-picker-sheet"
           role="dialog"
-          aria-label="选择对话会话"
+          aria-label="添加或管理 Vault 会话"
         >
           <div class="mobile-sheet-handle" />
           <div class="mobile-sheet-header">
-            <span class="mobile-sheet-title">切换会话</span>
+            <span class="mobile-sheet-title">添加会话到此 Vault</span>
             <button
               type="button"
               class="mobile-orca-sheet-close"
@@ -858,84 +881,176 @@ function MobileChatPickerSheet(props: {
               }}
               type="text"
               class="mobile-orca-sheet-input"
-              placeholder="搜索会话标题或内容…"
+              placeholder="搜索所有 Bot 的会话…"
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
           </div>
 
           <Show when={props.canCreate}>
-            <button
-              type="button"
-              class="mobile-orca-sheet-new"
-              onClick={() => {
-                props.onClose();
-                props.onCreateNew();
-              }}
-            >
-              <PlusIcon size={14} />
-              <span>新建对话</span>
-            </button>
+            <div class="mobile-orca-new-row">
+              <select
+                class="orca-select mobile-orca-new-bot"
+                aria-label="选择 Bot"
+                value={newBot()}
+                onChange={(e) => setNewBot(e.currentTarget.value)}
+              >
+                <For each={props.bots}>
+                  {(bot) => <option value={bot.name}>{bot.name}</option>}
+                </For>
+              </select>
+              <input
+                type="text"
+                class="mobile-orca-new-title"
+                placeholder="新会话标题（可选）"
+                value={newTitle()}
+                onInput={(e) => setNewTitle(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleCreate();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class="mobile-orca-new-submit"
+                onClick={handleCreate}
+              >
+                新建
+              </button>
+            </div>
           </Show>
 
           <div class="mobile-sheet-body mobile-orca-sheet-list">
+            <Show when={!query().trim() && props.pinnedChats.length > 0}>
+              <div class="mobile-orca-sheet-section-label">已固定</div>
+              <For each={props.pinnedChats}>
+                {(pin) => {
+                  const key = () => `${pin.botName}\0${pin.sessionId}`;
+                  const isActive = () => key() === props.activeKey;
+                  const title = () => props.getPinnedTitle(pin);
+                  const working = () => props.isPinnedWorking(pin);
+                  return (
+                    <div
+                      class={{
+                        "mobile-orca-pinned-row": true,
+                        "is-selected": isActive(),
+                      }}
+                    >
+                      <button
+                        type="button"
+                        class="mobile-orca-pinned-main"
+                        onClick={() => {
+                          props.onSelectPinned(pin.botName, pin.sessionId);
+                          props.onClose();
+                        }}
+                      >
+                        <Show when={working()}>
+                          <span class="orca-toolbar-pulse" aria-hidden="true" />
+                        </Show>
+                        <span class="mobile-orca-row-bot">{pin.botName}</span>
+                        <span class="orca-pin-sep">/</span>
+                        <span class="mobile-orca-chat-row-title">
+                          {title()}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="mobile-orca-unpin-btn"
+                        onClick={() =>
+                          props.onUnpin(pin.botName, pin.sessionId)
+                        }
+                      >
+                        移出
+                      </button>
+                    </div>
+                  );
+                }}
+              </For>
+              <div class="mobile-orca-sheet-section-label">全部 Bot 会话</div>
+            </Show>
+
             <Show
               when={filteredChats().length > 0}
               fallback={
                 <div class="mobile-sheet-empty">
                   {props.loading
-                    ? "正在加载会话列表…"
+                    ? "正在拉取全部 Bot 会话…"
                     : query().trim()
                       ? "没有匹配的会话"
-                      : "暂无历史会话"}
+                      : "暂无可用会话"}
                 </div>
               }
             >
               <For each={filteredChats()}>
                 {(chat) => {
-                  const isActive = () => chat.id === props.activeSessionId;
-                  const isLast = () =>
-                    chat.id === props.lastSelectedSessionId && !isActive();
-                  const isLocal = () => props.localSessionIds.has(chat.id);
+                  const key = () => `${chat.botName}\0${chat.sessionId}`;
+                  const isPinned = () => pinnedKeys().has(key());
+                  const isActive = () => key() === props.activeKey;
                   const preview = createMemo(() =>
                     stripProtocolFromPreview(chat.lastSaid || chat.lastAsked),
                   );
                   const timeLabel = createMemo(() =>
-                    formatRelativeTime(chat.lastActivityAt),
+                    formatRelativeTime(chat.updatedAt),
                   );
 
                   return (
-                    <button
-                      type="button"
+                    <div
                       class={{
                         "mobile-orca-chat-row": true,
                         "is-selected": isActive(),
                       }}
                       onClick={() => {
-                        props.onSelect(chat.id);
+                        if (isPinned()) {
+                          props.onSelectPinned(chat.botName, chat.sessionId);
+                        } else {
+                          props.onPin(chat);
+                        }
                         props.onClose();
                       }}
                     >
                       <div class="mobile-orca-chat-row-top">
-                        <span class="mobile-orca-chat-row-title">
-                          {chat.title}
+                        <span class="mobile-orca-row-label">
+                          <Show when={chat.isWorking}>
+                            <span
+                              class="orca-toolbar-pulse"
+                              aria-hidden="true"
+                            />
+                          </Show>
+                          <span class="mobile-orca-row-bot">
+                            {chat.botName}
+                          </span>
+                          <span class="orca-pin-sep">/</span>
+                          <span class="mobile-orca-chat-row-title">
+                            {chat.title}
+                          </span>
                         </span>
                         <span class="mobile-orca-chat-row-meta">
-                          <Show when={chat.home}>
+                          <Show when={chat.isHome}>
                             <span class="orca-chat-pill">Home</span>
-                          </Show>
-                          <Show when={isLast()}>
-                            <span class="orca-chat-pill">Last</span>
-                          </Show>
-                          <Show when={isLocal() && !chat.home && !isLast()}>
-                            <span class="orca-chat-pill">Vault</span>
                           </Show>
                           <Show when={timeLabel()}>
                             {(t) => <span class="orca-chat-time">{t()}</span>}
                           </Show>
-                          <Show when={isActive()}>
-                            <CheckIcon size={12} />
-                          </Show>
+                          <button
+                            type="button"
+                            class={{
+                              "mobile-orca-pin-toggle": true,
+                              "is-pinned": isPinned(),
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isPinned()) {
+                                props.onUnpin(chat.botName, chat.sessionId);
+                              } else {
+                                props.onPin(chat);
+                                props.onClose();
+                              }
+                            }}
+                          >
+                            {isPinned() ? "已固定" : "+ 固定"}
+                          </button>
                         </span>
                       </div>
                       <Show when={preview()}>
@@ -943,7 +1058,7 @@ function MobileChatPickerSheet(props: {
                           <div class="mobile-orca-chat-row-preview">{p()}</div>
                         )}
                       </Show>
-                    </button>
+                    </div>
                   );
                 }}
               </For>
@@ -1064,13 +1179,15 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
     return [{ name: controller.selectedBot() }];
   });
 
-  const activeChat = createMemo(() =>
-    controller.botChats().find((c) => c.id === controller.activeSessionId()),
-  );
+  const activePinKey = createMemo(() => {
+    const sid = controller.activeSessionId();
+    return sid ? `${controller.selectedBot()}\0${sid}` : null;
+  });
 
-  const localSessionIds = createMemo(
-    () => new Set(controller.sessions().map((s) => s.sessionId)),
-  );
+  const openAddSheet = () => {
+    setPickerOpen(true);
+    void controller.refreshAllBotChats();
+  };
 
   const resolvedCards = createMemo(() =>
     resolveMessageRenderCards({
@@ -1228,66 +1345,89 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
   return (
     <div class="mobile-orca-view">
       <header class="mobile-orca-topbar">
-        <select
-          class="orca-select mobile-orca-bot-select"
-          aria-label="选择 Orca Bot"
-          value={controller.selectedBot()}
-          disabled={!isRunning()}
-          onChange={(e) => void controller.selectBot(e.currentTarget.value)}
+        <div
+          class="mobile-orca-pins-scroll"
+          role="tablist"
+          aria-label="已固定会话"
         >
-          <For each={botOptions()}>
-            {(bot) => <option value={bot.name}>{bot.name}</option>}
-          </For>
-        </select>
-
-        <button
-          type="button"
-          class="mobile-orca-session-btn"
-          disabled={!isRunning()}
-          aria-haspopup="dialog"
-          aria-expanded={pickerOpen() ? "true" : "false"}
-          title={activeChat()?.title ?? "选择会话"}
-          onClick={() => {
-            setPickerOpen(true);
-            void controller.refreshBotChats();
-          }}
-        >
-          <Show when={controller.working()}>
-            <span class="orca-toolbar-pulse" aria-hidden="true" />
+          <Show
+            when={controller.pinnedChats().length > 0}
+            fallback={
+              <button
+                type="button"
+                class="mobile-orca-pin-pill is-placeholder"
+                disabled={!isRunning()}
+                onClick={openAddSheet}
+              >
+                <PlusIcon size={12} />
+                <span>添加会话</span>
+              </button>
+            }
+          >
+            <For each={controller.pinnedChats()}>
+              {(pin) => {
+                const isActive = () =>
+                  pin.botName === controller.selectedBot() &&
+                  pin.sessionId === controller.activeSessionId();
+                const title = () => controller.getPinnedChatTitle(pin);
+                const isWorking = () => controller.isPinnedChatWorking(pin);
+                return (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive() ? "true" : "false"}
+                    class={{
+                      "mobile-orca-pin-pill": true,
+                      "is-active": isActive(),
+                      "is-working": isWorking(),
+                    }}
+                    title={`${pin.botName} / ${title()}`}
+                    onClick={() =>
+                      void controller.selectPinnedChat(
+                        pin.botName,
+                        pin.sessionId,
+                      )
+                    }
+                  >
+                    <Show when={isWorking()}>
+                      <span class="mobile-orca-pin-pulse" aria-hidden="true" />
+                    </Show>
+                    <span class="mobile-orca-pin-bot">{pin.botName}</span>
+                    <span class="mobile-orca-pin-sep">/</span>
+                    <span class="mobile-orca-pin-title">{title()}</span>
+                  </button>
+                );
+              }}
+            </For>
           </Show>
-          <span class="mobile-orca-session-title">
-            {activeChat()?.title ?? "新对话"}
-          </span>
-          <Show when={activeChat()?.home}>
-            <span class="orca-chat-pill">Home</span>
-          </Show>
-          <ChevronDownIcon size={12} />
-        </button>
+        </div>
 
-        <button
-          type="button"
-          class="mobile-orca-icon-btn"
-          aria-label="新建对话"
-          title="新建对话"
-          disabled={!isRunning() || !props.vaultRoot}
-          onClick={() => void controller.createNewSession()}
-        >
-          <PlusIcon size={15} />
-        </button>
+        <div class="mobile-orca-topbar-actions">
+          <button
+            type="button"
+            class="mobile-orca-icon-btn"
+            aria-label="添加或管理会话"
+            title="添加或管理会话"
+            disabled={!isRunning()}
+            onClick={openAddSheet}
+          >
+            <PlusIcon size={15} />
+          </button>
 
-        <button
-          type="button"
-          class={{
-            "mobile-orca-icon-btn": true,
-            "is-refreshing": controller.refreshing(),
-          }}
-          aria-label="刷新对话"
-          title="刷新对话"
-          disabled={controller.checkingStatus() || controller.refreshing()}
-          onClick={() => void controller.refreshActiveSession()}
-        >
-          <ResetIcon size={14} />
-        </button>
+          <button
+            type="button"
+            class={{
+              "mobile-orca-icon-btn": true,
+              "is-refreshing": controller.refreshing(),
+            }}
+            aria-label="刷新对话"
+            title="刷新对话"
+            disabled={controller.checkingStatus() || controller.refreshing()}
+            onClick={() => void controller.refreshActiveSession()}
+          >
+            <ResetIcon size={14} />
+          </button>
+        </div>
       </header>
 
       <Show when={controller.error()}>
@@ -1348,16 +1488,41 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
           <Show
             when={controller.messages().length > 0 || controller.working()}
             fallback={
-              <div class="orca-empty mobile-orca-empty">
-                <div class="orca-empty-title">
-                  {controller.loadingMessages()
-                    ? "正在加载对话记录…"
-                    : `与 ${controller.selectedBot()} 对话`}
+              <Show
+                when={
+                  controller.pinnedChats().length === 0 &&
+                  !controller.activeSessionId() &&
+                  !controller.loadingChats()
+                }
+                fallback={
+                  <div class="orca-empty mobile-orca-empty">
+                    <div class="orca-empty-title">
+                      {controller.loadingMessages() || controller.loadingChats()
+                        ? "正在加载对话记录…"
+                        : `与 ${controller.selectedBot()} 对话`}
+                    </div>
+                    <div>
+                      在阅读页划选文字或使用「选块」即可带精确源码行号提问，也可以直接在此发送文字或图片。
+                    </div>
+                  </div>
+                }
+              >
+                <div class="orca-empty mobile-orca-empty orca-pins-empty">
+                  <div class="orca-empty-title">添加会话到此 Vault</div>
+                  <div class="orca-pins-empty-desc">
+                    将常用的多个 Bot
+                    会话固定到顶栏，随时一键切换并携带当前阅读上下文提问。
+                  </div>
+                  <button
+                    type="button"
+                    class="orca-btn is-primary orca-pins-empty-btn"
+                    onClick={openAddSheet}
+                  >
+                    <PlusIcon size={14} />
+                    <span>添加会话</span>
+                  </button>
                 </div>
-                <div>
-                  在阅读页划选文字或使用「选块」即可带精确源码行号提问，也可以直接在此发送文字或图片。
-                </div>
-              </div>
+              </Show>
             }
           >
             <For each={controller.messages()}>
@@ -1438,6 +1603,12 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
               </For>
             </div>
           </Show>
+
+          <WorkerStatusStrip
+            active={controller.activeChatWorkers().active}
+            recent={controller.activeChatWorkers().recent}
+            compact={true}
+          />
 
           <Show
             when={
@@ -1587,16 +1758,34 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
         </div>
       </Show>
 
-      <MobileChatPickerSheet
+      <MobilePinnedChatSheet
         open={pickerOpen()}
-        chats={controller.botChats()}
-        activeSessionId={controller.activeSessionId()}
-        lastSelectedSessionId={controller.lastSelectedSessionId()}
-        localSessionIds={localSessionIds()}
-        loading={controller.loadingChats()}
+        chats={controller.allBotChats()}
+        bots={botOptions()}
+        defaultBot={controller.selectedBot()}
+        pinnedChats={controller.pinnedChats()}
+        activeKey={activePinKey()}
+        loading={controller.loadingAllBotChats()}
         canCreate={Boolean(props.vaultRoot)}
-        onSelect={(sid) => void controller.selectSession(sid)}
-        onCreateNew={() => void controller.createNewSession()}
+        getPinnedTitle={(pin) => controller.getPinnedChatTitle(pin)}
+        isPinnedWorking={(pin) => controller.isPinnedChatWorking(pin)}
+        onPin={(chat) =>
+          void controller.pinChat({
+            botName: chat.botName,
+            sessionId: chat.sessionId,
+            title: chat.title,
+            activate: true,
+          })
+        }
+        onUnpin={(botName, sessionId) =>
+          void controller.unpinChat(botName, sessionId)
+        }
+        onSelectPinned={(botName, sessionId) =>
+          void controller.selectPinnedChat(botName, sessionId)
+        }
+        onCreateNew={(botName, title) =>
+          void controller.createAndPinSession(botName, title)
+        }
         onClose={() => setPickerOpen(false)}
       />
 

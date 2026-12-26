@@ -29,8 +29,12 @@ import type {
   LspServerStatus,
 } from "../../../shared/lsp";
 import type {
+  OrcaActiveChatPointer,
+  OrcaAddPinnedChatInput,
+  OrcaAllBotChatItem,
   OrcaBotChatSummary,
   OrcaBotResolution,
+  OrcaBotWorkItem,
   OrcaNotistCardRecord,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
@@ -40,6 +44,7 @@ import type {
   OrcaSessionRecord,
   OrcaStatusResult,
   OrcaTurnUpdateEvent,
+  OrcaVaultPinsState,
 } from "../../../shared/orca";
 import type {
   RemoteFileConflictResponse,
@@ -1315,6 +1320,54 @@ export function createHttpWsTransport(
       listBotChats: (botName: string) =>
         requestJson<OrcaBotChatSummary[]>(
           `/api/orca/bot-chats?bot=${encodeURIComponent(botName)}`,
+        ),
+      listAllBotChats: () =>
+        requestJson<OrcaAllBotChatItem[]>("/api/orca/all-bot-chats"),
+      listPinnedChats: (vaultRoot: string) => {
+        const qs = vaultRoot
+          ? `?vaultRoot=${encodeURIComponent(vaultRoot)}`
+          : "";
+        return requestJson<OrcaVaultPinsState>(`/api/orca/pinned-chats${qs}`);
+      },
+      addPinnedChat: (vaultRoot: string, input: OrcaAddPinnedChatInput) =>
+        requestJson<OrcaVaultPinsState>("/api/orca/pinned-chats", {
+          method: "POST",
+          body: JSON.stringify({
+            vaultRoot,
+            botName: input.botName,
+            sessionId: input.sessionId,
+            ...(input.title ? { title: input.title } : {}),
+            ...(input.activate !== undefined
+              ? { activate: input.activate }
+              : {}),
+          }),
+        }),
+      removePinnedChat: (
+        vaultRoot: string,
+        botName: string,
+        sessionId: string,
+      ) => {
+        const params = new URLSearchParams({
+          bot: botName,
+          sessionId,
+        });
+        if (vaultRoot) params.set("vaultRoot", vaultRoot);
+        return requestJson<OrcaVaultPinsState>(
+          `/api/orca/pinned-chats?${params.toString()}`,
+          { method: "DELETE" },
+        );
+      },
+      setActivePinnedChat: (
+        vaultRoot: string,
+        activeChat: OrcaActiveChatPointer | null,
+      ) =>
+        requestJson<OrcaVaultPinsState>("/api/orca/pinned-chats/active", {
+          method: "POST",
+          body: JSON.stringify({ vaultRoot, activeChat }),
+        }),
+      listBotWork: (botName: string) =>
+        requestJson<OrcaBotWorkItem[]>(
+          `/api/orca/work?bot=${encodeURIComponent(botName)}`,
         ),
       getLastSelectedSession: async (botName: string, vaultRoot: string) => {
         const params = new URLSearchParams({ bot: botName });

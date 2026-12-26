@@ -1,12 +1,17 @@
 import { createSignal } from "solid-js";
 import type {
   ActiveEditorSnapshot,
+  OrcaActiveChatPointer,
+  OrcaAddPinnedChatInput,
+  OrcaAllBotChatItem,
   OrcaBotChatSummary,
   OrcaBotResolution,
+  OrcaBotWorkItem,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
   OrcaMessageCardSlot,
   OrcaNotistCardRecord,
+  OrcaPinnedChat,
   OrcaReadSessionResult,
   OrcaSaveAttachmentInput,
   OrcaSavedAttachment,
@@ -16,6 +21,7 @@ import type {
   OrcaStatusResult,
   OrcaToolActivity,
   OrcaTurnUpdateEvent,
+  OrcaVaultPinsState,
 } from "@shared/orca";
 import {
   buildAttachedImagesBlock,
@@ -44,6 +50,22 @@ export interface OrcaBridgeApi {
     vaultRoot: string,
   ) => Promise<OrcaSessionRecord[]>;
   listBotChats?: (botName: string) => Promise<OrcaBotChatSummary[]>;
+  listAllBotChats?: () => Promise<OrcaAllBotChatItem[]>;
+  listPinnedChats?: (vaultRoot: string) => Promise<OrcaVaultPinsState>;
+  addPinnedChat?: (
+    vaultRoot: string,
+    input: OrcaAddPinnedChatInput,
+  ) => Promise<OrcaVaultPinsState>;
+  removePinnedChat?: (
+    vaultRoot: string,
+    botName: string,
+    sessionId: string,
+  ) => Promise<OrcaVaultPinsState>;
+  setActivePinnedChat?: (
+    vaultRoot: string,
+    activeChat: OrcaActiveChatPointer | null,
+  ) => Promise<OrcaVaultPinsState>;
+  listBotWork?: (botName: string) => Promise<OrcaBotWorkItem[]>;
   getLastSelectedSession?: (
     botName: string,
     vaultRoot: string,
@@ -90,6 +112,8 @@ export interface CreateOrcaControllerOptions {
   api?: () => OrcaBridgeApi | undefined;
   fastPollIntervalMs?: number;
   idlePollIntervalMs?: number;
+  workActivePollIntervalMs?: number;
+  workIdlePollIntervalMs?: number;
   mcpNoticeAutoDismissMs?: number;
   focusSyncDebounceMs?: number;
 }
@@ -99,6 +123,9 @@ export type OrcaWorkingSource = "idle" | "local" | "background";
 const DEFAULT_READ_LIMIT = 100;
 const DEFAULT_FAST_POLL_MS = 700;
 const DEFAULT_IDLE_POLL_MS = 4_500;
+const DEFAULT_WORK_ACTIVE_POLL_MS = 4_000;
+const DEFAULT_WORK_IDLE_POLL_MS = 15_000;
+const RECENT_TURN_FAST_WORK_WINDOW_MS = 15_000;
 const DEFAULT_MCP_NOTICE_MS = 4_000;
 const DEFAULT_FOCUS_SYNC_DEBOUNCE_MS = 300;
 
@@ -113,6 +140,115 @@ export function isWorkingState(state: string | undefined): boolean {
     lower === "starting" ||
     lower === "thinking"
   );
+}
+
+export function isWorkingWorkState(state: string | undefined): boolean {
+  if (!state) return false;
+  const lower = state.trim().toLowerCase();
+  return (
+    lower === "working" ||
+    lower === "running" ||
+    lower === "busy" ||
+    lower === "queued" ||
+    lower === "starting" ||
+    lower === "pending" ||
+    lower === "in_progress"
+  );
+}
+
+export interface MatchedChatWorkers {
+  active: OrcaBotWorkItem[];
+  recent: OrcaBotWorkItem[];
+}
+
+export function matchWorkersForChat(
+  items: readonly OrcaBotWorkItem[],
+  chat: {
+    chatTitle?: string | null;
+    isHome?: boolean;
+    nowMs?: number;
+    recentWindowMs?: number;
+  },
+): MatchedChatWorkers {
+  const targetTitle = (chat.chatTitle ?? "").trim().toLowerCase();
+  const isHome = Boolean(chat.isHome);
+  if (!targetTitle && !isHome) {
+    return { active: [], recent: [] };
+  }
+
+  const active: OrcaBotWorkItem[] = [];
+  const recent: OrcaBotWorkItem[] = [];
+  const nowMs = chat.nowMs ?? Date.now();
+  const recentWindowMs = chat.recentWindowMs;
+
+  for (const item of items) {
+    const srcTitle = (item.source?.title ?? "").trim().toLowerCase();
+    const srcKind = (item.source?.source ?? "").trim().toLowerCase();
+    const matched =
+      (targetTitle.length > 0 && srcTitle === targetTitle) ||
+      (isHome && (srcTitle === "home" || (!srcTitle && srcKind === "home")));
+    if (!matched) continue;
+
+    if (isWorkingWorkState(item.state)) {
+      active.push(item);
+    } else if (
+      recentWindowMs === undefined ||
+      (item.startedAt > 0 && nowMs - item.startedAt <= recentWindowMs)
+    ) {
+      recent.push(item);
+    }
+  }
+
+  const byStartedDesc = (a: OrcaBotWorkItem, b: OrcaBotWorkItem) => {
+    if (b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+    return a.id.localeCompare(b.id);
+  };
+  active.sort(byStartedDesc);
+  recent.sort(byStartedDesc);
+  return { active, recent };
+}
+
+export function filterAndSortAllBotChats(
+  chats: readonly OrcaAllBotChatItem[],
+  query: string,
+): OrcaAllBotChatItem[] {
+  const q = query.trim().toLowerCase();
+  const list = chats.filter((chat) => {
+    if (chat.closed) return false;
+    if (!q) return true;
+    const composite = `${chat.botName} / ${chat.title}`.toLowerCase();
+    return (
+      composite.includes(q) ||
+      chat.botName.toLowerCase().includes(q) ||
+      chat.title.toLowerCase().includes(q) ||
+      (chat.lastSaid ?? "").toLowerCase().includes(q) ||
+      (chat.lastAsked ?? "").toLowerCase().includes(q)
+    );
+  });
+
+  const score = (chat: OrcaAllBotChatItem): number => {
+    if (!q) return 0;
+    const bot = chat.botName.toLowerCase();
+    const title = chat.title.toLowerCase();
+    const composite = `${bot}/${title}`;
+    if (title === q || composite === q) return 0;
+    if (title.startsWith(q) || bot.startsWith(q)) return 1;
+    if (title.includes(q) || bot.includes(q)) return 2;
+    return 3;
+  };
+
+  return [...list].sort((a, b) => {
+    if (q) {
+      const sa = score(a);
+      const sb = score(b);
+      if (sa !== sb) return sa - sb;
+    }
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
+    const botCmp = a.botName.localeCompare(b.botName);
+    if (botCmp !== 0) return botCmp;
+    return a.title.localeCompare(b.title);
+  });
 }
 
 /**
@@ -373,6 +509,10 @@ export function createOrcaController(
     });
   const fastPollIntervalMs = options.fastPollIntervalMs ?? DEFAULT_FAST_POLL_MS;
   const idlePollIntervalMs = options.idlePollIntervalMs ?? DEFAULT_IDLE_POLL_MS;
+  const workActivePollIntervalMs =
+    options.workActivePollIntervalMs ?? DEFAULT_WORK_ACTIVE_POLL_MS;
+  const workIdlePollIntervalMs =
+    options.workIdlePollIntervalMs ?? DEFAULT_WORK_IDLE_POLL_MS;
   const mcpNoticeAutoDismissMs =
     options.mcpNoticeAutoDismissMs ?? DEFAULT_MCP_NOTICE_MS;
   const focusSyncDebounceMs =
@@ -389,6 +529,15 @@ export function createOrcaController(
   const [vaultRoot, setVaultRootSignal] = createSignal<string | null>(null);
   const [sessions, setSessions] = createSignal<OrcaSessionRecord[]>([]);
   const [botChats, setBotChats] = createSignal<OrcaBotChatSummary[]>([]);
+  const [pinnedChats, setPinnedChats] = createSignal<OrcaPinnedChat[]>([]);
+  const [allBotChats, setAllBotChats] = createSignal<OrcaAllBotChatItem[]>([]);
+  const [loadingAllBotChats, setLoadingAllBotChats] = createSignal(false);
+  const [botWorkByBot, setBotWorkByBot] = createSignal<
+    Record<string, OrcaBotWorkItem[]>
+  >({});
+  const [workingSessionIds, setWorkingSessionIds] = createSignal<
+    ReadonlySet<string>
+  >(new Set());
   const [loadingChats, setLoadingChats] = createSignal(false);
   const [lastSelectedSessionId, setLastSelectedSessionId] = createSignal<
     string | null
@@ -439,6 +588,10 @@ export function createOrcaController(
       : document.visibilityState !== "hidden";
   let localWaitActive = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let workPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let workPollInflight: Promise<void> | null = null;
+  let lastTurnFinishedAt = 0;
+  let prevActiveChatRunningWorkerIds = new Set<string>();
   let inflightSync: Promise<void> | null = null;
   let inflightSyncKey: string | null = null;
   let lastFocusSyncAt = 0;
@@ -484,6 +637,145 @@ export function createOrcaController(
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+  };
+
+  const clearWorkPollTimer = () => {
+    if (workPollTimer) {
+      clearTimeout(workPollTimer);
+      workPollTimer = null;
+    }
+  };
+
+  const setSessionWorkingFlag = (sessionId: string, isWorking: boolean) => {
+    setWorkingSessionIds((prev) => {
+      const has = prev.has(sessionId);
+      if (has === isWorking) return prev;
+      const next = new Set(prev);
+      if (isWorking) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
+  };
+
+  const getPinnedChatTitle = (pin: {
+    botName: string;
+    sessionId: string;
+    title?: string;
+  }): string => {
+    const fromAll = allBotChats().find(
+      (c) => c.botName === pin.botName && c.sessionId === pin.sessionId,
+    );
+    if (fromAll?.title) return fromAll.title;
+    if (pin.botName === selectedBot()) {
+      const fromCurrent = botChats().find((c) => c.id === pin.sessionId);
+      if (fromCurrent?.title) return fromCurrent.title;
+    }
+    const fromLocal = sessions().find(
+      (s) => s.botName === pin.botName && s.sessionId === pin.sessionId,
+    );
+    if (fromLocal?.title) return fromLocal.title;
+    if (pin.title?.trim()) return pin.title.trim();
+    return `Chat ${pin.sessionId.slice(0, 8)}`;
+  };
+
+  const isPinnedChatHome = (pin: {
+    botName: string;
+    sessionId: string;
+    title?: string;
+  }): boolean => {
+    const fromAll = allBotChats().find(
+      (c) => c.botName === pin.botName && c.sessionId === pin.sessionId,
+    );
+    if (fromAll) return fromAll.isHome;
+    if (pin.botName === selectedBot()) {
+      const fromCurrent = botChats().find((c) => c.id === pin.sessionId);
+      if (fromCurrent) return fromCurrent.home;
+    }
+    return getPinnedChatTitle(pin).trim().toLowerCase() === "home";
+  };
+
+  const activeChatTitle = (): string | null => {
+    const sid = activeSessionId();
+    if (!sid) return null;
+    const bot = selectedBot();
+    const pin = pinnedChats().find(
+      (p) => p.botName === bot && p.sessionId === sid,
+    );
+    if (pin) return getPinnedChatTitle(pin);
+    const fromAll = allBotChats().find(
+      (c) => c.botName === bot && c.sessionId === sid,
+    );
+    if (fromAll?.title) return fromAll.title;
+    const fromCurrent = botChats().find((c) => c.id === sid);
+    if (fromCurrent?.title) return fromCurrent.title;
+    const fromLocal = sessions().find((s) => s.sessionId === sid);
+    return fromLocal?.title ?? null;
+  };
+
+  const activeChatIsHome = (): boolean => {
+    const sid = activeSessionId();
+    if (!sid) return false;
+    const bot = selectedBot();
+    const pin = pinnedChats().find(
+      (p) => p.botName === bot && p.sessionId === sid,
+    );
+    if (pin) return isPinnedChatHome(pin);
+    const fromAll = allBotChats().find(
+      (c) => c.botName === bot && c.sessionId === sid,
+    );
+    if (fromAll) return fromAll.isHome;
+    const fromCurrent = botChats().find((c) => c.id === sid);
+    if (fromCurrent) return fromCurrent.home;
+    return (activeChatTitle() ?? "").trim().toLowerCase() === "home";
+  };
+
+  const getWorkersForPinnedChat = (pin: {
+    botName: string;
+    sessionId: string;
+    title?: string;
+  }): MatchedChatWorkers => {
+    const items = botWorkByBot()[pin.botName] ?? [];
+    if (items.length === 0) return { active: [], recent: [] };
+    return matchWorkersForChat(items, {
+      chatTitle: getPinnedChatTitle(pin),
+      isHome: isPinnedChatHome(pin),
+    });
+  };
+
+  const activeChatWorkers = (): MatchedChatWorkers => {
+    const sid = activeSessionId();
+    if (!sid) return { active: [], recent: [] };
+    const bot = selectedBot();
+    const items = botWorkByBot()[bot] ?? [];
+    if (items.length === 0) return { active: [], recent: [] };
+    return matchWorkersForChat(items, {
+      chatTitle: activeChatTitle(),
+      isHome: activeChatIsHome(),
+    });
+  };
+
+  const isPinnedChatWorking = (pin: {
+    botName: string;
+    sessionId: string;
+    title?: string;
+  }): boolean => {
+    if (
+      pin.sessionId === activeSessionId() &&
+      pin.botName === selectedBot() &&
+      working()
+    ) {
+      return true;
+    }
+    if (workingSessionIds().has(pin.sessionId)) {
+      return true;
+    }
+    return getWorkersForPinnedChat(pin).active.length > 0;
+  };
+
+  const hasAnyWorkingChat = (): boolean => {
+    if (working()) return true;
+    if (activeChatWorkers().active.length > 0) return true;
+    return pinnedChats().some((pin) => isPinnedChatWorking(pin));
   };
 
   const setWorkingWithTimer = (nextWorking: boolean, forceReset = false) => {
@@ -620,6 +912,7 @@ export function createOrcaController(
     fromLocalTurn: boolean,
   ) => {
     const nextWorking = isWorkingState(res.state);
+    setSessionWorkingFlag(res.sessionId, nextWorking);
     applyMessagesReconciled(res.messages, {
       preserveOptimistic: nextWorking && (fromLocalTurn || localWaitActive),
     });
@@ -646,6 +939,104 @@ export function createOrcaController(
       pollTimer = null;
       void syncActiveSession({ silent: true });
     }, delay);
+  };
+
+  const canWorkPoll = (): boolean =>
+    !disposed &&
+    viewActive &&
+    pageVisible &&
+    Boolean(status()?.running) &&
+    Boolean(getApi()?.listBotWork);
+
+  const scheduleWorkPoll = () => {
+    clearWorkPollTimer();
+    if (!canWorkPoll()) return;
+    const hasRunningWorkers =
+      activeChatWorkers().active.length > 0 ||
+      pinnedChats().some(
+        (pin) => getWorkersForPinnedChat(pin).active.length > 0,
+      );
+    const recentlyFinishedTurn =
+      lastTurnFinishedAt > 0 &&
+      Date.now() - lastTurnFinishedAt < RECENT_TURN_FAST_WORK_WINDOW_MS;
+    const delay =
+      hasRunningWorkers || recentlyFinishedTurn
+        ? workActivePollIntervalMs
+        : workIdlePollIntervalMs;
+    workPollTimer = setTimeout(() => {
+      workPollTimer = null;
+      void refreshBotWork();
+    }, delay);
+  };
+
+  const refreshBotWork = async (explicitBots?: readonly string[]) => {
+    const api = getApi();
+    if (!api?.listBotWork || disposed || !status()?.running) return;
+    if (workPollInflight && !explicitBots) return workPollInflight;
+
+    const botSet = new Set<string>();
+    if (explicitBots && explicitBots.length > 0) {
+      for (const b of explicitBots) {
+        if (b.trim()) botSet.add(b.trim());
+      }
+    } else {
+      for (const pin of pinnedChats()) {
+        if (pin.botName.trim()) botSet.add(pin.botName.trim());
+      }
+      if (selectedBot().trim()) botSet.add(selectedBot().trim());
+    }
+    const botsToFetch = Array.from(botSet);
+    if (botsToFetch.length === 0) return;
+
+    const run = (async () => {
+      try {
+        const results = await Promise.allSettled(
+          botsToFetch.map(async (bot) => ({
+            bot,
+            items: await api.listBotWork!(bot),
+          })),
+        );
+        if (disposed) return;
+
+        const nextMap: Record<string, OrcaBotWorkItem[]> = {
+          ...botWorkByBot(),
+        };
+        let changed = false;
+        for (const outcome of results) {
+          if (outcome.status === "fulfilled") {
+            nextMap[outcome.value.bot] = outcome.value.items;
+            changed = true;
+          }
+        }
+        if (changed) {
+          setBotWorkByBot(nextMap);
+          const nowRunning = new Set(
+            activeChatWorkers().active.map((w) => w.id),
+          );
+          let completedWorkerDetected = false;
+          for (const prevId of prevActiveChatRunningWorkerIds) {
+            if (!nowRunning.has(prevId)) {
+              completedWorkerDetected = true;
+              break;
+            }
+          }
+          prevActiveChatRunningWorkerIds = nowRunning;
+          if (completedWorkerDetected && activeSessionId()) {
+            void syncActiveSession({ silent: true });
+          }
+        }
+      } finally {
+        if (!explicitBots) {
+          workPollInflight = null;
+        }
+        scheduleWorkPoll();
+      }
+    })();
+
+    if (!explicitBots) {
+      workPollInflight = run;
+    }
+    return run;
   };
 
   const syncActiveSession = async (opts: { silent?: boolean } = {}) => {
@@ -717,7 +1108,21 @@ export function createOrcaController(
     }
     if (unsubTurnUpdate) return;
     unsubTurnUpdate = api.onTurnUpdate((event) => {
-      if (disposed || event.sessionId !== activeSessionId()) return;
+      if (disposed) return;
+
+      // Track working state across ALL sessions (for pinned-chat & rail/tab pulse dots)
+      if (event.phase === "working") {
+        setSessionWorkingFlag(event.sessionId, true);
+      } else if (event.phase === "done") {
+        setSessionWorkingFlag(
+          event.sessionId,
+          isWorkingState(event.state ?? "idle"),
+        );
+      } else if (event.phase === "error" || event.phase === "timed_out") {
+        setSessionWorkingFlag(event.sessionId, false);
+      }
+
+      if (event.sessionId !== activeSessionId()) return;
       if (event.messages) {
         if (!(
           event.phase === "working" &&
@@ -746,6 +1151,7 @@ export function createOrcaController(
         setTurnState(event.state ?? "working");
       } else if (event.phase === "done") {
         localWaitActive = false;
+        lastTurnFinishedAt = Date.now();
         pendingOptimisticMessages = [];
         const nextState = event.state ?? "idle";
         const stillWorking = isWorkingState(nextState);
@@ -758,6 +1164,7 @@ export function createOrcaController(
         }
         setError(null);
         scheduleNextPoll();
+        void refreshBotWork();
       } else if (event.phase === "timed_out") {
         localWaitActive = false;
         pendingOptimisticMessages = [];
@@ -939,6 +1346,143 @@ export function createOrcaController(
     }
   };
 
+  const refreshAllBotChats = async (): Promise<OrcaAllBotChatItem[]> => {
+    const api = getApi();
+    if (!api || !status()?.running) return allBotChats();
+    setLoadingAllBotChats(true);
+    try {
+      let items: OrcaAllBotChatItem[] = [];
+      if (api.listAllBotChats) {
+        items = await api
+          .listAllBotChats()
+          .catch(() => [] as OrcaAllBotChatItem[]);
+      } else if (api.listBotChats) {
+        const bot = selectedBot();
+        const chats = await api
+          .listBotChats(bot)
+          .catch(() => [] as OrcaBotChatSummary[]);
+        items = chats
+          .filter((c) => !c.closed)
+          .map((c) => ({
+            botName: bot,
+            sessionId: c.id,
+            title: c.title,
+            updatedAt: c.lastActivityAt,
+            isHome: c.home,
+            isWorking: Boolean(c.working),
+            ...(c.lastAsked !== undefined ? { lastAsked: c.lastAsked } : {}),
+            ...(c.lastSaid !== undefined ? { lastSaid: c.lastSaid } : {}),
+            closed: c.closed,
+          }));
+      }
+      if (disposed) return allBotChats();
+      setAllBotChats(items);
+      for (const item of items) {
+        if (item.isWorking) {
+          setSessionWorkingFlag(item.sessionId, true);
+        }
+      }
+      return items;
+    } finally {
+      setLoadingAllBotChats(false);
+    }
+  };
+
+  const loadVaultPinnedChats = async (root = vaultRoot()) => {
+    const api = getApi();
+    if (!api) {
+      clearPollTimer();
+      clearWorkPollTimer();
+      setPinnedChats([]);
+      setSessions([]);
+      setBotChats([]);
+      setActiveSessionId(null);
+      setMessages([]);
+      return;
+    }
+    if (!api.listPinnedChats || !root) {
+      await loadSessionsForCurrent(selectedBot(), root);
+      return;
+    }
+
+    setLoadingChats(true);
+    try {
+      const [pinsState] = await Promise.all([
+        api.listPinnedChats(root),
+        refreshAllBotChats().catch(() => [] as OrcaAllBotChatItem[]),
+      ]);
+      if (disposed || vaultRoot() !== root) return;
+
+      setPinnedChats(pinsState.pinnedChats);
+
+      const currentBot = selectedBot();
+      const currentSid = activeSessionId();
+      const currentStillPinned =
+        currentSid &&
+        pinsState.pinnedChats.some(
+          (p) => p.botName === currentBot && p.sessionId === currentSid,
+        );
+
+      let target: OrcaActiveChatPointer | null = null;
+      if (currentStillPinned) {
+        target = { botName: currentBot, sessionId: currentSid };
+      } else if (
+        pinsState.activeChat &&
+        pinsState.pinnedChats.some(
+          (p) =>
+            p.botName === pinsState.activeChat!.botName &&
+            p.sessionId === pinsState.activeChat!.sessionId,
+        )
+      ) {
+        target = pinsState.activeChat;
+      } else if (pinsState.pinnedChats.length > 0) {
+        const first = pinsState.pinnedChats[0]!;
+        target = { botName: first.botName, sessionId: first.sessionId };
+      }
+
+      if (target) {
+        const botChanged = selectedBot() !== target.botName;
+        if (botChanged) {
+          setSelectedBot(target.botName);
+          setBotResolution(null);
+        }
+        const sessionChanged = activeSessionId() !== target.sessionId;
+        if (sessionChanged) {
+          setActiveSessionId(target.sessionId);
+          setLastSelectedSessionId(target.sessionId);
+          prevActiveChatRunningWorkerIds = new Set();
+        }
+        await Promise.all([
+          botChanged || !botResolution()
+            ? refreshBotResolution(target.botName)
+            : Promise.resolve(),
+          sessionChanged
+            ? loadSessionHistory(target.sessionId)
+            : (scheduleNextPoll(), Promise.resolve()),
+          refreshBotWork(),
+        ]);
+      } else {
+        clearPollTimer();
+        setActiveSessionId(null);
+        setLastSelectedSessionId(null);
+        prevActiveChatRunningWorkerIds = new Set();
+        setMessages([]);
+        setTrailingCardSlots([]);
+        setSessionLimited(false);
+        setActiveTools([]);
+        setWorkingWithTimer(false);
+        setWorkingSource("idle");
+        setTurnState("idle");
+        setChatUnavailable(false);
+        void refreshBotWork();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingChats(false);
+    }
+  };
+
   const refreshStatus = async () => {
     ensureSubscribed();
     const api = getApi();
@@ -956,17 +1500,28 @@ export function createOrcaController(
         if (targetBot !== currentBot) {
           setSelectedBot(targetBot);
         }
-        await Promise.all([
-          refreshBotResolution(targetBot),
-          loadSessionsForCurrent(targetBot, vaultRoot()),
-          loadPersistedCards(vaultRoot()),
-        ]);
+        const root = vaultRoot();
+        if (api.listPinnedChats && root) {
+          await Promise.all([
+            loadVaultPinnedChats(root),
+            loadPersistedCards(root),
+          ]);
+        } else {
+          await Promise.all([
+            refreshBotResolution(targetBot),
+            loadSessionsForCurrent(targetBot, root),
+            loadPersistedCards(root),
+            refreshBotWork(),
+          ]);
+        }
       } else {
         clearPollTimer();
+        clearWorkPollTimer();
         setBotResolution(null);
       }
     } catch (err) {
       clearPollTimer();
+      clearWorkPollTimer();
       setStatus({
         available: false,
         running: false,
@@ -988,11 +1543,15 @@ export function createOrcaController(
   };
 
   const notifyWindowFocus = () => {
-    if (!canBackgroundPoll()) return;
     const now = Date.now();
     if (now - lastFocusSyncAt < focusSyncDebounceMs) return;
     lastFocusSyncAt = now;
-    void syncActiveSession({ silent: true });
+    if (canBackgroundPoll()) {
+      void syncActiveSession({ silent: true });
+    }
+    if (canWorkPoll()) {
+      void refreshBotWork();
+    }
   };
 
   const setViewActive = (active: boolean) => {
@@ -1000,12 +1559,18 @@ export function createOrcaController(
     viewActive = active;
     if (!active) {
       clearPollTimer();
+      clearWorkPollTimer();
       return;
     }
     if (initialized && canBackgroundPoll()) {
       void syncActiveSession({ silent: true });
     } else {
       scheduleNextPoll();
+    }
+    if (initialized && canWorkPoll()) {
+      void refreshBotWork();
+    } else {
+      scheduleWorkPoll();
     }
   };
 
@@ -1014,6 +1579,7 @@ export function createOrcaController(
     pageVisible = visible;
     if (!visible) {
       clearPollTimer();
+      clearWorkPollTimer();
       return;
     }
     notifyWindowFocus();
@@ -1025,8 +1591,11 @@ export function createOrcaController(
     localWaitActive = false;
     lastConfirmedServerMessages = [];
     pendingOptimisticMessages = [];
+    prevActiveChatRunningWorkerIds = new Set();
     clearPollTimer();
+    clearWorkPollTimer();
     setVaultRootSignal(root);
+    setPinnedChats([]);
     setActiveSessionId(null);
     setLastSelectedSessionId(null);
     setMessages([]);
@@ -1048,10 +1617,297 @@ export function createOrcaController(
       void loadPersistedCards(root);
     }
     if (status()?.running) {
-      void loadSessionsForCurrent(selectedBot(), root);
+      const api = getApi();
+      if (api?.listPinnedChats && root) {
+        void loadVaultPinnedChats(root);
+      } else {
+        void loadSessionsForCurrent(selectedBot(), root);
+      }
     } else if (!root) {
       setSessions([]);
       setBotChats([]);
+    }
+  };
+
+  const selectPinnedChat = async (botName: string, sessionId: string) => {
+    const cleanBot = botName.trim();
+    const cleanSid = sessionId.trim();
+    if (!cleanBot || !cleanSid) return;
+    if (cleanBot === selectedBot() && cleanSid === activeSessionId()) return;
+
+    const botChanged = cleanBot !== selectedBot();
+    syncEpoch += 1;
+    localWaitActive = false;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
+    prevActiveChatRunningWorkerIds = new Set();
+    clearPollTimer();
+
+    if (botChanged) {
+      setSelectedBot(cleanBot);
+      setBotResolution(null);
+    }
+    setActiveSessionId(cleanSid);
+    setLastSelectedSessionId(cleanSid);
+    setMessages([]);
+    setTrailingCardSlots([]);
+    setSessionLimited(false);
+    setActiveTools([]);
+    setWorkingWithTimer(false);
+    setWorkingSource("idle");
+    setTurnState("idle");
+    setError(null);
+    setChatUnavailable(false);
+
+    const api = getApi();
+    const root = vaultRoot();
+    if (api?.setActivePinnedChat && root) {
+      void api
+        .setActivePinnedChat(root, { botName: cleanBot, sessionId: cleanSid })
+        .catch(() => undefined);
+    } else if (api?.setLastSelectedSession && root) {
+      void api
+        .setLastSelectedSession(cleanBot, root, cleanSid)
+        .catch(() => undefined);
+    }
+
+    await Promise.all([
+      loadSessionHistory(cleanSid),
+      botChanged ? refreshBotResolution(cleanBot) : Promise.resolve(),
+      refreshBotWork(),
+    ]);
+  };
+
+  const pinChat = async (input: OrcaAddPinnedChatInput) => {
+    const api = getApi();
+    const root = vaultRoot();
+    const cleanBot = input.botName.trim() || selectedBot();
+    const cleanSid = input.sessionId.trim();
+    if (!cleanSid) return;
+
+    const activate = input.activate !== false;
+    if (api?.addPinnedChat && root) {
+      try {
+        const next = await api.addPinnedChat(root, {
+          botName: cleanBot,
+          sessionId: cleanSid,
+          ...(input.title ? { title: input.title } : {}),
+          activate,
+        });
+        setPinnedChats(next.pinnedChats);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    } else {
+      setPinnedChats((prev) => {
+        if (
+          prev.some((p) => p.botName === cleanBot && p.sessionId === cleanSid)
+        ) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            botName: cleanBot,
+            sessionId: cleanSid,
+            ...(input.title ? { title: input.title } : {}),
+            addedAt: Date.now(),
+          },
+        ];
+      });
+    }
+
+    if (activate) {
+      await selectPinnedChat(cleanBot, cleanSid);
+    } else {
+      void refreshBotWork();
+    }
+  };
+
+  const unpinChat = async (botName: string, sessionId: string) => {
+    const api = getApi();
+    const root = vaultRoot();
+    const cleanBot = botName.trim();
+    const cleanSid = sessionId.trim();
+    if (!cleanBot || !cleanSid) return;
+
+    const wasActive =
+      selectedBot() === cleanBot && activeSessionId() === cleanSid;
+    let nextActive: OrcaActiveChatPointer | null = null;
+
+    if (api?.removePinnedChat && root) {
+      try {
+        const next = await api.removePinnedChat(root, cleanBot, cleanSid);
+        setPinnedChats(next.pinnedChats);
+        nextActive = next.activeChat;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    } else {
+      const prev = pinnedChats();
+      const idx = prev.findIndex(
+        (p) => p.botName === cleanBot && p.sessionId === cleanSid,
+      );
+      const nextList = prev.filter((_, i) => i !== idx);
+      setPinnedChats(nextList);
+      if (wasActive && nextList.length > 0) {
+        const fallback =
+          nextList[Math.min(Math.max(0, idx), nextList.length - 1)]!;
+        nextActive = {
+          botName: fallback.botName,
+          sessionId: fallback.sessionId,
+        };
+      }
+    }
+
+    if (wasActive) {
+      if (nextActive) {
+        await selectPinnedChat(nextActive.botName, nextActive.sessionId);
+      } else {
+        syncEpoch += 1;
+        localWaitActive = false;
+        lastConfirmedServerMessages = [];
+        pendingOptimisticMessages = [];
+        prevActiveChatRunningWorkerIds = new Set();
+        clearPollTimer();
+        setActiveSessionId(null);
+        setLastSelectedSessionId(null);
+        setMessages([]);
+        setTrailingCardSlots([]);
+        setSessionLimited(false);
+        setActiveTools([]);
+        setWorkingWithTimer(false);
+        setWorkingSource("idle");
+        setTurnState("idle");
+        setError(null);
+        setChatUnavailable(false);
+      }
+    }
+  };
+
+  const createAndPinSession = async (
+    botName?: string,
+    title?: string,
+  ): Promise<OrcaSessionRecord | null> => {
+    const api = getApi();
+    const root = vaultRoot();
+    if (!api || !root) return null;
+    const targetBot = botName?.trim() || selectedBot();
+    const botChanged = targetBot !== selectedBot();
+    syncEpoch += 1;
+    localWaitActive = false;
+    lastConfirmedServerMessages = [];
+    pendingOptimisticMessages = [];
+    prevActiveChatRunningWorkerIds = new Set();
+    clearPollTimer();
+    setError(null);
+    setChatUnavailable(false);
+    try {
+      const record = await api.createSession(targetBot, root, title);
+      wokenSessionIds.add(record.sessionId);
+      if (botChanged) {
+        setSelectedBot(record.botName);
+        setBotResolution(null);
+      }
+      setSessions((prev) => [
+        record,
+        ...prev.filter((s) => s.sessionId !== record.sessionId),
+      ]);
+      setBotChats((prev) =>
+        mergeChatsWithLocalSessions(prev, [record, ...sessions()]),
+      );
+      setAllBotChats((prev) => [
+        {
+          botName: record.botName,
+          sessionId: record.sessionId,
+          title: record.title,
+          updatedAt: record.updatedAt,
+          isHome: false,
+          isWorking: false,
+          closed: false,
+        },
+        ...prev.filter(
+          (c) =>
+            !(c.botName === record.botName && c.sessionId === record.sessionId),
+        ),
+      ]);
+
+      if (api.listPinnedChats) {
+        try {
+          const refreshed = await api.listPinnedChats(root);
+          const hasPin = refreshed.pinnedChats.some(
+            (p) =>
+              p.botName === record.botName && p.sessionId === record.sessionId,
+          );
+          if (hasPin) {
+            setPinnedChats(refreshed.pinnedChats);
+          } else if (api.addPinnedChat) {
+            const added = await api.addPinnedChat(root, {
+              botName: record.botName,
+              sessionId: record.sessionId,
+              title: record.title,
+              activate: true,
+            });
+            setPinnedChats(added.pinnedChats);
+          }
+        } catch {
+          setPinnedChats((prev) =>
+            prev.some(
+              (p) =>
+                p.botName === record.botName &&
+                p.sessionId === record.sessionId,
+            )
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    botName: record.botName,
+                    sessionId: record.sessionId,
+                    title: record.title,
+                    addedAt: record.createdAt,
+                  },
+                ],
+          );
+        }
+      } else {
+        setPinnedChats((prev) =>
+          prev.some(
+            (p) =>
+              p.botName === record.botName && p.sessionId === record.sessionId,
+          )
+            ? prev
+            : [
+                ...prev,
+                {
+                  botName: record.botName,
+                  sessionId: record.sessionId,
+                  title: record.title,
+                  addedAt: record.createdAt,
+                },
+              ],
+        );
+      }
+
+      setActiveSessionId(record.sessionId);
+      setLastSelectedSessionId(record.sessionId);
+      setMessages([]);
+      setTrailingCardSlots([]);
+      setSessionLimited(false);
+      setActiveTools([]);
+      setWorkingWithTimer(false);
+      setWorkingSource("idle");
+      setTurnState("idle");
+      scheduleNextPoll();
+      if (botChanged) {
+        void refreshBotResolution(record.botName);
+      }
+      void refreshBotWork();
+      return record;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return null;
     }
   };
 
@@ -1110,41 +1966,8 @@ export function createOrcaController(
 
   const createNewSession = async (
     title?: string,
-  ): Promise<OrcaSessionRecord | null> => {
-    const api = getApi();
-    const root = vaultRoot();
-    if (!api || !root) return null;
-    syncEpoch += 1;
-    localWaitActive = false;
-    lastConfirmedServerMessages = [];
-    pendingOptimisticMessages = [];
-    clearPollTimer();
-    setError(null);
-    setChatUnavailable(false);
-    try {
-      const record = await api.createSession(selectedBot(), root, title);
-      wokenSessionIds.add(record.sessionId);
-      setSessions((prev) => [
-        record,
-        ...prev.filter((s) => s.sessionId !== record.sessionId),
-      ]);
-      setBotChats((prev) =>
-        mergeChatsWithLocalSessions(prev, [record, ...sessions()]),
-      );
-      setActiveSessionId(record.sessionId);
-      setLastSelectedSessionId(record.sessionId);
-      setMessages([]);
-      setActiveTools([]);
-      setWorkingWithTimer(false);
-      setWorkingSource("idle");
-      setTurnState("idle");
-      scheduleNextPoll();
-      return record;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  };
+  ): Promise<OrcaSessionRecord | null> =>
+    createAndPinSession(selectedBot(), title);
 
   const syncFromActiveEditor = (snapshot: ActiveEditorSnapshot | null) => {
     lastEditorSnapshot = snapshot;
@@ -1574,7 +2397,9 @@ export function createOrcaController(
     }
     await Promise.all([
       syncActiveSession({ silent: false }),
+      refreshAllBotChats().catch(() => []),
       refreshBotChats().catch(() => []),
+      refreshBotWork().catch(() => undefined),
       loadPersistedCards(vaultRoot()),
     ]);
   };
@@ -1584,6 +2409,7 @@ export function createOrcaController(
 
   const rebindTransport = () => {
     clearPollTimer();
+    clearWorkPollTimer();
     clearMcpNoticeTimer();
     unsubTurnUpdate?.();
     unsubTurnUpdate = null;
@@ -1594,6 +2420,8 @@ export function createOrcaController(
     localWaitActive = false;
     lastConfirmedServerMessages = [];
     pendingOptimisticMessages = [];
+    prevActiveChatRunningWorkerIds = new Set();
+    lastTurnFinishedAt = 0;
     sendInFlight = false;
     setSending(false);
     wokenSessionIds.clear();
@@ -1602,6 +2430,10 @@ export function createOrcaController(
     setBotResolution(null);
     setSessions([]);
     setBotChats([]);
+    setPinnedChats([]);
+    setAllBotChats([]);
+    setBotWorkByBot({});
+    setWorkingSessionIds(new Set<string>());
     setLastSelectedSessionId(null);
     setActiveSessionId(null);
     setMessages([]);
@@ -1623,6 +2455,7 @@ export function createOrcaController(
   const dispose = () => {
     disposed = true;
     clearPollTimer();
+    clearWorkPollTimer();
     clearMcpNoticeTimer();
     unsubTurnUpdate?.();
     unsubTurnUpdate = null;
@@ -1641,9 +2474,21 @@ export function createOrcaController(
     vaultRoot,
     sessions,
     botChats,
+    pinnedChats,
+    allBotChats,
+    loadingAllBotChats,
+    botWorkByBot,
+    workingSessionIds,
     loadingChats,
     lastSelectedSessionId,
     activeSessionId,
+    activeChatTitle,
+    activeChatIsHome,
+    activeChatWorkers,
+    getPinnedChatTitle,
+    isPinnedChatHome,
+    isPinnedChatWorking,
+    hasAnyWorkingChat,
     messages,
     trailingCardSlots,
     sessionLimited,
@@ -1673,13 +2518,19 @@ export function createOrcaController(
     ensureInitialized,
     refreshStatus,
     refreshBotChats,
+    refreshAllBotChats,
+    refreshBotWork,
     setViewActive,
     setPageVisible,
     notifyWindowFocus,
     setVaultRoot,
     selectBot,
     selectSession,
+    selectPinnedChat,
+    pinChat,
+    unpinChat,
     createNewSession,
+    createAndPinSession,
     sendMessage,
     openOrcaApp,
     openInOrca,
