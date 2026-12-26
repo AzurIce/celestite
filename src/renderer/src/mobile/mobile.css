@@ -27,6 +27,13 @@
   font-family: var(--font-ui);
 }
 
+.mobile-shell.is-keyboard-open {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
 .mobile-tab-panel {
   position: relative;
   flex: 1;
@@ -1932,7 +1939,8 @@ tr.mobile-block-selected {
   gap: 6px;
 }
 
-.mobile-shell:not(.has-bottom-tabs) .mobile-orca-composer {
+.mobile-shell:not(.has-bottom-tabs):not(.is-keyboard-open)
+  .mobile-orca-composer {
   padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
 

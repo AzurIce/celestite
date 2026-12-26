@@ -10,6 +10,13 @@ import {
   type EditorFileBaseline,
   type QuickSymbolAction,
 } from "./mobileEditorOps";
+import {
+  createSoftKeyboardTrackerState,
+  getViewportOverlayStyle,
+  readWindowViewportMetrics,
+  subscribeSoftKeyboardViewport,
+  type SoftKeyboardTrackerState,
+} from "./mobileViewport";
 import { getFileBaseName } from "./mode";
 
 export interface MobileTextEditorProps {
@@ -55,11 +62,9 @@ export function MobileTextEditor(props: MobileTextEditorProps) {
 
   // Track visualViewport geometry so the quick-symbol bar floats cleanly above
   // mobile soft keyboards without clipping or horizontal overflow.
-  const [viewportStyle, setViewportStyle] = createSignal<{
-    height?: string;
-    top?: string;
-    keyboardOpen: boolean;
-  }>({ keyboardOpen: false });
+  const [viewport, setViewport] = createSignal<SoftKeyboardTrackerState>(
+    createSoftKeyboardTrackerState(readWindowViewportMetrics()),
+  );
 
   let textareaEl: HTMLTextAreaElement | undefined;
   let loadSeq = 0;
@@ -144,36 +149,14 @@ export function MobileTextEditor(props: MobileTextEditorProps) {
 
   // visualViewport tracking for soft-keyboard floating toolbar
   onSettled(() => {
-    const syncViewport = () => {
-      const vv = window.visualViewport;
-      if (!vv) {
-        setViewportStyle({ keyboardOpen: false });
-        return;
-      }
-      const height = Math.max(240, Math.round(vv.height));
-      const top = Math.max(0, Math.round(vv.offsetTop));
-      const keyboardOpen = window.innerHeight - vv.height > 110;
-      setViewportStyle({
-        height: `${height}px`,
-        top: `${top}px`,
-        keyboardOpen,
-      });
-    };
-
-    syncViewport();
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", syncViewport);
-    vv?.addEventListener("scroll", syncViewport);
-    window.addEventListener("resize", syncViewport);
+    const unsubViewport = subscribeSoftKeyboardViewport(setViewport);
 
     return () => {
       if (savedToastTimer !== null) {
         clearTimeout(savedToastTimer);
         savedToastTimer = null;
       }
-      vv?.removeEventListener("resize", syncViewport);
-      vv?.removeEventListener("scroll", syncViewport);
-      window.removeEventListener("resize", syncViewport);
+      unsubViewport();
       props.onDirtyChange?.(false);
     };
   });
@@ -331,12 +314,9 @@ export function MobileTextEditor(props: MobileTextEditorProps) {
     <section
       class={{
         "mobile-editor-shell": true,
-        "is-keyboard-open": viewportStyle().keyboardOpen,
+        "is-keyboard-open": viewport().keyboardOpen,
       }}
-      style={{
-        ...(viewportStyle().height ? { height: viewportStyle().height } : {}),
-        ...(viewportStyle().top ? { top: viewportStyle().top } : {}),
-      }}
+      style={getViewportOverlayStyle(viewport())}
       aria-label={`编辑 ${fileName()}`}
       data-mobile-editor="true"
     >

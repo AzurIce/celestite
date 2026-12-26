@@ -77,12 +77,13 @@ export interface MobileOrcaViewProps {
   currentFilePath: string | null;
   allFiles: readonly string[];
   active: boolean;
+  keyboardOpen?: boolean;
+  viewportHeight?: number;
   controller?: OrcaController;
   onOpenDocument: (
     relPath: string,
     options?: { line?: number | null; anchor?: string | null },
   ) => void;
-  onInputFocusChange?: (focused: boolean) => void;
   onScrollContainerRef?: (el: HTMLDivElement) => void;
 }
 
@@ -1245,6 +1246,24 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
   );
 
   createEffect(
+    () => ({
+      active: props.active,
+      keyboardOpen: Boolean(props.keyboardOpen),
+      viewportHeight: props.viewportHeight ?? 0,
+    }),
+    ({ active, keyboardOpen }) => {
+      if (active && keyboardOpen && stickToBottom) {
+        requestAnimationFrame(() => {
+          if (messagesEl) {
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          }
+        });
+      }
+    },
+    { defer: true },
+  );
+
+  createEffect(
     () => controller.activeSessionId(),
     () => {
       stickToBottom = true;
@@ -1822,8 +1841,6 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
               onInput={(e) => controller.setDraft(e.currentTarget.value)}
               onCompositionStart={handleCompositionStart}
               onCompositionEnd={handleCompositionEnd}
-              onFocus={() => props.onInputFocusChange?.(true)}
-              onBlur={() => props.onInputFocusChange?.(false)}
               onPaste={handlePaste}
               onKeyDown={handleComposerKeyDown}
             />

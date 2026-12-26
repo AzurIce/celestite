@@ -76,6 +76,14 @@ import {
   type ReaderThemeMode,
   type RecentReadEntry,
 } from "./mode";
+import {
+  createSoftKeyboardTrackerState,
+  getViewportOverlayStyle,
+  readWindowViewportMetrics,
+  shouldShowMobileBottomTabBar,
+  subscribeSoftKeyboardViewport,
+  type SoftKeyboardTrackerState,
+} from "./mobileViewport";
 import { clearAllOfflineCaches } from "./offlineCache";
 import "./mobile.css";
 
@@ -251,7 +259,9 @@ export default function MobileReaderApp() {
   const [gitStatus, setGitStatus] =
     createSignal<GitStatusSnapshot>(EMPTY_GIT_STATUS);
   const [activeTab, setActiveTab] = createSignal<"reader" | "chat">("reader");
-  const [chatInputFocused, setChatInputFocused] = createSignal(false);
+  const [viewport, setViewport] = createSignal<SoftKeyboardTrackerState>(
+    createSoftKeyboardTrackerState(readWindowViewportMetrics()),
+  );
   const [editing, setEditing] = createSignal(false);
   const [editingDirty, setEditingDirty] = createSignal(false);
   const [treeRefreshTick, setTreeRefreshTick] = createSignal(0);
@@ -434,13 +444,24 @@ export default function MobileReaderApp() {
       blockSelectMode(),
   );
 
-  const showBottomTabBar = createMemo(() => {
-    if (editing()) return false;
-    if (!orcaEnabled()) return false;
-    if (showBlockSelectBar() || showNativeSelectionBar()) return false;
-    if (activeTab() === "chat" && chatInputFocused()) return false;
-    return true;
-  });
+  const chatKeyboardOpen = createMemo(
+    () => !editing() && activeTab() === "chat" && viewport().keyboardOpen,
+  );
+
+  const shellViewportStyle = createMemo(() =>
+    chatKeyboardOpen() ? getViewportOverlayStyle(viewport()) : {},
+  );
+
+  const showBottomTabBar = createMemo(() =>
+    shouldShowMobileBottomTabBar({
+      editing: editing(),
+      orcaEnabled: orcaEnabled(),
+      showBlockSelectBar: showBlockSelectBar(),
+      showNativeSelectionBar: showNativeSelectionBar(),
+      activeTab: activeTab(),
+      softKeyboardOpen: viewport().keyboardOpen,
+    }),
+  );
 
   const askBotLabel = createMemo(() => `问 ${orcaController.selectedBot()}`);
 
@@ -456,7 +477,6 @@ export default function MobileReaderApp() {
     setBreadcrumbOpen(false);
     setActiveTab(next);
     if (next === "reader") {
-      setChatInputFocused(false);
       requestAnimationFrame(() => {
         if (scrollEl) scrollEl.scrollTop = savedReaderScrollTop;
       });
@@ -959,9 +979,11 @@ export default function MobileReaderApp() {
     },
   );
 
-  // Lifecycle: bootstrap, SSE/WS workspace & git watcher, popstate, auth & offline listeners
+  // Lifecycle: bootstrap, SSE/WS workspace & git watcher, popstate, auth, viewport & offline listeners
   onSettled(() => {
     void bootstrapWorkspace();
+
+    const unsubViewport = subscribeSoftKeyboardViewport(setViewport);
 
     const unsubAuth = transport.onAuthRequired?.(() => {
       handleAuthRequired();
@@ -1074,6 +1096,7 @@ export default function MobileReaderApp() {
     window.addEventListener("offline", onOffline);
 
     return () => {
+      unsubViewport();
       unsubAuth?.();
       unsubOfflineCache?.();
       unsubCaps?.();
@@ -1142,7 +1165,9 @@ export default function MobileReaderApp() {
         class={{
           "mobile-shell": true,
           "has-bottom-tabs": showBottomTabBar(),
+          "is-keyboard-open": chatKeyboardOpen(),
         }}
+        style={shellViewportStyle()}
       >
         <div
           class={{
@@ -1637,6 +1662,8 @@ export default function MobileReaderApp() {
                 currentFilePath={currentPath()}
                 allFiles={allFiles()}
                 active={activeTab() === "chat"}
+                keyboardOpen={chatKeyboardOpen()}
+                viewportHeight={viewport().viewportHeight}
                 controller={orcaController}
                 onOpenDocument={(relPath, opts) => {
                   switchTab("reader");
@@ -1645,7 +1672,6 @@ export default function MobileReaderApp() {
                     anchor: opts?.anchor ?? null,
                   });
                 }}
-                onInputFocusChange={setChatInputFocused}
                 onScrollContainerRef={(el) => {
                   chatScrollEl = el;
                 }}
