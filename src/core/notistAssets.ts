@@ -1,5 +1,5 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { IGNORED_WATCH_SEGMENTS, normalizeWatchRelPath } from "./fileWatch";
 
 export const NOTIST_PACKAGE_ASSET_PREFIX = "_notist/pkgs/";
@@ -300,6 +300,62 @@ function parseTomlStringLiteral(raw: string): string | null {
   return null;
 }
 
+function findUnquotedChar(
+  text: string,
+  target: string,
+  startIndex = 0,
+): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = startIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === target) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function extractTomlStringArray(arrayBody: string): string[] {
+  const items: string[] = [];
+  let i = 0;
+  while (i < arrayBody.length) {
+    const ch = arrayBody[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < arrayBody.length) {
+        if (quote === '"' && arrayBody[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (arrayBody[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      const parsed = parseTomlStringLiteral(arrayBody.slice(start, i));
+      if (parsed !== null) {
+        items.push(parsed);
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return items;
+}
+
 function extractInlineTablePath(tableBody: string): string | null {
   const re =
     /(?:^|[{,\s])path\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')(?=\s*(?:[,}]|$))/;
@@ -314,26 +370,44 @@ function isDependencySubtableHeader(header: string): boolean {
   return rest.length > 0;
 }
 
+export interface ParsedNotistManifest {
+  workspaceMembers: string[];
+  localDepPaths: string[];
+  componentPaths: string[];
+}
+
 /**
- * Lightweight parser for root `Notist.toml` that extracts local `path` values
- * declared under `[dependencies]` (inline tables and `[dependencies.<name>]`
- * subtables). Ignores git/registry dependencies and unrelated sections.
+ * Lightweight parser for `Notist.toml` that extracts:
+ * - `[workspace]` `members = [...]`
+ * - `[dependencies]` / `[dependencies.<name>]` local `path` dependencies
+ * - `[[component]]` `entry` / `path` / `dir` paths
+ * Ignores git/registry dependencies, comments, and unrelated sections.
  */
-export function parseNotistManifestLocalDepPaths(
-  tomlContent: string,
-): string[] {
-  const paths: string[] = [];
-  const seen = new Set<string>();
-  const addPath = (raw: string | null) => {
+export function parseNotistManifest(tomlContent: string): ParsedNotistManifest {
+  const workspaceMembers: string[] = [];
+  const localDepPaths: string[] = [];
+  const componentPaths: string[] = [];
+  const seenMembers = new Set<string>();
+  const seenDeps = new Set<string>();
+  const seenComponents = new Set<string>();
+
+  const addUnique = (
+    target: string[],
+    seen: Set<string>,
+    raw: string | null,
+  ) => {
     if (!raw) return;
     const trimmed = raw.trim();
     if (!trimmed || seen.has(trimmed)) return;
     seen.add(trimmed);
-    paths.push(trimmed);
+    target.push(trimmed);
   };
 
-  let section: "none" | "dependencies" | "dep-subtable" = "none";
+  let section:
+    "none" | "workspace" | "dependencies" | "dep-subtable" | "component" =
+    "none";
   let pendingInline: string | null = null;
+  let pendingMembersArray: string | null = null;
 
   for (const rawLine of tomlContent.split(/\r?\n/)) {
     const line = stripTomlComment(rawLine).trim();
@@ -341,17 +415,44 @@ export function parseNotistManifestLocalDepPaths(
 
     if (pendingInline !== null) {
       pendingInline += ` ${line}`;
-      if (pendingInline.includes("}")) {
-        addPath(extractInlineTablePath(pendingInline));
+      if (findUnquotedChar(pendingInline, "}") !== -1) {
+        addUnique(
+          localDepPaths,
+          seenDeps,
+          extractInlineTablePath(pendingInline),
+        );
         pendingInline = null;
       }
       continue;
     }
 
-    const headerMatch = /^\[([^\[\]]+)\]$/.exec(line);
+    if (pendingMembersArray !== null) {
+      const closeIdx = findUnquotedChar(line, "]");
+      if (closeIdx !== -1) {
+        pendingMembersArray += ` ${line.slice(0, closeIdx)}`;
+        for (const member of extractTomlStringArray(pendingMembersArray)) {
+          addUnique(workspaceMembers, seenMembers, member);
+        }
+        pendingMembersArray = null;
+      } else {
+        pendingMembersArray += ` ${line}`;
+      }
+      continue;
+    }
+
+    const arrayHeaderMatch = /^\[\[\s*([^\[\]]+?)\s*\]\]$/.exec(line);
+    if (arrayHeaderMatch) {
+      const header = arrayHeaderMatch[1].trim();
+      section = header === "component" ? "component" : "none";
+      continue;
+    }
+
+    const headerMatch = /^\[\s*([^\[\]]+?)\s*\]$/.exec(line);
     if (headerMatch) {
       const header = headerMatch[1].trim();
-      if (header === "dependencies") {
+      if (header === "workspace") {
+        section = "workspace";
+      } else if (header === "dependencies") {
         section = "dependencies";
       } else if (isDependencySubtableHeader(header)) {
         section = "dep-subtable";
@@ -361,13 +462,26 @@ export function parseNotistManifestLocalDepPaths(
       continue;
     }
 
-    if (section === "dependencies") {
+    if (section === "workspace") {
+      const membersMatch = /^members\s*=\s*(.+)$/.exec(line);
+      if (!membersMatch) continue;
+      const rhs = membersMatch[1].trim();
+      if (!rhs.startsWith("[")) continue;
+      const closeIdx = findUnquotedChar(rhs, "]", 1);
+      if (closeIdx !== -1) {
+        for (const member of extractTomlStringArray(rhs.slice(1, closeIdx))) {
+          addUnique(workspaceMembers, seenMembers, member);
+        }
+      } else {
+        pendingMembersArray = rhs.slice(1);
+      }
+    } else if (section === "dependencies") {
       const eqIdx = line.indexOf("=");
       if (eqIdx === -1) continue;
       const rhs = line.slice(eqIdx + 1).trim();
       if (!rhs.startsWith("{")) continue;
-      if (rhs.includes("}")) {
-        addPath(extractInlineTablePath(rhs));
+      if (findUnquotedChar(rhs, "}", 1) !== -1) {
+        addUnique(localDepPaths, seenDeps, extractInlineTablePath(rhs));
       } else {
         pendingInline = rhs;
       }
@@ -376,12 +490,37 @@ export function parseNotistManifestLocalDepPaths(
         line,
       );
       if (pathMatch) {
-        addPath(parseTomlStringLiteral(pathMatch[1]));
+        addUnique(
+          localDepPaths,
+          seenDeps,
+          parseTomlStringLiteral(pathMatch[1]),
+        );
+      }
+    } else if (section === "component") {
+      const compMatch =
+        /^(?:entry|path|dir)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*$/.exec(line);
+      if (compMatch) {
+        addUnique(
+          componentPaths,
+          seenComponents,
+          parseTomlStringLiteral(compMatch[1]),
+        );
       }
     }
   }
 
-  return paths;
+  return { workspaceMembers, localDepPaths, componentPaths };
+}
+
+/**
+ * Lightweight parser for `Notist.toml` that extracts local `path` values
+ * declared under `[dependencies]` (inline tables and `[dependencies.<name>]`
+ * subtables). Ignores git/registry dependencies and unrelated sections.
+ */
+export function parseNotistManifestLocalDepPaths(
+  tomlContent: string,
+): string[] {
+  return parseNotistManifest(tomlContent).localDepPaths;
 }
 
 export interface NotistWatchDiscoveryResult {
@@ -433,10 +572,14 @@ async function resolveSafeDirectory(
   }
 }
 
+const LOCAL_COMPONENT_DIR_NAMES = ["components", "_components"] as const;
+
 /**
  * Discovers vault-local directories to watch for Notist component hot-reload:
- * 1. Each local `path` dependency declared in root `Notist.toml` (package root
- *    plus its `components/` directory tree, strictly inside `rootRealPath`).
+ * 1. Root `Notist.toml`: local `path` dependencies, `[[component]]` directories,
+ *    local `components/` & `_components/` trees, and `[workspace] members = [...]`
+ *    (each valid member's `Notist.toml` local deps, `[[component]]` dirs, and
+ *    `components/` & `_components/` trees — all strictly inside `rootRealPath`).
  * 2. The configured `componentsDir` setting and its subdirectory tree.
  *
  * Skips ignored segments (`.git`, `node_modules`, `target`, etc.), protects
@@ -502,18 +645,31 @@ export async function collectNotistWatchDirs(
     }
   };
 
-  // 1. Local `path` dependencies from root `Notist.toml`
-  let manifestContent: string | null = null;
-  try {
-    manifestContent = await readFile(join(rootRealPath, "Notist.toml"), "utf8");
-  } catch {
-    manifestContent = null;
-  }
-
-  if (manifestContent) {
-    for (const depPath of parseNotistManifestLocalDepPaths(manifestContent)) {
+  const watchLocalComponentDirs = async (
+    pkgRealPath: string,
+  ): Promise<void> => {
+    for (const dirName of LOCAL_COMPONENT_DIR_NAMES) {
       if (watchDirs.length >= maxDirs) break;
-      const absPkg = resolve(rootRealPath, depPath);
+      const resolvedSub = await resolveSafeDirectory(
+        rootRealPath,
+        join(pkgRealPath, dirName),
+      );
+      if (resolvedSub && resolvedSub.relDir) {
+        addWatchRoot(resolvedSub.relDir);
+        await walkDirectoryTree(resolvedSub.realPath, resolvedSub.relDir);
+      }
+    }
+  };
+
+  const watchManifestPackage = async (
+    pkgRealPath: string,
+    manifestContent: string,
+  ): Promise<ParsedNotistManifest> => {
+    const parsed = parseNotistManifest(manifestContent);
+
+    for (const depPath of parsed.localDepPaths) {
+      if (watchDirs.length >= maxDirs) break;
+      const absPkg = resolve(pkgRealPath, depPath);
       const resolvedPkg = await resolveSafeDirectory(rootRealPath, absPkg);
       if (!resolvedPkg) continue;
 
@@ -522,15 +678,78 @@ export async function collectNotistWatchDirs(
         if (!addWatchDir(resolvedPkg.relDir)) break;
       }
 
-      const resolvedComponents = await resolveSafeDirectory(
-        rootRealPath,
-        join(resolvedPkg.realPath, "components"),
-      );
-      if (resolvedComponents) {
-        addWatchRoot(resolvedComponents.relDir);
+      await watchLocalComponentDirs(resolvedPkg.realPath);
+    }
+
+    for (const compPath of parsed.componentPaths) {
+      if (watchDirs.length >= maxDirs) break;
+      const absComp = resolve(pkgRealPath, compPath);
+      const resolvedCompDir =
+        (await resolveSafeDirectory(rootRealPath, absComp)) ??
+        (await resolveSafeDirectory(rootRealPath, dirname(absComp)));
+      if (!resolvedCompDir || !resolvedCompDir.relDir) continue;
+
+      addWatchRoot(resolvedCompDir.relDir);
+      if (resolvedCompDir.realPath === pkgRealPath) {
+        if (!addWatchDir(resolvedCompDir.relDir)) break;
+      } else {
         await walkDirectoryTree(
-          resolvedComponents.realPath,
-          resolvedComponents.relDir,
+          resolvedCompDir.realPath,
+          resolvedCompDir.relDir,
+        );
+      }
+    }
+
+    await watchLocalComponentDirs(pkgRealPath);
+    return parsed;
+  };
+
+  // 1. Root `Notist.toml` and any `[workspace] members` manifests
+  let manifestContent: string | null = null;
+  try {
+    manifestContent = await readFile(join(rootRealPath, "Notist.toml"), "utf8");
+  } catch {
+    manifestContent = null;
+  }
+
+  if (manifestContent) {
+    const rootParsed = await watchManifestPackage(
+      rootRealPath,
+      manifestContent,
+    );
+
+    const visitedMembers = new Set<string>([rootRealPath]);
+    for (const memberPath of rootParsed.workspaceMembers) {
+      if (watchDirs.length >= maxDirs) break;
+      const absMember = resolve(rootRealPath, memberPath);
+      const resolvedMember = await resolveSafeDirectory(
+        rootRealPath,
+        absMember,
+      );
+      if (!resolvedMember || visitedMembers.has(resolvedMember.realPath)) {
+        continue;
+      }
+      visitedMembers.add(resolvedMember.realPath);
+
+      let memberManifestContent: string | null = null;
+      try {
+        memberManifestContent = await readFile(
+          join(resolvedMember.realPath, "Notist.toml"),
+          "utf8",
+        );
+      } catch {
+        memberManifestContent = null;
+      }
+
+      if (resolvedMember.relDir) {
+        addWatchRoot(resolvedMember.relDir);
+        if (!addWatchDir(resolvedMember.relDir)) break;
+      }
+
+      if (memberManifestContent) {
+        await watchManifestPackage(
+          resolvedMember.realPath,
+          memberManifestContent,
         );
       }
     }

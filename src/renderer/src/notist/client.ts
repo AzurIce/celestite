@@ -963,11 +963,15 @@ export class NotistClient {
     targetTag: string,
     rev: number,
   ): Promise<boolean> {
+    const attemptedUrls: string[] = [];
+    let lastError: unknown;
+
     for (const candidate of this.buildComponentCandidates(comp)) {
+      const url = buildWorkspaceFileUrl(
+        buildNotistRevisionRelPath(candidate, rev),
+      );
+      attemptedUrls.push(url);
       try {
-        const url = buildWorkspaceFileUrl(
-          buildNotistRevisionRelPath(candidate, rev),
-        );
         const mod = await this.importModule(url);
         if (
           typeof mod?.default === "function" &&
@@ -976,9 +980,24 @@ export class NotistClient {
           customElements.define(targetTag, mod.default);
         }
         if (customElements.get(targetTag)) return true;
-      } catch {
-        // Try next candidate path
+        lastError = new Error(
+          `Module did not define custom element <${targetTag}>`,
+        );
+      } catch (err) {
+        lastError = err;
       }
+    }
+
+    if (attemptedUrls.length > 0 || comp.entryPath) {
+      const reason =
+        lastError instanceof Error
+          ? lastError.message
+          : lastError !== undefined
+            ? String(lastError)
+            : "no candidate URLs";
+      console.warn(
+        `[Notist] Failed to load component <${comp.tag}> (tried: ${attemptedUrls.join(", ") || "none"}): ${reason}`,
+      );
     }
     return false;
   }

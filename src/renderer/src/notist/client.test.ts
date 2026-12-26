@@ -952,4 +952,100 @@ describe("NotistClient hot-reload lifecycle", () => {
     expect(degraded).toBeNull();
     expect(legacy.lspRequests.length).toBe(0);
   });
+
+  test("logs a single console.warn with tag, attempted URLs, and last error when all component candidates fail", async () => {
+    const env = setupEnvironment();
+    await env.initLsp();
+
+    const warnings: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+
+    try {
+      const failingClient = new NotistClient({
+        importModule: async (url: string) => {
+          if (url.includes("fallback.js")) {
+            throw new Error("SyntaxError: unexpected token");
+          }
+          throw new Error("404 Not Found");
+        },
+      });
+
+      const comp: RequiredComponent = {
+        tag: "notist-member-broken-card",
+        modulePath: "packages/docs/lib.not",
+        name: "broken_card",
+        entryPath: "packages/docs/components/broken_card/index.js",
+        scriptCandidates: [
+          "packages/docs/components/broken_card/index.js",
+          "packages/docs/components/broken_card/fallback.js",
+        ],
+      };
+
+      await failingClient.ensureComponentsRegistered([comp]);
+
+      expect(warnings).toHaveLength(1);
+      const message = String(warnings[0]![0]);
+      expect(message).toContain("notist-member-broken-card");
+      expect(message).toContain(
+        "celestite-file://workspace/packages/docs/components/broken_card/index.js",
+      );
+      expect(message).toContain(
+        "celestite-file://workspace/packages/docs/components/broken_card/fallback.js",
+      );
+      expect(message).toContain("SyntaxError: unexpected token");
+
+      // Also warns once when module loads without defining the custom element
+      warnings.length = 0;
+      const undefinedClient = new NotistClient({
+        importModule: async () => ({}),
+      });
+      await undefinedClient.ensureComponentsRegistered([
+        {
+          tag: "notist-member-empty-export",
+          modulePath: "packages/docs/lib.not",
+          name: "empty_export",
+          entryPath: "packages/docs/components/empty_export/index.js",
+          scriptCandidates: [],
+        },
+      ]);
+      expect(warnings).toHaveLength(1);
+      expect(String(warnings[0]![0])).toContain("notist-member-empty-export");
+      expect(String(warnings[0]![0])).toContain(
+        "packages/docs/components/empty_export/index.js",
+      );
+      expect(String(warnings[0]![0])).toContain("did not define");
+
+      // Does NOT warn when an earlier candidate fails but a later candidate succeeds
+      warnings.length = 0;
+      const fallbackClient = new NotistClient({
+        importModule: async (url: string) => {
+          if (url.includes("primary.js")) {
+            throw new Error("404 Not Found");
+          }
+          return {
+            default:
+              class RecoveredComponent {} as unknown as CustomElementConstructor,
+          };
+        },
+      });
+      await fallbackClient.ensureComponentsRegistered([
+        {
+          tag: "notist-member-recovered-card",
+          modulePath: "packages/docs/lib.not",
+          name: "recovered_card",
+          entryPath: "packages/docs/components/recovered_card/primary.js",
+          scriptCandidates: [
+            "packages/docs/components/recovered_card/fallback.js",
+          ],
+        },
+      ]);
+      expect(warnings).toHaveLength(0);
+      expect(env.registry.has("notist-member-recovered-card")).toBe(true);
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
 });

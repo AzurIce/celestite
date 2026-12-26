@@ -921,6 +921,26 @@ export interface WorkspaceCoreOptions {
   blockSensitivePaths?: boolean;
 }
 
+export function isNotistWatchTriggerPath(
+  relPath: string,
+  watchRoots: readonly string[],
+  kind?: "created" | "changed" | "deleted",
+): boolean {
+  const clean = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!clean) return false;
+  if (basename(clean).toLowerCase() === "notist.toml") return true;
+  for (const root of watchRoots) {
+    if (clean === root) return true;
+    if (clean.startsWith(`${root}/`)) {
+      const base = basename(clean);
+      if (kind === "deleted" || !base.includes(".")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Pure Node/TypeScript workspace engine with zero Electron dependency.
  * Shared between Electron desktop (`WorkspaceService`) and headless HTTP server (`celestite serve`).
@@ -1170,19 +1190,7 @@ export class WorkspaceCore {
     relPath: string,
     kind?: "created" | "changed" | "deleted",
   ): boolean {
-    const clean = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-    if (!clean) return false;
-    if (clean === "Notist.toml") return true;
-    for (const root of this.notistWatchRoots) {
-      if (clean === root) return true;
-      if (clean.startsWith(`${root}/`)) {
-        const base = basename(clean);
-        if (kind === "deleted" || !base.includes(".")) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return isNotistWatchTriggerPath(relPath, this.notistWatchRoots, kind);
   }
 
   private async syncWatchedDirs(): Promise<void> {

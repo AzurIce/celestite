@@ -1,9 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { VaultRailItem, WorkspaceSessionState } from "../shared/ipc";
-import { WorkspaceCore } from "./workspaceCore";
+import type {
+  VaultRailItem,
+  WorkspaceChangeEvent,
+  WorkspaceSessionState,
+} from "../shared/ipc";
+import { isNotistWatchTriggerPath, WorkspaceCore } from "./workspaceCore";
 
 const tempDirs: string[] = [];
 
@@ -145,5 +156,122 @@ describe("WorkspaceCore desktop dataDir & persisted history recovery", () => {
     );
 
     core.dispose();
+  });
+});
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 2500,
+  stepMs = 25,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  return predicate();
+}
+
+describe("Notist watch refresh triggers for workspace member manifests", () => {
+  test("isNotistWatchTriggerPath matches root and subpackage Notist.toml changes without matching unrelated files", () => {
+    const roots = ["packages/docs", "packages/docs/components"];
+
+    expect(isNotistWatchTriggerPath("Notist.toml", roots, "changed")).toBe(
+      true,
+    );
+    expect(
+      isNotistWatchTriggerPath("packages/docs/Notist.toml", roots, "changed"),
+    ).toBe(true);
+    expect(
+      isNotistWatchTriggerPath(
+        "packages/nested/sub/Notist.toml",
+        roots,
+        "created",
+      ),
+    ).toBe(true);
+    expect(
+      isNotistWatchTriggerPath("packages\\docs\\notist.toml", roots, "deleted"),
+    ).toBe(true);
+
+    // Ordinary component files and similarly named files do not trigger dir refresh on edit
+    expect(
+      isNotistWatchTriggerPath(
+        "packages/docs/components/card.js",
+        roots,
+        "changed",
+      ),
+    ).toBe(false);
+    expect(
+      isNotistWatchTriggerPath(
+        "packages/docs/my-Notist.toml",
+        roots,
+        "changed",
+      ),
+    ).toBe(false);
+    expect(isNotistWatchTriggerPath("Notist.toml.bak", roots, "changed")).toBe(
+      false,
+    );
+    expect(isNotistWatchTriggerPath("notes/readme.md", roots, "changed")).toBe(
+      false,
+    );
+  });
+
+  test("updating a subpackage Notist.toml refreshes watched component directories", async () => {
+    const rawRoot = await makeTempDir("celestite-notist-member-refresh-");
+    const root = await realpath(rawRoot);
+
+    await mkdir(join(root, "packages/docs/widgets/chart"), { recursive: true });
+    await writeFile(
+      join(root, "Notist.toml"),
+      `[workspace]\nmembers = ["packages/docs"]\n`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "packages/docs/Notist.toml"),
+      `[package]\nname = "docs"\n`,
+      "utf8",
+    );
+    const chartEntry = join(root, "packages/docs/widgets/chart/index.js");
+    await writeFile(chartEntry, "export default class ChartV1 {}\n", "utf8");
+
+    const received: WorkspaceChangeEvent[] = [];
+    const core = new WorkspaceCore({
+      enableGit: false,
+      emitter: {
+        onWorkspaceChanged: (event) => {
+          received.push(event);
+        },
+      },
+    });
+
+    try {
+      const snapshot = await core.openWorkspace(root);
+      expect(snapshot).not.toBeNull();
+      // Give initial async refreshNotistWatchedDirs a brief moment to settle
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Edit subpackage Notist.toml to declare [[component]] pointing to widgets/chart/index.js
+      await core.writeFileContent(
+        "packages/docs/Notist.toml",
+        `[package]\nname = "docs"\n\n[[component]]\nname = "chart"\nentry = "widgets/chart/index.js"\n`,
+      );
+      await new Promise((r) => setTimeout(r, 120));
+
+      // External edit to the newly watched component file must now be observed
+      await writeFile(chartEntry, "export default class ChartV2 {}\n", "utf8");
+
+      const observed = await waitForCondition(() =>
+        received.some((e) =>
+          e.changes.some(
+            (c) =>
+              c.path === "packages/docs/widgets/chart/index.js" &&
+              c.kind === "changed",
+          ),
+        ),
+      );
+      expect(observed).toBe(true);
+    } finally {
+      core.dispose();
+    }
   });
 });

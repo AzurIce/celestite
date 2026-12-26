@@ -15,6 +15,7 @@ import {
   decodeNotistPackageAsset,
   isNotistPackageAssetPath,
   normalizeNotistPackageAssetPath,
+  parseNotistManifest,
   parseNotistManifestLocalDepPaths,
   stripNotistRevisionPrefix,
 } from "./notistAssets";
@@ -319,5 +320,168 @@ path = "./ignored-build-field"
       maxDirs: 2,
     });
     expect(capped.watchDirs).toHaveLength(2);
+  });
+
+  test("parses [workspace] members and [[component]] entries from Notist.toml", () => {
+    const manifest = `
+[workspace]
+# members = ["ignored-comment"]
+members = [
+  "packages/docs", # trailing comment
+  'packages/slides',
+  "packages/docs",
+]
+
+[package]
+members = ["ignored-in-package"]
+
+[[component]]
+name = "card"
+entry = "widgets/card/index.js" # inline comment
+
+[[component]]
+name = "badge"
+dir = './_components/badge'
+
+[[component]]
+name = "chart"
+path = "charts/line/main.mjs"
+
+[[other]]
+entry = "ignored/entry.js"
+`;
+
+    expect(parseNotistManifest(manifest)).toEqual({
+      workspaceMembers: ["packages/docs", "packages/slides"],
+      localDepPaths: [],
+      componentPaths: [
+        "widgets/card/index.js",
+        "./_components/badge",
+        "charts/line/main.mjs",
+      ],
+    });
+  });
+
+  test("scans [workspace] members manifests for local deps, [[component]] dirs, and components/_components trees without escaping workspace root", async () => {
+    const parent = await realpath(
+      await mkdtemp(join(tmpdir(), "celestite-notist-ws-members-")),
+    );
+    tempDirs.push(parent);
+
+    const workspaceRoot = join(parent, "repo");
+    const externalPkg = join(parent, "external-pkg");
+    await mkdir(workspaceRoot, { recursive: true });
+    await mkdir(join(externalPkg, "components", "ext"), { recursive: true });
+    await writeFile(
+      join(externalPkg, "Notist.toml"),
+      `[[component]]\nname = "ext"\nentry = "components/ext/index.js"\n`,
+      "utf8",
+    );
+
+    // Root workspace manifest
+    await writeFile(
+      join(workspaceRoot, "Notist.toml"),
+      `
+[workspace]
+members = [
+  ".",
+  "packages/docs",
+  "./packages/docs",
+  "packages/no-manifest",
+  "packages/missing",
+  "../external-pkg",
+  "packages/escape-member",
+]
+`,
+      "utf8",
+    );
+
+    // Symlink member attempting to escape workspaceRoot
+    await mkdir(join(workspaceRoot, "packages"), { recursive: true });
+    await symlink(externalPkg, join(workspaceRoot, "packages/escape-member"));
+
+    // Member without Notist.toml (its arbitrary components/ should NOT be walked)
+    await mkdir(
+      join(workspaceRoot, "packages/no-manifest/components/unrelated"),
+      { recursive: true },
+    );
+
+    // Shared sibling package inside workspaceRoot
+    await mkdir(
+      join(workspaceRoot, "packages/shared-ui/_components/theme/nested"),
+      { recursive: true },
+    );
+
+    // Valid member with Notist.toml, local dep, [[component]], components/, and _components/
+    const docsDir = join(workspaceRoot, "packages/docs");
+    await mkdir(join(docsDir, "widgets/card/helpers"), { recursive: true });
+    await mkdir(join(docsDir, "components/callout"), { recursive: true });
+    await mkdir(join(docsDir, "_components/timeline/sub"), { recursive: true });
+    await mkdir(join(docsDir, "components/node_modules/ignored"), {
+      recursive: true,
+    });
+    await symlink(externalPkg, join(docsDir, "components/escape-child"));
+    await writeFile(
+      join(docsDir, "widgets/card/index.js"),
+      "export default class Card {}\n",
+      "utf8",
+    );
+    await writeFile(
+      join(docsDir, "Notist.toml"),
+      `
+[package]
+name = "docs"
+
+[dependencies]
+shared = { path = "../shared-ui" }
+outside = { path = "../../../external-pkg" }
+
+[[component]]
+name = "card"
+entry = "widgets/card/index.js"
+
+[[component]]
+name = "evil"
+entry = "../../../external-pkg/components/ext/index.js"
+`,
+      "utf8",
+    );
+
+    const result = await collectNotistWatchDirs(workspaceRoot);
+
+    expect(result.watchDirs).toEqual(
+      expect.arrayContaining([
+        "packages/docs",
+        "packages/shared-ui",
+        "packages/shared-ui/_components",
+        "packages/shared-ui/_components/theme",
+        "packages/shared-ui/_components/theme/nested",
+        "packages/docs/widgets/card",
+        "packages/docs/widgets/card/helpers",
+        "packages/docs/components",
+        "packages/docs/components/callout",
+        "packages/docs/_components",
+        "packages/docs/_components/timeline",
+        "packages/docs/_components/timeline/sub",
+        "packages/no-manifest",
+      ]),
+    );
+
+    // Non-manifest member's components/ must not be walked
+    expect(result.watchDirs).not.toContain(
+      "packages/no-manifest/components/unrelated",
+    );
+    expect(result.watchDirs).not.toContain("packages/no-manifest/components");
+
+    // External paths, symlinks escaping root, and ignored segments must be excluded
+    expect(
+      result.watchDirs.some(
+        (d) =>
+          d.includes("external-pkg") ||
+          d.includes("escape-member") ||
+          d.includes("escape-child") ||
+          d.includes("node_modules"),
+      ),
+    ).toBe(false);
   });
 });
