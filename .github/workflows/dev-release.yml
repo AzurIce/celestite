@@ -36,6 +36,14 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Ensure ripgrep is installed
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
+          fi
+          rg --version
+
       - name: Check formatting
         run: bun run format:check
 
@@ -79,7 +87,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             name: macos-arm64
             eb_args: --mac dmg zip --arm64
             unpacked_dir: release/mac-arm64/Celestite.app

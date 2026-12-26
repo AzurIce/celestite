@@ -4,7 +4,7 @@ import type {
   OrcaNotistCardRecord,
   OrcaTurnUpdateEvent,
 } from "@shared/orca";
-import { parseAgentReadResponse } from "../../../main/orcaBridge";
+import { parseAgentReadResponse } from "../../../core/orcaBridge";
 import { resolveMessageRenderCards } from "./cards";
 import { createOrcaController, type OrcaBridgeApi } from "./controller";
 

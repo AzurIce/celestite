@@ -54,68 +54,73 @@ afterEach(async () => {
   }
 });
 
+const hasRipgrep = Boolean(Bun.which("rg"));
+
 describe("searchVaultInRoot & listAllFilesInRoot", () => {
   for (const mode of ["rg", "node"] as const) {
-    test(`searches vault accurately and skips sensitive/ignored/binary files (${mode})`, async () => {
-      const vault = await createTempVault();
-      const outside = await mkdtemp(join(tmpdir(), "celestite-outside-"));
-      tempDirs.push(outside);
-      await writeFile(join(outside, "leak.md"), "Celestite outside secret\n");
-      await symlink(join(outside, "leak.md"), join(vault, "notes/escape.md"));
+    test.skipIf(mode === "rg" && !hasRipgrep)(
+      `searches vault accurately and skips sensitive/ignored/binary files (${mode})`,
+      async () => {
+        const vault = await createTempVault();
+        const outside = await mkdtemp(join(tmpdir(), "celestite-outside-"));
+        tempDirs.push(outside);
+        await writeFile(join(outside, "leak.md"), "Celestite outside secret\n");
+        await symlink(join(outside, "leak.md"), join(vault, "notes/escape.md"));
 
-      const opts =
-        mode === "node"
-          ? { forceNodeFallback: true }
-          : { forceNodeFallback: false };
+        const opts =
+          mode === "node"
+            ? { forceNodeFallback: true }
+            : { forceNodeFallback: false };
 
-      const res = await searchVaultInRoot(vault, "celestite", opts);
-      expect(res.engine).toBe(mode);
-      const paths = new Set(res.matches.map((m) => m.path));
-      expect(paths.has("notes/intro.not")).toBe(true);
-      expect(paths.has("projects/spec.md")).toBe(true);
-      // Blocked sensitive & ignored & binary & escaping symlink must never appear
-      expect(paths.has(".env")).toBe(false);
-      expect(paths.has("notes/.env.local")).toBe(false);
-      expect(paths.has(".git/HEAD")).toBe(false);
-      expect(paths.has("node_modules/pkg/index.js")).toBe(false);
-      expect(paths.has("notes/binary.dat")).toBe(false);
-      expect(paths.has("notes/escape.md")).toBe(false);
+        const res = await searchVaultInRoot(vault, "celestite", opts);
+        expect(res.engine).toBe(mode);
+        const paths = new Set(res.matches.map((m) => m.path));
+        expect(paths.has("notes/intro.not")).toBe(true);
+        expect(paths.has("projects/spec.md")).toBe(true);
+        // Blocked sensitive & ignored & binary & escaping symlink must never appear
+        expect(paths.has(".env")).toBe(false);
+        expect(paths.has("notes/.env.local")).toBe(false);
+        expect(paths.has(".git/HEAD")).toBe(false);
+        expect(paths.has("node_modules/pkg/index.js")).toBe(false);
+        expect(paths.has("notes/binary.dat")).toBe(false);
+        expect(paths.has("notes/escape.md")).toBe(false);
 
-      // Verify CJK line match offsets accurately slice the match text
-      const cjkMatch = res.matches.find(
-        (m) => m.path === "notes/intro.not" && m.line === 2,
-      );
-      expect(cjkMatch).toBeDefined();
-      expect(
-        cjkMatch!.lineText.slice(cjkMatch!.matchStart, cjkMatch!.matchEnd),
-      ).toBe("Celestite");
+        // Verify CJK line match offsets accurately slice the match text
+        const cjkMatch = res.matches.find(
+          (m) => m.path === "notes/intro.not" && m.line === 2,
+        );
+        expect(cjkMatch).toBeDefined();
+        expect(
+          cjkMatch!.lineText.slice(cjkMatch!.matchStart, cjkMatch!.matchEnd),
+        ).toBe("Celestite");
 
-      // Scope filter
-      const scoped = await searchVaultInRoot(vault, "celestite", {
-        ...opts,
-        scope: "projects",
-      });
-      expect(scoped.matches.every((m) => m.path.startsWith("projects/"))).toBe(
-        true,
-      );
-      expect(scoped.matches.length).toBe(1);
+        // Scope filter
+        const scoped = await searchVaultInRoot(vault, "celestite", {
+          ...opts,
+          scope: "projects",
+        });
+        expect(
+          scoped.matches.every((m) => m.path.startsWith("projects/")),
+        ).toBe(true);
+        expect(scoped.matches.length).toBe(1);
 
-      // Case sensitive
-      const sensitive = await searchVaultInRoot(vault, "CELESTITE", {
-        ...opts,
-        caseSensitive: true,
-      });
-      expect(sensitive.matches.length).toBe(1);
-      expect(sensitive.matches[0]?.line).toBe(3);
+        // Case sensitive
+        const sensitive = await searchVaultInRoot(vault, "CELESTITE", {
+          ...opts,
+          caseSensitive: true,
+        });
+        expect(sensitive.matches.length).toBe(1);
+        expect(sensitive.matches[0]?.line).toBe(3);
 
-      // Max results truncation
-      const limited = await searchVaultInRoot(vault, "celestite", {
-        ...opts,
-        maxResults: 2,
-      });
-      expect(limited.matches.length).toBe(2);
-      expect(limited.truncated).toBe(true);
-    });
+        // Max results truncation
+        const limited = await searchVaultInRoot(vault, "celestite", {
+          ...opts,
+          maxResults: 2,
+        });
+        expect(limited.matches.length).toBe(2);
+        expect(limited.truncated).toBe(true);
+      },
+    );
   }
 
   test("falls back gracefully to node engine when rg binary is missing", async () => {
