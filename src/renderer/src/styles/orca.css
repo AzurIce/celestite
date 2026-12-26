@@ -239,6 +239,11 @@
 
 /* ── Cross-Bot Add Picker Popover ───────────────────────────────────── */
 
+.orca-add-popover {
+  container-type: inline-size;
+  container-name: orca-add-popover;
+}
+
 .orca-add-new-bar {
   display: flex;
   align-items: center;
@@ -266,6 +271,7 @@
   font-family: var(--font-ui);
   font-size: 11.5px;
   outline: none;
+  box-sizing: border-box;
 }
 
 .orca-add-new-title:focus {
@@ -291,11 +297,31 @@
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .orca-add-new-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-strong);
+}
+
+@container orca-add-popover (max-width: 280px) {
+  .orca-add-new-bar {
+    flex-wrap: wrap;
+    gap: 5px 6px;
+  }
+
+  .orca-add-new-title {
+    order: -1;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .orca-add-new-bot {
+    flex: 1 1 auto;
+    max-width: none;
+    min-width: 0;
+  }
 }
 
 .orca-picker-label {
