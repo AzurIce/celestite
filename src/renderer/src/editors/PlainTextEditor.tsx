@@ -18,6 +18,7 @@ import {
   type TextMetrics,
 } from "./cm/extensions";
 import { createLspExtension } from "./cm/lspExtension";
+import { createMinimapExtension } from "./cm/minimap/minimapExtension";
 import { codeEditorTheme } from "./cm/theme";
 
 interface PlainTextEditorProps {
@@ -109,6 +110,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
   });
 
   const wordWrap = createMemo(() => props.ctx.workspace.settings().wordWrap);
+  const minimapMode = createMemo(() => props.ctx.workspace.settings().minimap);
   const mode = createMemo(
     () => props.ctx.workspace.settings().semanticHighlighting,
   );
@@ -116,6 +118,10 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
 
   const extensions = createMemo(() => {
     const wrap = wordWrap() ? [EditorView.lineWrapping] : [];
+    const minimapExt =
+      minimapMode() !== "never"
+        ? [createMinimapExtension({ mode: minimapMode() })]
+        : [];
     const readOnlyExt = isReadOnly() ? [EditorState.readOnly.of(true)] : [];
     const size = tabSize();
     return [
@@ -123,6 +129,7 @@ export function PlainTextEditor(props: PlainTextEditorProps) {
       ...baseCodeExtensions,
       ...langExtensions(),
       ...wrap,
+      ...minimapExt,
       ...readOnlyExt,
       ...lspExtensions(),
       EditorState.tabSize.of(size),

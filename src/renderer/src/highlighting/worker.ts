@@ -20,6 +20,25 @@ self.onmessage = async (event: MessageEvent<SyntaxRequest>) => {
       self.postMessage({ id, line } satisfies SyntaxReply);
       return;
     }
+    if (request.type === "minimap") {
+      const document = documents.get(id);
+      if (!document) return;
+      try {
+        const tokens = await document.highlightMinimap(request.range);
+        if (documents.has(id)) {
+          self.postMessage({
+            id,
+            type: "minimap",
+            seq: request.seq,
+            range: request.range,
+            tokens,
+          } satisfies SyntaxReply);
+        }
+      } catch {
+        // Minimap highlighting is best-effort; never tear down the main session.
+      }
+      return;
+    }
     if (request.type === "open") {
       documents.set(
         id,

@@ -275,3 +275,37 @@ describe("Notist watch refresh triggers for workspace member manifests", () => {
     }
   });
 });
+
+describe("WorkspaceCore settings sanitization", () => {
+  test("sanitizes minimap mode and toggleMinimap shortcut from persisted settings.json", async () => {
+    const root = await makeTempDir("celestite-minimap-settings-");
+    await mkdir(join(root, ".celestite"), { recursive: true });
+    await writeFile(
+      join(root, ".celestite", "settings.json"),
+      JSON.stringify({
+        minimap: "invalid-mode",
+        shortcuts: { toggleMinimap: "Mod+Shift+M" },
+      }),
+      "utf8",
+    );
+
+    const core = new WorkspaceCore({ enableGit: false });
+    try {
+      const snap = await core.openWorkspace(root);
+      expect(snap).not.toBeNull();
+      expect(snap!.settings.minimap).toBe("auto");
+      expect(snap!.settings.shortcuts.toggleMinimap).toBe("Mod+Shift+M");
+
+      await core.saveSettings({
+        ...snap!.settings,
+        minimap: "always",
+      });
+      const persisted = JSON.parse(
+        await readFile(join(root, ".celestite", "settings.json"), "utf8"),
+      ) as { minimap: string };
+      expect(persisted.minimap).toBe("always");
+    } finally {
+      core.dispose();
+    }
+  });
+});

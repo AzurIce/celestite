@@ -328,6 +328,12 @@ function sanitizeSettings(raw: unknown): WorkspaceSettings {
       typeof obj.wordWrap === "boolean"
         ? obj.wordWrap
         : DEFAULT_WORKSPACE_SETTINGS.wordWrap,
+    minimap:
+      obj.minimap === "auto" ||
+      obj.minimap === "always" ||
+      obj.minimap === "never"
+        ? obj.minimap
+        : DEFAULT_WORKSPACE_SETTINGS.minimap,
     autoSave,
     autoSaveDelayMs,
     showHiddenFiles:

@@ -1,5 +1,10 @@
 import type { LanguageId } from "../../../shared/languages";
-import type { HighlightReply, SyntaxRequest, SyntaxReply } from "./protocol";
+import type {
+  HighlightReply,
+  MinimapHighlightReply,
+  SyntaxRequest,
+  SyntaxReply,
+} from "./protocol";
 import type { Span } from "./ranges";
 
 let worker: Worker | undefined;
@@ -52,10 +57,15 @@ export function openHighlightSession(
   lines: string[],
   viewports: Span[],
   receive: (reply: HighlightReply) => void,
+  receiveMinimap?: (reply: MinimapHighlightReply) => void,
 ) {
   const id = ++nextId;
   sessions.set(id, (reply) => {
     if ("line" in reply) return;
+    if ("type" in reply && reply.type === "minimap") {
+      receiveMinimap?.(reply);
+      return;
+    }
     if ("error" in reply) release(id);
     receive(reply);
   });
@@ -63,6 +73,9 @@ export function openHighlightSession(
   return {
     update(viewports: Span[], changes?: unknown) {
       send({ type: "update", id, changes, viewports });
+    },
+    requestMinimap(range: Span, seq: number) {
+      send({ type: "minimap", id, range, seq });
     },
     close() {
       send({ type: "close", id });

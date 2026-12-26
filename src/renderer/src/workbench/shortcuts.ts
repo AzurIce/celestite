@@ -51,6 +51,12 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     defaultBinding: DEFAULT_SHORTCUTS.toggleTerminal,
   },
   {
+    id: "toggleMinimap",
+    label: "Toggle minimap",
+    description: "Show or hide the code minimap in Plain text view",
+    defaultBinding: DEFAULT_SHORTCUTS.toggleMinimap,
+  },
+  {
     id: "switchEditorView",
     label: "Switch editor view",
     description: "Cycle between available views for the active file",

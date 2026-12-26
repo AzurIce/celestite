@@ -13,7 +13,16 @@ export type HighlightRequest =
       viewports: Span[];
     }
   | { id: number; type: "update"; changes?: unknown; viewports: Span[] }
+  | { id: number; type: "minimap"; range: Span; seq: number }
   | { id: number; type: "close" };
+
+export type MinimapHighlightReply = {
+  id: number;
+  type: "minimap";
+  seq: number;
+  range: Span;
+  tokens: Highlight[];
+};
 
 export type HighlightReply =
   { id: number; tokens: Highlight[] } | { id: number; error: string };
@@ -22,4 +31,5 @@ export type SyntaxRequest =
   | HighlightRequest
   | { id: number; type: "anchor"; content: string; anchor: string };
 
-export type SyntaxReply = HighlightReply | { id: number; line: number | null };
+export type SyntaxReply =
+  HighlightReply | MinimapHighlightReply | { id: number; line: number | null };

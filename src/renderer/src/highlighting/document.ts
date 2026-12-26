@@ -213,6 +213,23 @@ export class SyntaxDocument {
     }
   }
 
+  /**
+   * Shallow root-language highlight query for the minimap window.
+   * Reuses the already-parsed incremental root Tree without touching or evicting
+   * any injected sub-language layers cached for the active editor viewport.
+   */
+  async highlightMinimap(range: Span): Promise<Highlight[]> {
+    const from = Math.max(0, Math.min(range.from, this.doc.length));
+    const to = Math.max(from, Math.min(range.to, this.doc.length));
+    if (this.disposed || from >= to) return [];
+    const grammar = await loadGrammar(this.language);
+    if (this.disposed) return [];
+    const tree = this.parse(grammar, this.language, [], this.language);
+    return highlightsFor(tree, grammar, [], { from, to }).sort(
+      compareHighlights,
+    );
+  }
+
   dispose() {
     this.disposed = true;
     for (const layer of this.layers.values()) layer.tree.delete();

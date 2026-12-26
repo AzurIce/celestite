@@ -236,6 +236,7 @@ export const IPC_CHANNELS = {
 export type ThemePreference = "system" | "light" | "dark";
 export type AutoSaveMode = "off" | "afterDelay" | "onBlur";
 export type ScopeViewMode = "pills" | "tree";
+export type MinimapMode = "auto" | "always" | "never";
 
 export type ShortcutActionId =
   | "save"
@@ -245,6 +246,7 @@ export type ShortcutActionId =
   | "openSettings"
   | "toggleSidebar"
   | "toggleTerminal"
+  | "toggleMinimap"
   | "switchEditorView"
   | "goToSymbol"
   | "askBot";
@@ -259,6 +261,7 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   openSettings: "Mod+,",
   toggleSidebar: "Mod+B",
   toggleTerminal: "Ctrl+`",
+  toggleMinimap: "",
   switchEditorView: "Mod+E",
   goToSymbol: "Mod+T",
   askBot: "Mod+Shift+L",
@@ -281,6 +284,7 @@ export interface WorkspaceSettings {
   markdownMaxWidth: number;
   tabSize: number;
   wordWrap: boolean;
+  minimap: MinimapMode;
   autoSave: AutoSaveMode;
   autoSaveDelayMs: number;
   showHiddenFiles: boolean;
@@ -305,6 +309,7 @@ export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
   markdownMaxWidth: 720,
   tabSize: 2,
   wordWrap: false,
+  minimap: "auto",
   autoSave: "off",
   autoSaveDelayMs: 1000,
   showHiddenFiles: true,

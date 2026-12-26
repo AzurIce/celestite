@@ -1,7 +1,11 @@
 import { ChangeSet } from "@codemirror/state";
 import { expect, test } from "bun:test";
 import { lookupNotistAnchor, openHighlightSession } from "./client";
-import type { HighlightRequest, HighlightReply } from "./protocol";
+import type {
+  HighlightRequest,
+  HighlightReply,
+  MinimapHighlightReply,
+} from "./protocol";
 import type { Highlight } from "./tokens";
 
 test("one-shot Data ID lookups do not replace an active syntax session", async () => {
@@ -103,5 +107,56 @@ test("real Worker isolates split panes across open, delta, scroll and close", as
     expect(error).toContain("Unknown highlighting session");
   } finally {
     worker.terminate();
+  }
+});
+
+test("shallow minimap highlight query reuses root tree without breaking main session", async () => {
+  const lines = [
+    "export function alpha(x: number): string {",
+    "  return String(x);",
+    "}",
+    ...Array.from({ length: 20 }, (_, i) => `const v${i} = ${i};`),
+    "export function omega(y: boolean): number {",
+    "  return y ? 1 : 0;",
+    "}",
+  ];
+  const fullText = lines.join("\n");
+  const firstLineRange = { from: 0, to: lines[0].length };
+  const minimapRange = { from: 0, to: fullText.length };
+
+  let resolveMain!: (reply: HighlightReply) => void;
+  let resolveMini!: (reply: MinimapHighlightReply) => void;
+  const mainPromise = new Promise<HighlightReply>((r) => {
+    resolveMain = r;
+  });
+  const miniPromise = new Promise<MinimapHighlightReply>((r) => {
+    resolveMini = r;
+  });
+
+  const session = openHighlightSession(
+    "typescript",
+    lines,
+    [firstLineRange],
+    (reply) => resolveMain(reply),
+    (reply) => resolveMini(reply),
+  );
+  try {
+    const mainReply = await mainPromise;
+    expect("tokens" in mainReply).toBe(true);
+
+    session.requestMinimap(minimapRange, 7);
+    const miniReply = await miniPromise;
+    expect(miniReply.type).toBe("minimap");
+    expect(miniReply.seq).toBe(7);
+    expect(miniReply.range).toEqual(minimapRange);
+    // Should include tokens well outside the initial firstLineRange viewport
+    expect(
+      miniReply.tokens.some(
+        (t) =>
+          t.kind === "function" && fullText.slice(t.from, t.to) === "omega",
+      ),
+    ).toBe(true);
+  } finally {
+    session.close();
   }
 });

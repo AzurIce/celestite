@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_SHORTCUTS,
   type AutoSaveMode,
+  type MinimapMode,
   type ShortcutActionId,
   type ThemePreference,
 } from "@shared/ipc";
@@ -113,6 +114,12 @@ const AUTO_SAVE_OPTIONS: { value: AutoSaveMode; label: string }[] = [
   { value: "off", label: "Off" },
   { value: "afterDelay", label: "After delay" },
   { value: "onBlur", label: "On blur" },
+];
+
+const MINIMAP_OPTIONS: { value: MinimapMode; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
 ];
 
 export function SettingsModal(props: SettingsModalProps) {
@@ -561,6 +568,46 @@ export function SettingsModal(props: SettingsModalProps) {
                 >
                   <span class="toggle-thumb" />
                 </button>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label">Minimap</div>
+                  <div class="setting-desc">
+                    {s().minimap === "never"
+                      ? "Hide code overview in Plain text view"
+                      : s().minimap === "always"
+                        ? "Always show code overview in Plain text view"
+                        : "Show code overview in wide, scrollable Plain text panes"}
+                  </div>
+                </div>
+                <div
+                  class="segmented-control"
+                  role="group"
+                  aria-label="Minimap"
+                >
+                  <For each={MINIMAP_OPTIONS}>
+                    {(opt) => (
+                      <button
+                        type="button"
+                        aria-pressed={
+                          s().minimap === opt.value ? "true" : "false"
+                        }
+                        class={{
+                          "segmented-btn": true,
+                          "is-active": s().minimap === opt.value,
+                        }}
+                        onClick={() =>
+                          void props.workspace.updateSettings({
+                            minimap: opt.value,
+                          })
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </div>
 
               <FolderSetting

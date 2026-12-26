@@ -267,9 +267,14 @@ export default function App() {
     terminal.applyTheme(resolved);
   };
 
+  let lastEnabledMinimapMode: "auto" | "always" = "auto";
+
   createEffect(
     () => workspace.settings(),
     (s) => {
+      if (s.minimap !== "never") {
+        lastEnabledMinimapMode = s.minimap;
+      }
       const rootStyle = document.documentElement.style;
       rootStyle.setProperty("--editor-font-size", `${s.editorFontSize}px`);
       rootStyle.setProperty(
@@ -870,6 +875,15 @@ export default function App() {
           e.stopPropagation();
           layout.togglePrimaryDock();
           break;
+        case "toggleMinimap": {
+          e.preventDefault();
+          e.stopPropagation();
+          const current = workspace.settings().minimap;
+          void workspace.updateSettings({
+            minimap: current === "never" ? lastEnabledMinimapMode : "never",
+          });
+          break;
+        }
         case "switchEditorView":
           e.preventDefault();
           e.stopPropagation();
