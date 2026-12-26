@@ -135,7 +135,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 const WEB_CSP_HEADER =
-  "default-src 'self'; script-src 'self' https: 'unsafe-eval' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' https: 'unsafe-inline'; font-src 'self' https: data:; img-src 'self' https: http: data: blob:; media-src 'self' https: blob:; connect-src 'self' http: https: ws: wss: data: blob:; worker-src 'self' blob:; frame-src 'self' blob:";
+  "default-src 'self'; script-src 'self' https: 'unsafe-eval' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' https: 'unsafe-inline'; font-src 'self' https: data:; img-src 'self' https: http: data: blob:; media-src 'self' https: http: blob:; connect-src 'self' http: https: ws: wss: data: blob:; worker-src 'self' blob:; frame-src 'self' blob:";
 
 function setSecurityHeaders(res: ServerResponse, isHtml = false): void {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) {

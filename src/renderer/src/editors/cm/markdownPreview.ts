@@ -8,6 +8,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { isVideoPath } from "../extensions";
 import {
   analyzeListContext,
   ListBulletWidget,
@@ -38,7 +39,47 @@ interface PendingDeco {
   isReplace?: boolean;
 }
 
-class MarkdownImageWidget extends WidgetType {
+const MD_MEDIA_CODE_ICON_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/><line x1="9" y1="3" x2="7" y2="13"/></svg>`;
+
+function eventTargetsMediaOrToolbar(event: Event): boolean {
+  const matchesTarget = (node: unknown): boolean => {
+    if (!node || typeof node !== "object") return false;
+    const el = node as Element;
+    if (typeof el.matches === "function") {
+      if (
+        el.matches("video, audio, .cm-md-media-toolbar, .cm-md-media-action")
+      ) {
+        return true;
+      }
+    } else if (typeof el.tagName === "string") {
+      const tag = el.tagName.toLowerCase();
+      if (tag === "video" || tag === "audio") return true;
+    }
+    return false;
+  };
+
+  const path =
+    typeof event.composedPath === "function" ? event.composedPath() : [];
+  if (path.length > 0) {
+    for (const node of path) {
+      if (matchesTarget(node)) return true;
+    }
+    return false;
+  }
+
+  const target = event.target as Element | null;
+  if (!target) return false;
+  if (typeof target.closest === "function") {
+    return Boolean(
+      target.closest("video, audio, .cm-md-media-toolbar, .cm-md-media-action"),
+    );
+  }
+  return matchesTarget(target);
+}
+
+export class MarkdownImageWidget extends WidgetType {
+  private readonly isVideo: boolean;
+
   constructor(
     private readonly rawSrc: string,
     private readonly alt: string,
@@ -46,6 +87,7 @@ class MarkdownImageWidget extends WidgetType {
     private readonly docPath: string,
   ) {
     super();
+    this.isVideo = isVideoPath(rawSrc);
   }
 
   eq(other: MarkdownImageWidget): boolean {
@@ -63,18 +105,58 @@ class MarkdownImageWidget extends WidgetType {
       this.alt,
       this.title,
       this.docPath,
-      "cm-md-image",
+      this.isVideo ? "cm-md-video" : "cm-md-image",
     );
-    el.addEventListener("mousedown", (e) => {
-      e.preventDefault();
+
+    const enterSourceMode = () => {
       const pos = view.posAtDOM(el);
       view.dispatch({ selection: { anchor: pos } });
       view.focus();
+    };
+
+    if (!this.isVideo) {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        enterSourceMode();
+      });
+      return el;
+    }
+
+    if (el.querySelector("video")) {
+      const toolbar = document.createElement("span");
+      toolbar.className = "cm-md-media-toolbar";
+
+      const sourceBtn = document.createElement("button");
+      sourceBtn.type = "button";
+      sourceBtn.className = "cm-md-media-action";
+      sourceBtn.title = "Edit Markdown source";
+      sourceBtn.setAttribute("aria-label", "Edit Markdown source");
+      sourceBtn.innerHTML = MD_MEDIA_CODE_ICON_SVG;
+      sourceBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      sourceBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        enterSourceMode();
+      });
+      toolbar.appendChild(sourceBtn);
+      el.appendChild(toolbar);
+    }
+
+    el.addEventListener("mousedown", (e) => {
+      if (eventTargetsMediaOrToolbar(e)) return;
+      e.preventDefault();
+      enterSourceMode();
     });
     return el;
   }
 
   ignoreEvent(event: Event): boolean {
+    if (this.isVideo) {
+      return true;
+    }
     return event.type !== "mousedown";
   }
 }
@@ -693,6 +775,62 @@ const markdownLivePreviewTheme = EditorView.theme({
     margin: "6px 0",
     cursor: "pointer",
     textIndent: "0",
+  },
+  ".cm-md-video-wrap": {
+    position: "relative",
+    display: "inline-block",
+    maxWidth: "100%",
+    margin: "6px 0",
+    verticalAlign: "middle",
+    textIndent: "0",
+  },
+  ".cm-md-video": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "480px",
+    height: "auto",
+    borderRadius: "6px",
+    backgroundColor: "var(--bg-chrome)",
+    cursor: "default",
+    textIndent: "0",
+  },
+  ".cm-md-media-toolbar": {
+    position: "absolute",
+    top: "6px",
+    right: "6px",
+    zIndex: "5",
+    display: "flex",
+    alignItems: "center",
+    gap: "2px",
+    padding: "2px",
+    borderRadius: "5px",
+    border: "1px solid var(--border)",
+    backgroundColor: "color-mix(in srgb, var(--bg-canvas) 82%, transparent)",
+    backdropFilter: "blur(6px)",
+    opacity: "0",
+    pointerEvents: "none",
+    transition: "opacity 120ms ease",
+  },
+  ".cm-md-video-wrap:hover .cm-md-media-toolbar, .cm-md-media-toolbar:has(.cm-md-media-action:focus-visible)":
+    {
+      opacity: "1",
+      pointerEvents: "auto",
+    },
+  ".cm-md-media-action": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "3px 5px",
+    borderRadius: "4px",
+    border: "1px solid transparent",
+    backgroundColor: "transparent",
+    color: "var(--text-secondary)",
+    cursor: "pointer",
+  },
+  ".cm-md-media-action:hover, .cm-md-media-action:focus-visible": {
+    backgroundColor: "var(--bg-hover)",
+    color: "var(--text-primary)",
+    outline: "none",
   },
 });
 

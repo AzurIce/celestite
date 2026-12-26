@@ -1,3 +1,4 @@
+import { isVideoPath } from "../editors/extensions";
 import { resolveMarkdownAssetUrl } from "../editors/media";
 import { slugifyHeadingId } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
@@ -63,8 +64,8 @@ function renderInlineTokens(
 }
 
 function renderInlineText(text: string, docRelPath: string): string {
-  // Handle standalone image syntax `![alt](src)` before inline markdown tokens
-  const imageRe = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g;
+  // Handle standalone image/video syntax `![alt](src)` before inline markdown tokens
+  const imageRe = /!\[([^\]]*)\]\((<[^>\r\n]+>|[^)\s]+)(?:\s+"([^"]*)")?\)/g;
   let lastIdx = 0;
   let result = "";
   let match: RegExpExecArray | null;
@@ -75,11 +76,17 @@ function renderInlineText(text: string, docRelPath: string): string {
         docRelPath,
       );
     }
-    const alt = escapeHtml(match[1] ?? "");
+    const rawAlt = match[1] ?? "";
+    const alt = escapeHtml(rawAlt);
     const rawSrc = (match[2] ?? "").trim();
     const resolvedSrc = resolveMarkdownAssetUrl(docRelPath, rawSrc) ?? rawSrc;
     const titleAttr = match[3] ? ` title="${escapeHtml(match[3])}"` : "";
-    result += `<img src="${escapeHtml(resolvedSrc)}" alt="${alt}" loading="lazy"${titleAttr} />`;
+    if (isVideoPath(rawSrc)) {
+      const ariaAttr = rawAlt ? ` aria-label="${alt}"` : "";
+      result += `<video controls preload="metadata" playsinline src="${escapeHtml(resolvedSrc)}"${ariaAttr}${titleAttr}></video>`;
+    } else {
+      result += `<img src="${escapeHtml(resolvedSrc)}" alt="${alt}" loading="lazy"${titleAttr} />`;
+    }
     lastIdx = match.index + match[0].length;
   }
   if (lastIdx < text.length) {

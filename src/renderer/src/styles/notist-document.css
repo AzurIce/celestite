@@ -150,13 +150,38 @@
 }
 
 .notist-doc-prose img,
-.notist-doc-prose video,
 .notist-doc-prose figure {
   display: block;
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-sm);
   margin: 1em 0;
+}
+
+.notist-doc-prose video {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  height: auto;
+  border-radius: var(--radius-md);
+  margin: 1em 0;
+  background: var(--bg-chrome);
+  box-sizing: border-box;
+}
+
+.notist-doc-media-fallback {
+  display: inline-block;
+  max-width: 100%;
+  padding: 4px 10px;
+  margin: 0.5em 0;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-chrome);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  box-sizing: border-box;
 }
 
 .notist-doc-prose figcaption {

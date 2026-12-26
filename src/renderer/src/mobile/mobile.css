@@ -1622,6 +1622,10 @@
   -webkit-user-select: none;
 }
 
+.mobile-main.is-block-select .mobile-block-selectable :is(video, audio) {
+  pointer-events: none;
+}
+
 .mobile-block-selectable {
   position: relative;
   border-radius: var(--radius-sm);

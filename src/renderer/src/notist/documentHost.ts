@@ -474,6 +474,44 @@ export function enhanceNotistDom(
     }
   }
 
+  // 1c. Attach lightweight error fallback on <video> elements so missing/unplayable
+  // media shows a clear dashed notice instead of an empty blank box.
+  const mediaCleanups: Array<() => void> = [];
+  for (const video of Array.from(container.querySelectorAll("video"))) {
+    if (video.getAttribute("data-celestite-media-bound") === "true") {
+      continue;
+    }
+    video.setAttribute("data-celestite-media-bound", "true");
+    const onError = () => {
+      if (disposed || !video.parentNode) return;
+      const fallback = doc.createElement("span");
+      fallback.className = "notist-doc-media-fallback";
+      const rawSrc =
+        video.getAttribute("data-src") ??
+        video.getAttribute("src") ??
+        video.querySelector("source")?.getAttribute("src") ??
+        "";
+      const alt =
+        video.getAttribute("aria-label") ?? video.getAttribute("title") ?? "";
+      const label = rawSrc.trim() || "unknown";
+      fallback.textContent = alt.trim()
+        ? `Missing video: ${alt.trim()} (${label})`
+        : `Missing video: ${label}`;
+      copySourceMapAttrs(video, fallback);
+      video.parentNode.replaceChild(fallback, video);
+    };
+    video.addEventListener("error", onError);
+    mediaCleanups.push(() => {
+      video.removeEventListener?.("error", onError);
+    });
+    for (const source of Array.from(video.querySelectorAll("source"))) {
+      source.addEventListener("error", onError);
+      mediaCleanups.push(() => {
+        source.removeEventListener?.("error", onError);
+      });
+    }
+  }
+
   // 2. Enhance code blocks (Mermaid diagrams + Copy button on regular <pre>)
   const mermaidJobs: Array<{
     source: string;
@@ -644,6 +682,10 @@ export function enhanceNotistDom(
       clearTimeout(timer);
     }
     timers.clear();
+    for (const cleanup of mediaCleanups) {
+      cleanup();
+    }
+    mediaCleanups.length = 0;
     unsubMermaidTheme?.();
     unsubMermaidTheme = null;
   };

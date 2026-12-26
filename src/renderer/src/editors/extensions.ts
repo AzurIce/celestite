@@ -22,6 +22,35 @@ export const VIDEO_EXTENSIONS = [
   "mkv",
 ] as const;
 
+const VIDEO_EXTENSION_SET = new Set<string>(VIDEO_EXTENSIONS);
+
+/**
+ * Returns true if `rawSrc` (a workspace path or URL, optionally wrapped in
+ * angle brackets or containing `?query` / `#fragment`) has a supported video
+ * file extension (case-insensitive).
+ */
+export function isVideoPath(rawSrc: string): boolean {
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return false;
+  const unwrapped =
+    trimmed.startsWith("<") && trimmed.endsWith(">")
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
+  if (!unwrapped) return false;
+  const clean = unwrapped.split(/[?#]/, 1)[0] ?? "";
+  if (!clean) return false;
+
+  let pathPart = clean;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) {
+    const schemeEnd = clean.indexOf("://") + 3;
+    const slashIdx = clean.indexOf("/", schemeEnd);
+    if (slashIdx === -1) return false;
+    pathPart = clean.slice(slashIdx);
+  }
+
+  return VIDEO_EXTENSION_SET.has(getFileExtension(pathPart));
+}
+
 export const PDF_EXTENSIONS = ["pdf"] as const;
 
 export const EML_EXTENSIONS = ["eml"] as const;

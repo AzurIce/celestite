@@ -20,6 +20,7 @@ class MiniEl {
   innerHTML = "";
   classListSet = new Set<string>();
   scrolledWith: ScrollIntoViewOptions | null = null;
+  readonly listeners = new Map<string, Array<(e?: unknown) => void>>();
 
   constructor(
     tag: string,
@@ -100,7 +101,24 @@ class MiniEl {
     this.parentNode?.removeChild(this);
   }
 
-  addEventListener(): void {}
+  addEventListener(type: string, fn: (e?: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (e?: unknown) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+
+  emit(type: string): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) {
+      fn();
+    }
+  }
 
   closest(selector: string): MiniEl | null {
     const tokens = selector
@@ -338,5 +356,34 @@ describe("Shared NotistDocumentHost helpers", () => {
       css,
     );
     expect(katexRule?.[1]).toContain("text-align: center;");
+  });
+
+  test("enhanceNotistDom replaces errored <video> with Missing video fallback and cleans up listeners", () => {
+    const doc = new MiniDoc();
+    const root = doc.createElement("div");
+    const p = doc.createElement("p");
+    const video = doc.createElement("video");
+    video.setAttribute("src", "/api/files/clips/missing.mp4");
+    video.setAttribute("aria-label", "Missing clip");
+    video.setAttribute("data-notist-line", "12");
+    p.appendChild(video);
+    root.appendChild(p);
+
+    const cleanup = enhanceNotistDom(root as unknown as HTMLElement, {
+      vaultRoot: "/vault",
+      enableCodePathRefs: false,
+    });
+
+    video.emit("error");
+    expect(p.querySelector("video")).toBeNull();
+    const fallback = p.querySelector(".notist-doc-media-fallback");
+    expect(fallback).not.toBeNull();
+    expect(fallback!.textContent).toBe(
+      "Missing video: Missing clip (/api/files/clips/missing.mp4)",
+    );
+    expect(fallback!.getAttribute("data-notist-line")).toBe("12");
+
+    cleanup();
+    expect(video.listeners.get("error")?.length ?? 0).toBe(0);
   });
 });

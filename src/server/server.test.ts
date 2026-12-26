@@ -257,6 +257,32 @@ describe("Headless server — token auth, cookie exchange, read-only & sensitive
     expect(rangeRes.status).toBe(206);
     expect(rangeRes.headers.get("content-range")).toBe("bytes 4-9/20");
     expect(await rangeRes.text()).toBe("456789");
+
+    // 8. /api/files/*.mp4 serves video/mp4 with 206 Range + auth enforcement, and CSP media-src permits https/http/self/blob
+    const mp4Bytes = Buffer.from("00000018ftypmp4200000000mp42isom", "ascii");
+    await writeFile(join(vault, "docs", "clip.mp4"), mp4Bytes);
+
+    const unauthMp4 = await fetch(`${srv.baseUrl}/api/files/docs/clip.mp4`);
+    expect(unauthMp4.status).toBe(401);
+
+    const mp4RangeRes = await fetch(`${srv.baseUrl}/api/files/docs/clip.mp4`, {
+      headers: { ...authHeaders, Range: "bytes=0-11" },
+    });
+    expect(mp4RangeRes.status).toBe(206);
+    expect(mp4RangeRes.headers.get("content-type")).toBe("video/mp4");
+    expect(mp4RangeRes.headers.get("accept-ranges")).toBe("bytes");
+    expect(mp4RangeRes.headers.get("content-range")).toBe(
+      `bytes 0-11/${mp4Bytes.length}`,
+    );
+    expect(Buffer.from(await mp4RangeRes.arrayBuffer()).toString("ascii")).toBe(
+      "00000018ftyp",
+    );
+
+    const loginHtmlRes = await fetch(`${srv.baseUrl}/`, {
+      headers: { Accept: "text/html" },
+    });
+    const csp = loginHtmlRes.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("media-src 'self' https: http: blob:");
   });
 });
 

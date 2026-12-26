@@ -18,6 +18,7 @@ import {
   findMarkdownComments,
   isRangeInsideComments,
 } from "./markdownComments";
+import { isVideoPath } from "../extensions";
 import { resolveMarkdownAssetUrl } from "../media";
 import {
   buildCellEditChange,
@@ -365,14 +366,50 @@ export function createMarkdownImageElement(
   imgClass: string,
 ): HTMLElement {
   const resolved = resolveMarkdownAssetUrl(docPath, rawSrc);
+  const isVideo = isVideoPath(rawSrc);
   const wrap = document.createElement("span");
-  wrap.className = "cm-md-img-wrap";
+  wrap.className = isVideo
+    ? "cm-md-img-wrap cm-md-video-wrap"
+    : "cm-md-img-wrap";
 
   if (!resolved) {
     const fallback = document.createElement("span");
     fallback.className = "cm-md-img-fallback";
-    fallback.textContent = alt ? `[Image: ${alt}]` : `[Image: ${rawSrc}]`;
+    const kind = isVideo ? "Video" : "Image";
+    fallback.textContent = alt ? `[${kind}: ${alt}]` : `[${kind}: ${rawSrc}]`;
     wrap.appendChild(fallback);
+    return wrap;
+  }
+
+  if (isVideo) {
+    const video = document.createElement("video");
+    video.className =
+      imgClass === "cm-md-image"
+        ? "cm-md-video"
+        : imgClass === "cm-md-video"
+          ? "cm-md-video"
+          : `${imgClass} cm-md-video`;
+    video.src = resolved;
+    video.controls = true;
+    video.preload = "metadata";
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    if (alt) video.setAttribute("aria-label", alt);
+    if (title) video.title = title;
+
+    video.addEventListener("error", () => {
+      if (video.parentNode !== wrap) return;
+      wrap.classList.remove("cm-md-video-wrap");
+      wrap.querySelector(".cm-md-media-toolbar")?.remove();
+      const fallback = document.createElement("span");
+      fallback.className = "cm-md-img-fallback";
+      fallback.textContent = alt
+        ? `Missing video: ${alt} (${rawSrc})`
+        : `Missing video: ${rawSrc}`;
+      wrap.replaceChild(fallback, video);
+    });
+
+    wrap.appendChild(video);
     return wrap;
   }
 
@@ -660,7 +697,9 @@ function renderCellDisplay(
 
   if (
     !content.hasChildNodes() ||
-    (content.textContent === "" && !content.querySelector("img"))
+    (content.textContent === "" &&
+      !content.querySelector("img") &&
+      !content.querySelector("video"))
   ) {
     const empty = document.createElement("span");
     empty.className = "cm-md-table-cell-empty";
@@ -935,7 +974,11 @@ class InteractiveTableWidget extends WidgetType {
 
         cellEl.addEventListener("mousedown", (e) => {
           const target = e.target as HTMLElement | null;
-          if (target?.closest("a[href], a[data-notist-href], textarea")) {
+          if (
+            target?.closest(
+              "a[href], a[data-notist-href], textarea, video, audio",
+            )
+          ) {
             return;
           }
           e.preventDefault();
@@ -1585,6 +1628,16 @@ const tablePreviewTheme = EditorView.theme({
     height: "auto",
     borderRadius: "5px",
     margin: "2px 0",
+  },
+  ".cm-md-table-cell-view video, .cm-md-table-img.cm-md-video": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "240px",
+    height: "auto",
+    borderRadius: "5px",
+    margin: "2px 0",
+    backgroundColor: "var(--bg-chrome)",
+    cursor: "default",
   },
   ".cm-md-table-cell-empty": {
     opacity: "0",

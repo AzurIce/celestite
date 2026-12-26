@@ -1758,6 +1758,17 @@
   margin: 6px 0;
 }
 
+.orca-notist-prose video {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  height: auto;
+  border-radius: var(--radius-md);
+  margin: 6px 0;
+  background: var(--bg-chrome);
+  box-sizing: border-box;
+}
+
 .orca-notist-code-block pre {
   white-space: pre;
   word-break: normal;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { resolveMarkdownAssetUrl } from "../editors/media";
 import {
   createHttpTransport,
   HttpStatusError,
@@ -225,6 +226,40 @@ describe("Mobile reader document classification, search, outline, and link resol
     expect(res.html).toContain("<table>");
     expect(res.html).toContain('data-notist-href="OtherNote"');
     expect(res.html).not.toContain("title: Demo");
+  });
+
+  test("renderMarkdownFallbackDocument renders video syntax as <video controls preload=metadata playsinline> and preserves images", () => {
+    const md = [
+      '![Opening](./video/act01.MP4?v=1 "Act 01")',
+      "",
+      "![External](https://example.com/clips/demo.webm#t=5)",
+      "",
+      "![Spaced](<media/my clip.mov>)",
+      "",
+      "![Cover](./cover.png)",
+    ].join("\n");
+    const res = renderMarkdownFallbackDocument(md, "notes/demo.md");
+    const mp4Url = resolveMarkdownAssetUrl(
+      "notes/demo.md",
+      "./video/act01.MP4?v=1",
+    );
+    const movUrl = resolveMarkdownAssetUrl(
+      "notes/demo.md",
+      "<media/my clip.mov>",
+    );
+    const pngUrl = resolveMarkdownAssetUrl("notes/demo.md", "./cover.png");
+    expect(res.html).toContain(
+      `<video controls preload="metadata" playsinline src="${mp4Url}" aria-label="Opening" title="Act 01"></video>`,
+    );
+    expect(res.html).toContain(
+      '<video controls preload="metadata" playsinline src="https://example.com/clips/demo.webm#t=5" aria-label="External"></video>',
+    );
+    expect(res.html).toContain(
+      `<video controls preload="metadata" playsinline src="${movUrl}" aria-label="Spaced"></video>`,
+    );
+    expect(res.html).toContain(
+      `<img src="${pngUrl}" alt="Cover" loading="lazy" />`,
+    );
   });
 
   test("persists reader preferences and bounded recent reads in localStorage", () => {

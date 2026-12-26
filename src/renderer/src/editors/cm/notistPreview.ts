@@ -366,25 +366,71 @@ class HorizontalRuleWidget extends WidgetType {
 const NOTIST_CODE_ICON_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/><line x1="9" y1="3" x2="7" y2="13"/></svg>`;
 
 const INTERACTIVE_ELEMENT_SELECTOR =
-  "a, button, input, select, textarea, summary, label, [role='button'], [data-interactive]";
+  "a, button, input, select, textarea, summary, label, video, audio, [role='button'], [data-interactive]";
 
 /**
  * Checks `event.composedPath()` so interactive elements inside Web Component
  * Shadow DOMs (where `event.target` is retargeted to the host element) are
  * detected accurately.
  */
-function eventTargetsInteractiveControl(e: Event): boolean {
+export function eventTargetsInteractiveControl(e: Event): boolean {
+  const matchesInteractive = (node: unknown): boolean => {
+    if (!node || typeof node !== "object") return false;
+    const el = node as Element;
+    if (typeof el.matches === "function") {
+      return el.matches(INTERACTIVE_ELEMENT_SELECTOR);
+    }
+    return false;
+  };
   const path = typeof e.composedPath === "function" ? e.composedPath() : [];
   if (path.length > 0) {
     for (const node of path) {
-      if (node instanceof Element) {
-        if (node.matches(INTERACTIVE_ELEMENT_SELECTOR)) return true;
-      }
+      if (matchesInteractive(node)) return true;
     }
     return false;
   }
   const target = e.target as Element | null;
-  return Boolean(target?.closest?.(INTERACTIVE_ELEMENT_SELECTOR));
+  if (!target) return false;
+  if (typeof target.closest === "function") {
+    return Boolean(target.closest(INTERACTIVE_ELEMENT_SELECTOR));
+  }
+  return matchesInteractive(target);
+}
+
+function formatMissingVideoFallbackText(video: Element): string {
+  const rawSrc =
+    video.getAttribute("data-src") ??
+    video.getAttribute("src") ??
+    video.querySelector?.("source")?.getAttribute("src") ??
+    "";
+  const alt =
+    video.getAttribute("aria-label") ?? video.getAttribute("title") ?? "";
+  const label = rawSrc.trim() || "unknown";
+  return alt.trim()
+    ? `Missing video: ${alt.trim()} (${label})`
+    : `Missing video: ${label}`;
+}
+
+function attachNotistVideoErrorFallbacks(
+  container: HTMLElement,
+  onAfterReplace?: () => void,
+): void {
+  const doc = container.ownerDocument ?? document;
+  const videos = Array.from(container.querySelectorAll("video"));
+  for (const video of videos) {
+    const onError = () => {
+      if (!video.parentNode) return;
+      const fallback = doc.createElement("span");
+      fallback.className = "cm-notist-media-fallback";
+      fallback.textContent = formatMissingVideoFallbackText(video);
+      video.parentNode.replaceChild(fallback, video);
+      onAfterReplace?.();
+    };
+    video.addEventListener("error", onError);
+    for (const source of Array.from(video.querySelectorAll("source"))) {
+      source.addEventListener("error", onError);
+    }
+  }
 }
 
 function findNotistHrefInEvent(e: Event): string | null {
@@ -401,7 +447,7 @@ function findNotistHrefInEvent(e: Event): string | null {
   return fallback?.getAttribute("data-notist-href") ?? null;
 }
 
-class NotistHtmlWidget extends WidgetType {
+export class NotistHtmlWidget extends WidgetType {
   constructor(
     private readonly slotId: number,
     private readonly kind: WidgetSlotKind,
@@ -417,6 +463,10 @@ class NotistHtmlWidget extends WidgetType {
 
   private get isInteractiveBlock(): boolean {
     return this.isBlock && this.kind === "notist-block-expr";
+  }
+
+  private get hasMediaElement(): boolean {
+    return /<(?:video|audio)\b/i.test(this.html);
   }
 
   get estimatedHeight(): number {
@@ -493,6 +543,7 @@ class NotistHtmlWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-block-body";
       body.innerHTML = this.html;
+      attachNotistVideoErrorFallbacks(body);
       el.appendChild(body);
       wrap.appendChild(el);
 
@@ -537,6 +588,41 @@ class NotistHtmlWidget extends WidgetType {
       view.contentDOM.focus({ preventScroll: true });
     };
 
+    const hasInlineMedia = Boolean(el.querySelector("video, audio"));
+    if (hasInlineMedia) {
+      el.classList.add("cm-notist-inline-media");
+
+      const toolbar = document.createElement("span");
+      toolbar.className = "cm-notist-media-toolbar";
+
+      const sourceBtn = document.createElement("button");
+      sourceBtn.type = "button";
+      sourceBtn.className = "cm-notist-block-action";
+      sourceBtn.title = "Edit Notist source";
+      sourceBtn.setAttribute("aria-label", "Edit Notist source");
+      sourceBtn.innerHTML = NOTIST_CODE_ICON_SVG;
+      sourceBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      sourceBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        enterInlineSourceMode();
+      });
+      toolbar.appendChild(sourceBtn);
+      el.appendChild(toolbar);
+
+      attachNotistVideoErrorFallbacks(el, () => {
+        if (!el.querySelector("video, audio")) {
+          toolbar.remove();
+          el.classList.remove("cm-notist-inline-media");
+        }
+      });
+    } else {
+      attachNotistVideoErrorFallbacks(el);
+    }
+
     el.addEventListener("click", (e) => {
       const target = findNotistHrefInEvent(e);
       if (target) {
@@ -561,7 +647,10 @@ class NotistHtmlWidget extends WidgetType {
   }
 
   ignoreEvent(event: Event): boolean {
-    if (this.isInteractiveBlock) {
+    if (this.isInteractiveBlock || this.hasMediaElement) {
+      return true;
+    }
+    if (eventTargetsInteractiveControl(event)) {
       return true;
     }
     return event.type !== "mousedown";
@@ -714,6 +803,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-preview-tray-body";
       body.innerHTML = this.html;
+      attachNotistVideoErrorFallbacks(body);
       attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
       body.addEventListener("click", (e) => {
         const target = findNotistHrefInEvent(e);
@@ -1671,6 +1761,66 @@ const notistLivePreviewTheme = EditorView.theme({
     height: "auto",
     borderRadius: "6px",
     margin: "6px 0",
+  },
+  ".cm-notist-inline-media": {
+    position: "relative",
+    display: "inline-block",
+    maxWidth: "100%",
+    margin: "6px 0",
+    cursor: "default",
+    verticalAlign: "middle",
+  },
+  ".cm-notist-media-toolbar": {
+    position: "absolute",
+    top: "6px",
+    right: "6px",
+    zIndex: "5",
+    display: "flex",
+    alignItems: "center",
+    gap: "2px",
+    padding: "2px",
+    borderRadius: "5px",
+    border: "1px solid var(--border)",
+    backgroundColor: "color-mix(in srgb, var(--bg-canvas) 82%, transparent)",
+    backdropFilter: "blur(6px)",
+    opacity: "0",
+    pointerEvents: "none",
+    transition: "opacity 120ms ease",
+  },
+  ".cm-notist-inline-media:hover .cm-notist-media-toolbar, .cm-notist-media-toolbar:has(.cm-notist-block-action:focus-visible)":
+    {
+      opacity: "1",
+      pointerEvents: "auto",
+    },
+  ".cm-notist-block-widget video, .cm-notist-block-widget audio, .cm-notist-preview-tray-body video, .cm-notist-preview-tray-body audio":
+    {
+      display: "block",
+      maxWidth: "100%",
+      maxHeight: "480px",
+      height: "auto",
+      borderRadius: "6px",
+      backgroundColor: "var(--bg-chrome)",
+      cursor: "default",
+    },
+  ".cm-notist-inline-widget video, .cm-notist-inline-widget audio": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "480px",
+    height: "auto",
+    borderRadius: "6px",
+    backgroundColor: "var(--bg-chrome)",
+    cursor: "default",
+  },
+  ".cm-notist-media-fallback": {
+    display: "inline-block",
+    padding: "2px 7px",
+    borderRadius: "4px",
+    border: "1px dashed var(--border-strong)",
+    backgroundColor: "var(--bg-chrome)",
+    color: "var(--text-muted)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "12px",
+    cursor: "pointer",
   },
   ".cm-notist-block-widget aside.callout, .cm-notist-preview-tray-body aside.callout":
     {

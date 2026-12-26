@@ -323,6 +323,12 @@ function isCandidateBlockElement(el: Element): boolean {
     }
     return true;
   }
+  if (tag === "video") {
+    if (el.closest("p, li, blockquote, figure, table, pre")) {
+      return false;
+    }
+    return true;
+  }
   return false;
 }
 
@@ -444,6 +450,7 @@ export function collectSelectableBlocks(
     const isVisual =
       isNotistBlockCustomElement(el) ||
       isAtomicWrapper(el) ||
+      el.tagName.toLowerCase() === "video" ||
       Boolean(el.querySelector("img, svg, canvas, video, table"));
     if (!isVisual && !fallbackText && !range) {
       continue;
