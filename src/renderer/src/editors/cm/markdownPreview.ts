@@ -780,6 +780,7 @@ const markdownLivePreviewTheme = EditorView.theme({
     position: "relative",
     display: "inline-block",
     maxWidth: "100%",
+    boxSizing: "border-box",
     margin: "6px 0",
     verticalAlign: "middle",
     textIndent: "0",
@@ -787,8 +788,9 @@ const markdownLivePreviewTheme = EditorView.theme({
   ".cm-md-video": {
     display: "block",
     maxWidth: "100%",
-    maxHeight: "480px",
+    maxHeight: "min(70vh, 540px)",
     height: "auto",
+    boxSizing: "border-box",
     borderRadius: "6px",
     backgroundColor: "var(--bg-chrome)",
     cursor: "default",

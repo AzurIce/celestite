@@ -1634,6 +1634,7 @@ const tablePreviewTheme = EditorView.theme({
     maxWidth: "100%",
     maxHeight: "240px",
     height: "auto",
+    boxSizing: "border-box",
     borderRadius: "5px",
     margin: "2px 0",
     backgroundColor: "var(--bg-chrome)",

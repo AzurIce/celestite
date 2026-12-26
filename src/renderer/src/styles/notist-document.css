@@ -161,12 +161,18 @@
 .notist-doc-prose video {
   display: block;
   max-width: 100%;
-  max-height: 75vh;
+  max-height: min(70vh, 540px);
   height: auto;
   border-radius: var(--radius-md);
   margin: 1em 0;
   background: var(--bg-chrome);
   box-sizing: border-box;
+}
+
+.notist-doc-prose td video,
+.notist-doc-prose th video {
+  margin: 0.25em 0;
+  max-height: 240px;
 }
 
 .notist-doc-media-fallback {
