@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { getAssetHotReload, withAssetVersion } from "../store/assetHotReload";
 import { getDocPath } from "../store/workspace";
 import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
@@ -20,6 +21,8 @@ export function ImageViewer(props: ImageViewerProps) {
   /** `null` means fit-to-canvas; a number means explicit zoom multiplier */
   const [zoom, setZoom] = createSignal<number | null>(null);
   const [failed, setFailed] = createSignal(false);
+  const [displayedUrl, setDisplayedUrl] = createSignal("");
+  let displayedPath = "";
 
   const filePath = () => {
     const doc = props.ctx.doc();
@@ -27,14 +30,76 @@ export function ImageViewer(props: ImageViewerProps) {
   };
 
   const diskRevision = () => props.ctx.doc()?.diskRevision ?? 0;
+  const assetVersion = () => {
+    const path = filePath();
+    return path ? getAssetHotReload().getAssetVersion(path) : "";
+  };
 
-  const fileUrl = () => {
+  const effectiveVersion = () => {
+    const av = assetVersion();
+    const dr = diskRevision();
+    if (av && dr > 0) return `${av}-${dr}`;
+    if (av) return av;
+    return dr > 0 ? String(dr) : "";
+  };
+
+  const targetFileUrl = () => {
     const path = filePath();
     if (!path) return "";
     const base = buildWorkspaceFileUrl(path);
-    const rev = diskRevision();
-    return rev > 0 ? `${base}?v=${rev}` : base;
+    const ver = effectiveVersion();
+    return ver ? withAssetVersion(base, ver) : base;
   };
+
+  createEffect(
+    () => filePath(),
+    (path) => {
+      if (!path) return;
+      return getAssetHotReload().watchAssetPath(path);
+    },
+  );
+
+  // Double-buffer image reloads for the same file path so in-place overwrites
+  // swap cleanly without flashing white or collapsing layout.
+  createEffect(
+    () => ({ path: filePath(), url: targetFileUrl() }),
+    ({ path, url }) => {
+      if (!path || !url) {
+        displayedPath = "";
+        setDisplayedUrl("");
+        return;
+      }
+      const isSameFileReload =
+        displayedPath === path && Boolean(displayedUrl()) && !failed();
+      if (!isSameFileReload || typeof Image !== "function") {
+        displayedPath = path;
+        setDisplayedUrl(url);
+        return;
+      }
+      let cancelled = false;
+      const probe = new Image();
+      const apply = () => {
+        if (cancelled) return;
+        displayedPath = path;
+        setDisplayedUrl(url);
+      };
+      probe.onload = apply;
+      probe.onerror = () => {
+        if (!cancelled) setFailed(true);
+      };
+      probe.src = url;
+      if (typeof probe.decode === "function") {
+        void probe.decode().then(apply, () => undefined);
+      }
+      return () => {
+        cancelled = true;
+        probe.onload = null;
+        probe.onerror = null;
+      };
+    },
+  );
+
+  const fileUrl = () => displayedUrl();
 
   const toggleFitZoom = () => {
     setZoom((z) => (z === null ? 1 : null));
@@ -49,9 +114,11 @@ export function ImageViewer(props: ImageViewerProps) {
   };
 
   createEffect(
-    () => ({ path: filePath(), rev: diskRevision() }),
+    () => ({ path: filePath(), ver: effectiveVersion() }),
     ({ path }) => {
-      setDimensions(null);
+      if (displayedPath !== path) {
+        setDimensions(null);
+      }
       setFileSize(null);
       setFailed(false);
       if (!path) return;

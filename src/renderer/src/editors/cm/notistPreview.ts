@@ -25,6 +25,11 @@ import type {
   WidgetSlotKind,
 } from "../../notist/types";
 import {
+  bindAssetContainer,
+  markAssetElementErrored,
+  stripAssetVersionParam,
+} from "../../store/assetHotReload";
+import {
   computeNotistListDepthAtRange,
   extractNotistListItems,
   ListBulletWidget,
@@ -98,6 +103,18 @@ interface ScrollAnchor {
 }
 
 const widgetCleanups = new WeakMap<HTMLElement, () => void>();
+
+function addWidgetCleanup(rootEl: HTMLElement, fn: () => void): void {
+  const prev = widgetCleanups.get(rootEl);
+  if (!prev) {
+    widgetCleanups.set(rootEl, fn);
+    return;
+  }
+  widgetCleanups.set(rootEl, () => {
+    prev();
+    fn();
+  });
+}
 
 function measureWidgetContentWidth(bodyEl: HTMLElement): number | null {
   const bodyRect = bodyEl.getBoundingClientRect();
@@ -231,7 +248,7 @@ function attachWidgetHeightCache(
     });
   }
 
-  widgetCleanups.set(rootEl, () => {
+  addWidgetCleanup(rootEl, () => {
     window.clearTimeout(settleTimer);
     observer?.disconnect();
     observedTargets.clear();
@@ -399,13 +416,15 @@ export function eventTargetsInteractiveControl(e: Event): boolean {
 
 function formatMissingVideoFallbackText(video: Element): string {
   const rawSrc =
+    video.getAttribute("data-celestite-asset-src") ??
     video.getAttribute("data-src") ??
     video.getAttribute("src") ??
     video.querySelector?.("source")?.getAttribute("src") ??
     "";
   const alt =
     video.getAttribute("aria-label") ?? video.getAttribute("title") ?? "";
-  const label = rawSrc.trim() || "unknown";
+  const cleanSrc = rawSrc.trim() ? stripAssetVersionParam(rawSrc.trim()) : "";
+  const label = cleanSrc || "unknown";
   return alt.trim()
     ? `Missing video: ${alt.trim()} (${label})`
     : `Missing video: ${label}`;
@@ -414,6 +433,7 @@ function formatMissingVideoFallbackText(video: Element): string {
 function attachNotistVideoErrorFallbacks(
   container: HTMLElement,
   onAfterReplace?: () => void,
+  onAfterRecover?: () => void,
 ): void {
   const doc = container.ownerDocument ?? document;
   const videos = Array.from(container.querySelectorAll("video"));
@@ -425,6 +445,27 @@ function attachNotistVideoErrorFallbacks(
       fallback.textContent = formatMissingVideoFallbackText(video);
       video.parentNode.replaceChild(fallback, video);
       onAfterReplace?.();
+
+      markAssetElementErrored(video, fallback, (nextUrl) => {
+        if (!fallback.parentNode) return;
+        const sources = Array.from(video.querySelectorAll("source"));
+        if (sources.length > 0) {
+          for (const source of sources) {
+            source.setAttribute("src", nextUrl);
+            if ("src" in source) {
+              (source as HTMLSourceElement).src = nextUrl;
+            }
+          }
+        }
+        if (video.hasAttribute("src") || sources.length === 0) {
+          video.setAttribute("src", nextUrl);
+          if ("src" in video) {
+            video.src = nextUrl;
+          }
+        }
+        fallback.parentNode.replaceChild(video, fallback);
+        onAfterRecover?.();
+      });
     };
     video.addEventListener("error", onError);
     for (const source of Array.from(video.querySelectorAll("source"))) {
@@ -544,6 +585,7 @@ export class NotistHtmlWidget extends WidgetType {
       body.className = "cm-notist-block-body";
       body.innerHTML = this.html;
       attachNotistVideoErrorFallbacks(body);
+      addWidgetCleanup(wrap, bindAssetContainer(body));
       el.appendChild(body);
       wrap.appendChild(el);
 
@@ -613,15 +655,28 @@ export class NotistHtmlWidget extends WidgetType {
       toolbar.appendChild(sourceBtn);
       el.appendChild(toolbar);
 
-      attachNotistVideoErrorFallbacks(el, () => {
-        if (!el.querySelector("video, audio")) {
-          toolbar.remove();
-          el.classList.remove("cm-notist-inline-media");
-        }
-      });
+      attachNotistVideoErrorFallbacks(
+        el,
+        () => {
+          if (!el.querySelector("video, audio")) {
+            toolbar.remove();
+            el.classList.remove("cm-notist-inline-media");
+          }
+        },
+        () => {
+          if (el.querySelector("video, audio")) {
+            el.classList.add("cm-notist-inline-media");
+            if (!toolbar.parentNode) {
+              el.appendChild(toolbar);
+            }
+          }
+        },
+      );
     } else {
       attachNotistVideoErrorFallbacks(el);
     }
+
+    addWidgetCleanup(el, bindAssetContainer(el));
 
     el.addEventListener("click", (e) => {
       const target = findNotistHrefInEvent(e);
@@ -804,6 +859,7 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       body.className = "cm-notist-preview-tray-body";
       body.innerHTML = this.html;
       attachNotistVideoErrorFallbacks(body);
+      addWidgetCleanup(wrap, bindAssetContainer(body));
       attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
       body.addEventListener("click", (e) => {
         const target = findNotistHrefInEvent(e);

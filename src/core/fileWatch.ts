@@ -1,11 +1,43 @@
 import { createHash } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import type { WorkspaceChangeEvent, WorkspaceFileChange } from "../shared/ipc";
 
 export const TEMP_PREFIX = ".celestite-tmp-";
 export const MAX_DIR_WATCHERS = 512;
+
+/**
+ * Media file extensions that receive lightweight write-stability verification
+ * before emitting watcher events so in-place encoders (e.g. Ranim/ffmpeg) do
+ * not trigger premature reloads on truncated or partial files.
+ */
+export const MEDIA_WATCH_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".svg",
+  ".bmp",
+  ".ico",
+  ".avif",
+  ".mp4",
+  ".m4v",
+  ".webm",
+  ".ogv",
+  ".mov",
+  ".mkv",
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".flac",
+]);
+
+export function isMediaWatchPath(relPath: string): boolean {
+  const ext = extname(relPath).toLowerCase();
+  return ext.length > 0 && MEDIA_WATCH_EXTENSIONS.has(ext);
+}
 
 /** Heavy/noisy directory segments skipped when attaching worktree dir watchers. */
 export const IGNORED_WATCH_SEGMENTS = new Set([
@@ -21,6 +53,14 @@ interface SelfMutationRecord {
   kind: "write" | "structural";
   contentHash?: string;
   expiresAt: number;
+}
+
+interface PendingMediaStability {
+  absPath: string;
+  firstSeenAt: number;
+  lastSize: number;
+  lastMtimeMs: number;
+  stableSince: number;
 }
 
 export interface WorkspaceWatcherCallbacks {
@@ -39,6 +79,12 @@ export interface WorkspaceWatcherOptions {
   selfWriteTtlMs?: number;
   selfMutationTtlMs?: number;
   maxDirWatchers?: number;
+  /** Quiet window (ms) required for media file `(size, mtimeMs)` to stabilize (default: 300) */
+  mediaStabilityMs?: number;
+  /** Poll interval (ms) while verifying media file write stability (default: 100) */
+  mediaPollIntervalMs?: number;
+  /** Maximum wait (ms) before emitting a continuously growing media file anyway (default: 3000) */
+  mediaMaxWaitMs?: number;
 }
 
 export function hashUtf8Content(content: string | Buffer): string {
@@ -75,6 +121,9 @@ export class WorkspaceWatcher {
   private readonly selfWriteTtlMs: number;
   private readonly selfMutationTtlMs: number;
   private readonly maxDirWatchers: number;
+  private readonly mediaStabilityMs: number;
+  private readonly mediaPollIntervalMs: number;
+  private readonly mediaMaxWaitMs: number;
 
   private rootPath: string | null = null;
   private epoch = 0;
@@ -84,9 +133,12 @@ export class WorkspaceWatcher {
   private pendingRelPaths = new Set<string>();
   private pendingHasUnknown = false;
   private pendingReattachDirs = new Set<string>();
+  private pendingMediaChecks = new Map<string, PendingMediaStability>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private mediaPollTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
   private flushAgain = false;
+  private pollingMedia = false;
 
   constructor(
     callbacks: WorkspaceWatcherCallbacks,
@@ -97,6 +149,9 @@ export class WorkspaceWatcher {
     this.selfWriteTtlMs = options.selfWriteTtlMs ?? 1200;
     this.selfMutationTtlMs = options.selfMutationTtlMs ?? 700;
     this.maxDirWatchers = options.maxDirWatchers ?? MAX_DIR_WATCHERS;
+    this.mediaStabilityMs = options.mediaStabilityMs ?? 300;
+    this.mediaPollIntervalMs = options.mediaPollIntervalMs ?? 100;
+    this.mediaMaxWaitMs = options.mediaMaxWaitMs ?? 3000;
   }
 
   get watchedDirCount(): number {
@@ -122,10 +177,15 @@ export class WorkspaceWatcher {
     this.pendingRelPaths.clear();
     this.pendingHasUnknown = false;
     this.pendingReattachDirs.clear();
+    this.pendingMediaChecks.clear();
     this.flushAgain = false;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
+    }
+    if (this.mediaPollTimer) {
+      clearTimeout(this.mediaPollTimer);
+      this.mediaPollTimer = null;
     }
     for (const watcher of this.dirWatchers.values()) {
       try {
@@ -171,15 +231,28 @@ export class WorkspaceWatcher {
     const expectedEpoch = this.epoch;
 
     const desired = new Set<string>([""]);
+    const addDesiredWithAncestors = (normalized: string) => {
+      const parts = normalized.split("/");
+      if (parts.some((seg) => IGNORED_WATCH_SEGMENTS.has(seg))) {
+        return;
+      }
+      // Add target directory first, then ensure missing intermediate ancestors
+      // are also desired so creating a missing subdirectory tree (e.g. `video/output`)
+      // automatically attaches child watchers via `pendingReattachDirs`.
+      if (!desired.has(normalized) && desired.size < this.maxDirWatchers) {
+        desired.add(normalized);
+      }
+      for (let len = parts.length - 1; len >= 1; len--) {
+        if (desired.size >= this.maxDirWatchers) break;
+        const ancestor = parts.slice(0, len).join("/");
+        desired.add(ancestor);
+      }
+    };
+
     for (const raw of relDirs) {
       const normalized = normalizeWatchRelPath(raw);
       if (!normalized) continue;
-      if (
-        normalized.split("/").some((seg) => IGNORED_WATCH_SEGMENTS.has(seg))
-      ) {
-        continue;
-      }
-      desired.add(normalized);
+      addDesiredWithAncestors(normalized);
       if (desired.size >= this.maxDirWatchers) break;
     }
 
@@ -312,6 +385,120 @@ export class WorkspaceWatcher {
     }, this.debounceMs);
   }
 
+  private scheduleMediaPoll(): void {
+    if (this.mediaPollTimer || this.pendingMediaChecks.size === 0) {
+      return;
+    }
+    this.mediaPollTimer = setTimeout(() => {
+      this.mediaPollTimer = null;
+      void this.pollPendingMedia();
+    }, this.mediaPollIntervalMs);
+  }
+
+  private async pollPendingMedia(): Promise<void> {
+    if (this.pollingMedia) return;
+    const root = this.rootPath;
+    if (!root || this.pendingMediaChecks.size === 0) return;
+
+    const expectedEpoch = this.epoch;
+    this.pollingMedia = true;
+
+    try {
+      const now = Date.now();
+      const changes: WorkspaceFileChange[] = [];
+      const resolvedAbsChanges: Array<{
+        absPath: string;
+        kind: WorkspaceFileChange["kind"];
+      }> = [];
+
+      for (const [relPath, check] of Array.from(
+        this.pendingMediaChecks.entries(),
+      )) {
+        if (this.epoch !== expectedEpoch) return;
+
+        let info: Awaited<ReturnType<typeof stat>> | null = null;
+        try {
+          info = await stat(check.absPath);
+        } catch {
+          info = null;
+        }
+        if (this.epoch !== expectedEpoch) return;
+
+        if (!info) {
+          this.pendingMediaChecks.delete(relPath);
+          changes.push({ path: relPath, kind: "deleted" });
+          resolvedAbsChanges.push({ absPath: check.absPath, kind: "deleted" });
+          continue;
+        }
+
+        if (!info.isFile()) {
+          this.pendingMediaChecks.delete(relPath);
+          continue;
+        }
+
+        const changedSinceLast =
+          info.size !== check.lastSize || info.mtimeMs !== check.lastMtimeMs;
+        if (changedSinceLast) {
+          check.lastSize = info.size;
+          check.lastMtimeMs = info.mtimeMs;
+          check.stableSince = info.size > 0 ? now : 0;
+        }
+
+        const elapsedTotal = now - check.firstSeenAt;
+        const timedOut = elapsedTotal >= this.mediaMaxWaitMs;
+
+        if (info.size > 0) {
+          if (check.stableSince === 0) {
+            check.stableSince = now;
+          }
+          const stableElapsed = now - check.stableSince;
+          if (
+            (!changedSinceLast && stableElapsed >= this.mediaStabilityMs) ||
+            timedOut
+          ) {
+            this.pendingMediaChecks.delete(relPath);
+            changes.push({
+              path: relPath,
+              kind: "changed",
+              mtimeMs: info.mtimeMs,
+              size: info.size,
+            });
+            resolvedAbsChanges.push({
+              absPath: check.absPath,
+              kind: "changed",
+            });
+          }
+        } else if (timedOut) {
+          this.pendingMediaChecks.delete(relPath);
+          changes.push({
+            path: relPath,
+            kind: "changed",
+            mtimeMs: info.mtimeMs,
+            size: info.size,
+          });
+          resolvedAbsChanges.push({
+            absPath: check.absPath,
+            kind: "changed",
+          });
+        }
+      }
+
+      if (this.epoch !== expectedEpoch) return;
+
+      if (changes.length > 0) {
+        this.callbacks.onChanges(
+          { changes, hasUnknownChanges: false },
+          resolvedAbsChanges,
+        );
+      }
+    } finally {
+      this.pollingMedia = false;
+      if (this.rootPath && this.pendingMediaChecks.size > 0) {
+        this.scheduleMediaPoll();
+      }
+    }
+  }
+
   private pruneExpiredSelfMutations(now: number): void {
     for (const [key, rec] of Array.from(this.selfMutations.entries())) {
       if (rec.expiresAt <= now) {
@@ -380,6 +567,7 @@ export class WorkspaceWatcher {
           if (this.epoch !== expectedEpoch) return;
 
           if (!entryStat) {
+            this.pendingMediaChecks.delete(relPath);
             if (hasActiveSelf && selfRec?.kind === "structural") {
               continue;
             }
@@ -389,6 +577,7 @@ export class WorkspaceWatcher {
           }
 
           if (hasActiveSelf && selfRec?.kind === "structural") {
+            this.pendingMediaChecks.delete(relPath);
             continue;
           }
 
@@ -412,7 +601,41 @@ export class WorkspaceWatcher {
             }
           }
 
-          changes.push({ path: relPath, kind: "changed" });
+          if (
+            entryStat.isFile() &&
+            isMediaWatchPath(relPath) &&
+            this.mediaStabilityMs > 0
+          ) {
+            const existing = this.pendingMediaChecks.get(relPath);
+            if (existing) {
+              if (
+                existing.lastSize !== entryStat.size ||
+                existing.lastMtimeMs !== entryStat.mtimeMs
+              ) {
+                existing.lastSize = entryStat.size;
+                existing.lastMtimeMs = entryStat.mtimeMs;
+                existing.stableSince = entryStat.size > 0 ? now : 0;
+              }
+            } else {
+              this.pendingMediaChecks.set(relPath, {
+                absPath,
+                firstSeenAt: now,
+                lastSize: entryStat.size,
+                lastMtimeMs: entryStat.mtimeMs,
+                stableSince: entryStat.size > 0 ? now : 0,
+              });
+            }
+            this.scheduleMediaPoll();
+            continue;
+          }
+
+          changes.push({
+            path: relPath,
+            kind: "changed",
+            ...(entryStat.isFile()
+              ? { mtimeMs: entryStat.mtimeMs, size: entryStat.size }
+              : {}),
+          });
           resolvedAbsChanges.push({ absPath, kind: "changed" });
         }
 

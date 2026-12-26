@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { getAssetHotReload, withAssetVersion } from "../store/assetHotReload";
 import { getDocPath } from "../store/workspace";
 import { getTransport } from "../transport";
 import type { EditorContext, StatusItem } from "../workbench/types";
@@ -16,6 +17,15 @@ export function VideoViewer(props: VideoViewerProps) {
   const [duration, setDuration] = createSignal<number | null>(null);
   const [fileSize, setFileSize] = createSignal<number | null>(null);
   const [failed, setFailed] = createSignal(false);
+  let videoEl: HTMLVideoElement | undefined;
+  let lastLoadedPath = "";
+  let pendingRestore: {
+    wasPlaying: boolean;
+    currentTime: number;
+    volume: number;
+    muted: boolean;
+    playbackRate: number;
+  } | null = null;
 
   const filePath = () => {
     const doc = props.ctx.doc();
@@ -23,20 +33,55 @@ export function VideoViewer(props: VideoViewerProps) {
   };
 
   const diskRevision = () => props.ctx.doc()?.diskRevision ?? 0;
+  const assetVersion = () => {
+    const path = filePath();
+    return path ? getAssetHotReload().getAssetVersion(path) : "";
+  };
+
+  const effectiveVersion = () => {
+    const av = assetVersion();
+    const dr = diskRevision();
+    if (av && dr > 0) return `${av}-${dr}`;
+    if (av) return av;
+    return dr > 0 ? String(dr) : "";
+  };
 
   const fileUrl = () => {
     const path = filePath();
     if (!path) return "";
     const base = buildWorkspaceFileUrl(path);
-    const rev = diskRevision();
-    return rev > 0 ? `${base}?v=${rev}` : base;
+    const ver = effectiveVersion();
+    return ver ? withAssetVersion(base, ver) : base;
   };
 
   createEffect(
-    () => ({ path: filePath(), rev: diskRevision() }),
+    () => filePath(),
+    (path) => {
+      if (!path) return;
+      return getAssetHotReload().watchAssetPath(path);
+    },
+  );
+
+  createEffect(
+    () => ({ path: filePath(), ver: effectiveVersion() }),
     ({ path }) => {
-      setDimensions(null);
-      setDuration(null);
+      const isSameFileReload = lastLoadedPath === path && Boolean(videoEl);
+      if (isSameFileReload && videoEl) {
+        pendingRestore = {
+          wasPlaying: !videoEl.paused && !videoEl.ended,
+          currentTime: Number.isFinite(videoEl.currentTime)
+            ? videoEl.currentTime
+            : 0,
+          volume: videoEl.volume,
+          muted: videoEl.muted,
+          playbackRate: videoEl.playbackRate,
+        };
+      } else {
+        pendingRestore = null;
+        setDimensions(null);
+        setDuration(null);
+      }
+      lastLoadedPath = path;
       setFileSize(null);
       setFailed(false);
       if (!path) return;
@@ -98,6 +143,9 @@ export function VideoViewer(props: VideoViewerProps) {
       >
         <div class="video-frame">
           <video
+            ref={(el) => {
+              videoEl = el;
+            }}
             class="video-player"
             src={fileUrl()}
             controls
@@ -110,6 +158,30 @@ export function VideoViewer(props: VideoViewerProps) {
               });
               if (Number.isFinite(el.duration)) {
                 setDuration(el.duration);
+              }
+              const restore = pendingRestore;
+              pendingRestore = null;
+              if (restore) {
+                try {
+                  el.volume = restore.volume;
+                  el.muted = restore.muted;
+                  el.playbackRate = restore.playbackRate;
+                  if (
+                    restore.currentTime > 0 &&
+                    Number.isFinite(el.duration) &&
+                    el.duration > 0
+                  ) {
+                    el.currentTime = Math.min(
+                      restore.currentTime,
+                      Math.max(0, el.duration - 0.05),
+                    );
+                  }
+                  if (restore.wasPlaying) {
+                    void el.play().catch(() => undefined);
+                  }
+                } catch {
+                  // Ignore restore errors on partial/non-seekable streams
+                }
               }
             }}
             onError={() => setFailed(true)}

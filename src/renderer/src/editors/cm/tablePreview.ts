@@ -21,6 +21,10 @@ import {
 import { isVideoPath } from "../extensions";
 import { resolveMarkdownAssetUrl } from "../media";
 import {
+  bindAssetContainer,
+  markAssetElementErrored,
+} from "../../store/assetHotReload";
+import {
   buildCellEditChange,
   buildDeleteColumnChange,
   buildDeleteRowChange,
@@ -87,6 +91,7 @@ interface TableDomState {
   contextActionsEl: HTMLElement;
   composing: boolean;
   isUpdatingFromInput: boolean;
+  disposeAssets: (() => void) | null;
 }
 
 interface PendingDeco {
@@ -102,6 +107,12 @@ const toggleTableSourceEffect = StateEffect.define<{
 }>();
 
 const tableDomStates = new WeakMap<HTMLElement, TableDomState>();
+const tableTrayAssetCleanups = new WeakMap<HTMLElement, () => void>();
+
+function rebindTableAssets(dom: HTMLElement, state: TableDomState): void {
+  state.disposeAssets?.();
+  state.disposeAssets = bindAssetContainer(dom);
+}
 
 const CODE_ICON_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="5.5 4.5 2 8 5.5 11.5"/><polyline points="10.5 4.5 14 8 10.5 11.5"/><line x1="9" y1="3" x2="7" y2="13"/></svg>`;
 
@@ -400,13 +411,25 @@ export function createMarkdownImageElement(
     video.addEventListener("error", () => {
       if (video.parentNode !== wrap) return;
       wrap.classList.remove("cm-md-video-wrap");
-      wrap.querySelector(".cm-md-media-toolbar")?.remove();
+      const toolbar = wrap.querySelector(".cm-md-media-toolbar");
+      toolbar?.remove();
       const fallback = document.createElement("span");
       fallback.className = "cm-md-img-fallback";
       fallback.textContent = alt
         ? `Missing video: ${alt} (${rawSrc})`
         : `Missing video: ${rawSrc}`;
       wrap.replaceChild(fallback, video);
+
+      markAssetElementErrored(video, fallback, (nextUrl) => {
+        if (fallback.parentNode !== wrap) return;
+        video.setAttribute("src", nextUrl);
+        video.src = nextUrl;
+        wrap.classList.add("cm-md-video-wrap");
+        wrap.replaceChild(video, fallback);
+        if (toolbar && !toolbar.parentNode) {
+          wrap.appendChild(toolbar);
+        }
+      });
     });
 
     wrap.appendChild(video);
@@ -422,14 +445,20 @@ export function createMarkdownImageElement(
   img.decoding = "async";
 
   img.addEventListener("error", () => {
-    if (!wrap.isConnected) return;
-    wrap.textContent = "";
+    if (!wrap.isConnected || img.parentNode !== wrap) return;
     const fallback = document.createElement("span");
     fallback.className = "cm-md-img-fallback";
     fallback.textContent = alt
       ? `Missing image: ${alt} (${rawSrc})`
       : `Missing image: ${rawSrc}`;
-    wrap.appendChild(fallback);
+    wrap.replaceChild(fallback, img);
+
+    markAssetElementErrored(img, fallback, (nextUrl) => {
+      if (fallback.parentNode !== wrap) return;
+      img.setAttribute("src", nextUrl);
+      img.src = nextUrl;
+      wrap.replaceChild(img, fallback);
+    });
   });
 
   wrap.appendChild(img);
@@ -649,7 +678,13 @@ class TableSourcePreviewTrayWidget extends WidgetType {
     body.appendChild(tableEl);
     tray.appendChild(body);
     wrap.appendChild(tray);
+    tableTrayAssetCleanups.set(wrap, bindAssetContainer(body));
     return wrap;
+  }
+
+  destroy(dom: HTMLElement): void {
+    tableTrayAssetCleanups.get(dom)?.();
+    tableTrayAssetCleanups.delete(dom);
   }
 
   ignoreEvent(): boolean {
@@ -804,6 +839,7 @@ class InteractiveTableWidget extends WidgetType {
       contextActionsEl: contextActions,
       composing: false,
       isUpdatingFromInput: false,
+      disposeAssets: null,
     };
     tableDomStates.set(wrap, state);
 
@@ -856,8 +892,17 @@ class InteractiveTableWidget extends WidgetType {
 
     this.populateTableStructure(root, tableEl, state);
     this.consumePendingFocus(root, state);
+    rebindTableAssets(wrap, state);
 
     return wrap;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const state = tableDomStates.get(dom);
+    if (state) {
+      state.disposeAssets?.();
+      state.disposeAssets = null;
+    }
   }
 
   updateDOM(dom: HTMLElement, view: EditorView): boolean {
@@ -891,6 +936,7 @@ class InteractiveTableWidget extends WidgetType {
       card.classList.remove("is-editing");
       this.populateTableStructure(card, tableEl as HTMLTableElement, state);
       this.consumePendingFocus(card, state);
+      rebindTableAssets(dom, state);
       return true;
     }
 
@@ -935,6 +981,7 @@ class InteractiveTableWidget extends WidgetType {
 
     this.refreshContextToolbar(card, state);
     this.consumePendingFocus(card, state);
+    rebindTableAssets(dom, state);
     return true;
   }
 
@@ -1132,6 +1179,9 @@ class InteractiveTableWidget extends WidgetType {
         state.docPath,
         this.onNavigate,
       );
+      if (root.parentElement) {
+        rebindTableAssets(root.parentElement, state);
+      }
     }
 
     state.activeCell = null;

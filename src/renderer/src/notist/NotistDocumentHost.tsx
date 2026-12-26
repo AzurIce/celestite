@@ -1,4 +1,4 @@
-import { createEffect } from "solid-js";
+import { createEffect, createMemo } from "solid-js";
 import {
   parseInlineCodePathReference,
   type ParsedSourceReference,
@@ -42,12 +42,22 @@ export function NotistDocumentHost(props: NotistDocumentHostProps) {
   const isArticle = () => (props.variant ?? "article") === "article";
   const shouldEnableCodeRefs = () => props.enableCodePathRefs ?? !isArticle();
 
-  createEffect(
+  const renderSpec = createMemo(
     () => ({
       html: props.html,
       vaultRoot: props.vaultRoot,
       enableCodePathRefs: shouldEnableCodeRefs(),
     }),
+    {
+      equals: (a, b) =>
+        a.html === b.html &&
+        a.vaultRoot === b.vaultRoot &&
+        a.enableCodePathRefs === b.enableCodePathRefs,
+    },
+  );
+
+  createEffect(
+    () => renderSpec(),
     ({ html, vaultRoot, enableCodePathRefs }) => {
       const container = hostEl;
       if (!container) return;

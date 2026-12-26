@@ -9,6 +9,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { isVideoPath } from "../extensions";
+import { bindAssetContainer } from "../../store/assetHotReload";
 import {
   analyzeListContext,
   ListBulletWidget,
@@ -77,6 +78,8 @@ function eventTargetsMediaOrToolbar(event: Event): boolean {
   return matchesTarget(target);
 }
 
+const markdownMediaCleanups = new WeakMap<HTMLElement, () => void>();
+
 export class MarkdownImageWidget extends WidgetType {
   private readonly isVideo: boolean;
 
@@ -119,6 +122,7 @@ export class MarkdownImageWidget extends WidgetType {
         e.preventDefault();
         enterSourceMode();
       });
+      markdownMediaCleanups.set(el, bindAssetContainer(el));
       return el;
     }
 
@@ -150,7 +154,13 @@ export class MarkdownImageWidget extends WidgetType {
       e.preventDefault();
       enterSourceMode();
     });
+    markdownMediaCleanups.set(el, bindAssetContainer(el));
     return el;
+  }
+
+  destroy(dom: HTMLElement): void {
+    markdownMediaCleanups.get(dom)?.();
+    markdownMediaCleanups.delete(dom);
   }
 
   ignoreEvent(event: Event): boolean {

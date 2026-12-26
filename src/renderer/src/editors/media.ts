@@ -1,3 +1,4 @@
+import { resolveVersionedAssetUrl } from "../store/assetHotReload";
 import { getTransport } from "../transport";
 
 export function buildWorkspaceFileUrl(relPath: string): string {
@@ -76,7 +77,7 @@ export function resolveMarkdownAssetUrl(
   }
 
   if (!resolvedRel) return null;
-  return buildWorkspaceFileUrl(resolvedRel);
+  return resolveVersionedAssetUrl(resolvedRel);
 }
 
 export function formatFileSize(bytes: number): string {

@@ -88,8 +88,22 @@ async function handleStaticCacheFirst(request) {
   return response;
 }
 
+function getCanonicalCacheRequest(request) {
+  try {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/files/") && url.searchParams.has("v")) {
+      url.searchParams.delete("v");
+      return new Request(url.toString(), { method: "GET" });
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return request;
+}
+
 async function handleReaderNetworkFirst(request) {
   const cache = await caches.open(READER_CACHE);
+  const cacheKey = getCanonicalCacheRequest(request);
   try {
     const response = await fetch(request);
     if (response.status === 401) {
@@ -106,7 +120,7 @@ async function handleReaderNetworkFirst(request) {
         contentLength <= MAX_CACHED_FILE_BYTES
       ) {
         try {
-          await cache.put(request, response.clone());
+          await cache.put(cacheKey, response.clone());
           await trimCache(cache, MAX_READER_ENTRIES);
         } catch {
           // ignore quota errors
@@ -115,7 +129,8 @@ async function handleReaderNetworkFirst(request) {
     }
     return response;
   } catch {
-    const cached = await cache.match(request);
+    const cached =
+      (await cache.match(cacheKey)) || (await cache.match(request));
     if (cached) {
       return cloneWithOfflineHeader(cached);
     }

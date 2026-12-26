@@ -13,6 +13,7 @@ import { getVaultDisplayName } from "@shared/vaultRail";
 import { EDITOR_PROVIDERS } from "./editors";
 import { getLspClient } from "./lsp/client";
 import { getNotistClient } from "./notist/client";
+import { getAssetHotReload } from "./store/assetHotReload";
 import { getOrcaController } from "./orca/controller";
 import { activeEditorSnapshot } from "./orca/editorSnapshot";
 import {
@@ -300,7 +301,8 @@ export default function App() {
           openTabPaths.push(getDocPath(doc));
         }
       }
-      return { t, dirs: workspace.getWatchedDirPaths(openTabPaths) };
+      const assetDirs = getAssetHotReload().referencedAssetDirs();
+      return { t, dirs: workspace.getWatchedDirPaths(openTabPaths, assetDirs) };
     },
     (payload) => {
       if (!payload) return;
@@ -362,6 +364,7 @@ export default function App() {
 
   const rebindSubsystemsAfterTransportSwitch = () => {
     tabs.closeAllTabs();
+    getAssetHotReload().rebindTransport();
     getNotistClient().rebindTransport();
     getLspClient().rebindTransport();
     orca.rebindTransport();
@@ -679,6 +682,7 @@ export default function App() {
         sessionRestoreEpoch += 1;
         const myEpoch = sessionRestoreEpoch;
 
+        getAssetHotReload().resetWorkspace();
         getNotistClient().resetWorkspace();
         getLspClient().resetWorkspace();
         orca.setVaultRoot(switchedRoot);
@@ -725,6 +729,7 @@ export default function App() {
     );
     const unsubClosed = workspace.onWorkspaceClosed(() => {
       setSessionReady(false);
+      getAssetHotReload().resetWorkspace();
       getNotistClient().resetWorkspace();
       getLspClient().resetWorkspace();
       orca.setVaultRoot(null);

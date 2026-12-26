@@ -538,6 +538,10 @@ export interface WorkspaceFileChange {
   /** Workspace-relative POSIX path, e.g. "notes/arch.md" */
   path: string;
   kind: WorkspaceFileChangeKind;
+  /** Optional file modification timestamp (ms) when stat succeeded */
+  mtimeMs?: number;
+  /** Optional file byte size when stat succeeded */
+  size?: number;
 }
 
 export interface WorkspaceChangeEvent {

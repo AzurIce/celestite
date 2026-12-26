@@ -8,6 +8,11 @@ import {
   type MermaidThemeMode,
 } from "../editors/cm/mermaidRenderer";
 import { parseInlineCodePathReference } from "../orca/contextBuilder";
+import {
+  bindAssetContainer,
+  markAssetElementErrored,
+  stripAssetVersionParam,
+} from "../store/assetHotReload";
 
 const NOTIST_ERROR_MARKUP_RE =
   /(?:class\s*=\s*["'][^"']*\bnotist-(?:widget-)?error\b|\bdata-notist-error\b|<notist-error\b)/i;
@@ -487,18 +492,42 @@ export function enhanceNotistDom(
       const fallback = doc.createElement("span");
       fallback.className = "notist-doc-media-fallback";
       const rawSrc =
+        video.getAttribute("data-celestite-asset-src") ??
         video.getAttribute("data-src") ??
         video.getAttribute("src") ??
         video.querySelector("source")?.getAttribute("src") ??
         "";
       const alt =
         video.getAttribute("aria-label") ?? video.getAttribute("title") ?? "";
-      const label = rawSrc.trim() || "unknown";
+      const cleanSrc = rawSrc.trim()
+        ? stripAssetVersionParam(rawSrc.trim())
+        : "";
+      const label = cleanSrc || "unknown";
       fallback.textContent = alt.trim()
         ? `Missing video: ${alt.trim()} (${label})`
         : `Missing video: ${label}`;
       copySourceMapAttrs(video, fallback);
       video.parentNode.replaceChild(fallback, video);
+
+      markAssetElementErrored(video, fallback, (nextUrl) => {
+        if (disposed || !fallback.parentNode) return;
+        const sources = Array.from(video.querySelectorAll("source"));
+        if (sources.length > 0) {
+          for (const source of sources) {
+            source.setAttribute("src", nextUrl);
+            if ("src" in source) {
+              (source as HTMLSourceElement).src = nextUrl;
+            }
+          }
+        }
+        if (video.hasAttribute("src") || sources.length === 0) {
+          video.setAttribute("src", nextUrl);
+          if ("src" in video) {
+            video.src = nextUrl;
+          }
+        }
+        fallback.parentNode.replaceChild(video, fallback);
+      });
     };
     video.addEventListener("error", onError);
     mediaCleanups.push(() => {
@@ -511,6 +540,7 @@ export function enhanceNotistDom(
       });
     }
   }
+  mediaCleanups.push(bindAssetContainer(container));
 
   // 2. Enhance code blocks (Mermaid diagrams + Copy button on regular <pre>)
   const mermaidJobs: Array<{

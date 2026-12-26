@@ -23,6 +23,7 @@ import {
 import { renderFileTypeIcon } from "../components/FileIcons";
 import { OutlineRailIcon } from "../components/Icons";
 import { getNotistClient } from "../notist/client";
+import { getAssetHotReload } from "../store/assetHotReload";
 import { scrollNotistHostToHeading } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
 import { getOrcaController } from "../orca/controller";
@@ -925,15 +926,24 @@ export default function MobileReaderApp() {
   );
 
   // Keep server watched dirs synced for the currently viewed document's directory
+  // and any local media asset directories referenced by the rendered document.
   createEffect(
-    () => ({ ws: workspace(), path: currentPath(), scope: activeScopePath() }),
-    ({ ws, path, scope }) => {
+    () => ({
+      ws: workspace(),
+      path: currentPath(),
+      scope: activeScopePath(),
+      assetDirs: getAssetHotReload().referencedAssetDirs(),
+    }),
+    ({ ws, path, scope, assetDirs }) => {
       if (!ws) return;
       const dirs = new Set<string>([""]);
       if (scope) dirs.add(scope);
       if (path) {
         const parent = getParentDir(path);
         if (parent) dirs.add(parent);
+      }
+      for (const dir of assetDirs) {
+        if (dir) dirs.add(dir);
       }
       void transport.setWatchedDirs(Array.from(dirs)).catch(() => undefined);
     },

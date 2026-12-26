@@ -176,6 +176,7 @@ export function collectParentDirChain(relFilePath: string): string[] {
  */
 export function buildPrioritizedWatchedDirs(options: {
   openDocPaths: readonly string[];
+  referencedAssetDirs?: readonly string[];
   expandedFolders: Readonly<Record<string, boolean>>;
   activeScopePath: string;
 }): string[] {
@@ -188,7 +189,16 @@ export function buildPrioritizedWatchedDirs(options: {
     }
   }
 
-  // 2. Active scope path chain
+  // 2. Directories containing local media assets referenced by mounted documents
+  if (options.referencedAssetDirs) {
+    for (const dir of options.referencedAssetDirs) {
+      if (dir) {
+        dirSet.add(dir);
+      }
+    }
+  }
+
+  // 3. Active scope path chain
   if (options.activeScopePath) {
     const parts = options.activeScopePath.split("/").filter(Boolean);
     let acc = "";
@@ -198,7 +208,7 @@ export function buildPrioritizedWatchedDirs(options: {
     }
   }
 
-  // 3. Expanded folders in the explorer
+  // 4. Expanded folders in the explorer
   for (const [dir, isOpen] of Object.entries(options.expandedFolders)) {
     if (isOpen && dir) {
       dirSet.add(dir);

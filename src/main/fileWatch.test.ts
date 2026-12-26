@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
   mkdir,
   mkdtemp,
+  open,
   realpath,
   rename,
   rm,
@@ -184,6 +185,129 @@ describe("WorkspaceWatcher", () => {
         received.some((e) =>
           e.changes.some(
             (c) => c.path === "sub/note.md" && c.kind === "changed",
+          ),
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("stabilizes slow chunked media writes and reports final size/mtimeMs without premature events", async () => {
+    const root = await setupTempRoot();
+    const outDir = join(root, "video", "output");
+    await mkdir(outDir, { recursive: true });
+    const mp4Path = join(outDir, "demo.mp4");
+    await writeFile(mp4Path, Buffer.alloc(64, 1));
+
+    const received: WorkspaceChangeEvent[] = [];
+    const watcher = new WorkspaceWatcher(
+      {
+        onChanges: (event) => received.push(event),
+      },
+      {
+        debounceMs: 25,
+        mediaStabilityMs: 180,
+        mediaPollIntervalMs: 40,
+        mediaMaxWaitMs: 2500,
+      },
+    );
+    watchers.push(watcher);
+    watcher.start(root);
+    await watcher.setWatchedDirs(["video/output"]);
+
+    // Simulate an in-place encoder (e.g. Ranim/ffmpeg): truncate to 0, then
+    // write 4 chunks spaced 70ms apart before closing.
+    const handle = await open(mp4Path, "w");
+    try {
+      for (let i = 0; i < 4; i++) {
+        await handle.write(Buffer.alloc(256, i + 2));
+        await new Promise((r) => setTimeout(r, 70));
+      }
+    } finally {
+      await handle.close();
+    }
+
+    // Must NOT have emitted an incomplete partial size (< 1024) during the write
+    const mediaEvents = () =>
+      received.flatMap((e) =>
+        e.changes.filter(
+          (c) => c.path === "video/output/demo.mp4" && c.kind === "changed",
+        ),
+      );
+
+    expect(await waitForCondition(() => mediaEvents().length >= 1, 2500)).toBe(
+      true,
+    );
+
+    const events = mediaEvents();
+    expect(events.length).toBe(1);
+    expect(events[0]!.size).toBe(1024);
+    expect(typeof events[0]!.mtimeMs).toBe("number");
+  });
+
+  it("auto-attaches missing desired target directories and penetrates .gitignore rules", async () => {
+    const root = await setupTempRoot();
+    await mkdir(join(root, "video"), { recursive: true });
+    await writeFile(
+      join(root, "video", ".gitignore"),
+      "/output/\n/output*/\n*.mp4\n",
+      "utf8",
+    );
+
+    const received: WorkspaceChangeEvent[] = [];
+    const watcher = new WorkspaceWatcher(
+      {
+        onChanges: (event) => received.push(event),
+      },
+      {
+        debounceMs: 25,
+        mediaStabilityMs: 80,
+        mediaPollIntervalMs: 25,
+      },
+    );
+    watchers.push(watcher);
+    watcher.start(root);
+
+    // `video/output` does not exist yet when watch list is configured!
+    await watcher.setWatchedDirs(["video/output"]);
+    expect(watcher.getWatchedDirs()).toContain("video");
+    expect(watcher.getWatchedDirs()).not.toContain("video/output");
+
+    // Create `video/output` later -> watcher should auto-attach it
+    const outDir = join(root, "video", "output");
+    await mkdir(outDir, { recursive: true });
+    expect(
+      await waitForCondition(() =>
+        watcher.getWatchedDirs().includes("video/output"),
+      ),
+    ).toBe(true);
+
+    received.length = 0;
+
+    // Write a gitignored .mp4 inside `video/output` -> must still fire change!
+    const mp4Path = join(outDir, "opening.mp4");
+    await writeFile(mp4Path, Buffer.alloc(512, 7));
+
+    expect(
+      await waitForCondition(() =>
+        received.some((e) =>
+          e.changes.some(
+            (c) =>
+              c.path === "video/output/opening.mp4" &&
+              c.kind === "changed" &&
+              c.size === 512,
+          ),
+        ),
+      ),
+    ).toBe(true);
+
+    // Deleting a media file emits deleted immediately
+    await rm(mp4Path);
+    expect(
+      await waitForCondition(() =>
+        received.some((e) =>
+          e.changes.some(
+            (c) =>
+              c.path === "video/output/opening.mp4" && c.kind === "deleted",
           ),
         ),
       ),

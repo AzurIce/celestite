@@ -1193,6 +1193,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
 
   const getWatchedDirPaths = (
     extraOpenDocPaths?: readonly string[],
+    referencedAssetDirs?: readonly string[],
   ): string[] => {
     const openDocPaths: string[] = [];
     const openIds = openDocIdsProvider?.();
@@ -1209,6 +1210,7 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     }
     return buildPrioritizedWatchedDirs({
       openDocPaths,
+      referencedAssetDirs,
       expandedFolders: expandedFolders(),
       activeScopePath: activeScopePath(),
     });

@@ -2081,6 +2081,7 @@ export async function streamLocalFileResponse(
 
   const totalSize = info.size;
   const contentType = getMimeType(absPath);
+  const etag = `W/"${totalSize}-${Math.trunc(info.mtimeMs)}"`;
 
   if (method.toUpperCase() === "HEAD") {
     return new Response(null, {
@@ -2090,6 +2091,7 @@ export async function streamLocalFileResponse(
         "Content-Length": String(totalSize),
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
+        ETag: etag,
         ...extraHeaders,
       },
     });
@@ -2161,6 +2163,7 @@ export async function streamLocalFileResponse(
         "Content-Range": `bytes ${start}-${end}/${totalSize}`,
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
+        ETag: etag,
         ...extraHeaders,
       },
     });
@@ -2176,6 +2179,7 @@ export async function streamLocalFileResponse(
       "Content-Length": String(totalSize),
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-store",
+      ETag: etag,
       ...extraHeaders,
     },
   });
