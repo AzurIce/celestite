@@ -1,0 +1,76 @@
+appId: dev.azurice.celestite
+productName: Celestite
+executableName: celestite
+asar: false
+npmRebuild: false
+publish: null
+
+directories:
+  buildResources: resources
+  output: release
+
+files:
+  - package.json
+  - out/main/**/*
+  - out/preload/**/*
+  - out/renderer/**/*
+  - out/bin/celestite-mcp-bridge.mjs
+  - "!node_modules/**/*"
+
+extraResources:
+  - from: out/bin
+    to: bin
+    filter:
+      - celestite-pty-host
+      - celestite-pty-host.exe
+
+afterPack: scripts/after-pack.cjs
+
+mac:
+  category: public.app-category.productivity
+  icon: resources/icon.png
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  artifactName: celestite-desktop-macos-${arch}.${ext}
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+
+dmg:
+  artifactName: celestite-desktop-macos-${arch}.${ext}
+
+linux:
+  icon: resources/icon.png
+  category: Utility;Office
+  maintainer: AzurIce
+  syncDesktopName: true
+  artifactName: celestite-desktop-linux-x86_64.${ext}
+  target:
+    - target: tar.gz
+      arch:
+        - x64
+    - target: AppImage
+      arch:
+        - x64
+
+win:
+  icon: resources/icon.png
+  artifactName: celestite-desktop-windows-${arch}.${ext}
+  target:
+    - target: zip
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  differentialPackage: false
+  artifactName: celestite-desktop-windows-${arch}-setup.${ext}
