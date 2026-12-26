@@ -6,6 +6,7 @@ import type {
   OrcaAllBotChatItem,
   OrcaBotChatSummary,
   OrcaBotResolution,
+  OrcaBotSummary,
   OrcaBotWorkItem,
   OrcaChatMessage,
   OrcaMcpRegistrationResult,
@@ -211,10 +212,13 @@ export function matchWorkersForChat(
 export function filterAndSortAllBotChats(
   chats: readonly OrcaAllBotChatItem[],
   query: string,
+  botFilter?: string | null,
 ): OrcaAllBotChatItem[] {
   const q = query.trim().toLowerCase();
+  const targetBot = botFilter?.trim() || null;
   const list = chats.filter((chat) => {
     if (chat.closed) return false;
+    if (targetBot && chat.botName !== targetBot) return false;
     if (!q) return true;
     const composite = `${chat.botName} / ${chat.title}`.toLowerCase();
     return (
@@ -249,6 +253,48 @@ export function filterAndSortAllBotChats(
     if (botCmp !== 0) return botCmp;
     return a.title.localeCompare(b.title);
   });
+}
+
+export function buildBotFilterOptions(
+  bots: readonly Pick<OrcaBotSummary, "name">[],
+  chats: readonly Pick<OrcaAllBotChatItem, "botName" | "closed">[],
+): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const bot of bots) {
+    const clean = bot.name.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    names.push(clean);
+  }
+  for (const chat of chats) {
+    if (chat.closed) continue;
+    const clean = chat.botName.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    names.push(clean);
+  }
+  return names;
+}
+
+export function resolveCreateTargetBot(options: {
+  filterBot: string | null;
+  manualBot: string;
+  availableBots: readonly string[];
+  defaultBot: string;
+}): string {
+  const filtered = options.filterBot?.trim();
+  if (filtered) return filtered;
+  const names = options.availableBots.map((n) => n.trim()).filter(Boolean);
+  const manual = options.manualBot.trim();
+  if (manual && (names.length === 0 || names.includes(manual))) {
+    return manual;
+  }
+  const def = options.defaultBot.trim();
+  if (def && (names.length === 0 || names.includes(def))) {
+    return def;
+  }
+  return names[0] ?? def ?? "Life";
 }
 
 /**
@@ -619,6 +665,11 @@ export function createOrcaController(
   const dismissMcpNotice = () => {
     clearMcpNoticeTimer();
     setMcpNotice(null);
+  };
+
+  const dismissError = () => {
+    setError(null);
+    setChatUnavailable(false);
   };
 
   const showMcpNotice = (message: string | null) => {
@@ -2505,6 +2556,7 @@ export function createOrcaController(
     workingSource,
     turnState,
     error,
+    dismissError,
     chatUnavailable,
     draft,
     setDraft,

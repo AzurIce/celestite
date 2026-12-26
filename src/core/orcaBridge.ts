@@ -367,7 +367,13 @@ export function extractBotWorkFromResponse(
         : {}),
       ...(typeof rec.pr === "string" || rec.pr === null
         ? { pr: rec.pr as string | null }
-        : {}),
+        : rec.pr &&
+            typeof rec.pr === "object" &&
+            !Array.isArray(rec.pr) &&
+            typeof (rec.pr as Record<string, unknown>).url === "string" &&
+            (rec.pr as Record<string, unknown>).url
+          ? { pr: ((rec.pr as Record<string, unknown>).url as string).trim() }
+          : {}),
       startedAt,
       ...(source ? { source } : {}),
     });
@@ -412,7 +418,14 @@ export function isOrcaChatUnavailableError(
   code: string,
   message: string,
 ): boolean {
-  const haystack = `${code.toLowerCase()} ${message.toLowerCase()}`;
+  const lowerCode = code.trim().toLowerCase();
+  if (lowerCode === "selector_not_found") {
+    return false;
+  }
+  const haystack = `${lowerCode} ${message.toLowerCase()}`;
+  if (haystack.includes("selector_not_found")) {
+    return false;
+  }
   return CHAT_UNAVAILABLE_PATTERNS.some((pattern) =>
     haystack.includes(pattern),
   );
@@ -440,11 +453,30 @@ export function parseOrcaCliJsonResponse(
         const rec = parsed as Record<string, unknown>;
         if (rec.ok === false) {
           const errCode = getNestedString(rec, ["error", "code"]) ?? "";
-          const errMsg =
+          let errMsg =
             getNestedString(rec, ["error", "message"]) ??
             (typeof rec.error === "string" ? rec.error.trim() : "") ??
             trimmedOut;
-          let detail = errCode ? `${errCode}: ${errMsg}` : errMsg;
+          if (!errMsg || (errCode && errMsg === errCode)) {
+            const rawSteps = getNestedValue(rec, [
+              "error",
+              "data",
+              "nextSteps",
+            ]);
+            if (Array.isArray(rawSteps)) {
+              const firstStep = rawSteps.find(
+                (step): step is string =>
+                  typeof step === "string" && step.trim().length > 0,
+              );
+              if (firstStep) {
+                errMsg = firstStep.trim();
+              }
+            }
+          }
+          let detail =
+            errCode && errMsg && errMsg !== errCode
+              ? `${errCode}: ${errMsg}`
+              : errMsg || errCode;
           if (trimmedErr && !detail.includes(trimmedErr)) {
             detail = `${detail} (stderr: ${trimmedErr})`;
           }
@@ -505,17 +537,29 @@ export interface ParsedBotToolsInfo {
   problems?: Record<string, unknown>;
 }
 
+export function isValidBotFolderSelector(
+  raw: string | undefined,
+): raw is string {
+  return (
+    typeof raw === "string" &&
+    raw.startsWith("folder:") &&
+    raw.length > "folder:".length
+  );
+}
+
 export function extractBotTargetFromToolsResponse(
   val: unknown,
 ): ParsedBotToolsInfo {
   const agent =
     getNestedString(val, ["result", "agent"]) ??
     getNestedString(val, ["agent"]);
-  const workspace =
-    getNestedString(val, ["result", "hostMcpWorkspaceKey"]) ??
-    getNestedString(val, ["result", "workspaceKey"]) ??
-    getNestedString(val, ["result", "worktreeId"]) ??
-    getNestedString(val, ["hostMcpWorkspaceKey"]);
+  const workspaceCandidates = [
+    getNestedString(val, ["result", "hostMcpWorkspaceKey"]),
+    getNestedString(val, ["result", "workspaceKey"]),
+    getNestedString(val, ["result", "worktreeId"]),
+    getNestedString(val, ["hostMcpWorkspaceKey"]),
+  ];
+  const workspace = workspaceCandidates.find(isValidBotFolderSelector);
 
   const rawOwn =
     getNestedValue(val, ["result", "own"]) ??
@@ -577,7 +621,10 @@ export function extractBotTargetFromToolsResponse(
   return { agent, workspace, ownTools, problems };
 }
 
-export function extractBotsFromBotListResponse(val: unknown): OrcaBotSummary[] {
+export function extractBotsFromBotListResponse(
+  val: unknown,
+  options?: { includeRemote?: boolean },
+): OrcaBotSummary[] {
   const rawBots =
     getNestedValue(val, ["result", "bots"]) ?? getNestedValue(val, ["bots"]);
   if (!Array.isArray(rawBots)) return [];
@@ -586,11 +633,32 @@ export function extractBotsFromBotListResponse(val: unknown): OrcaBotSummary[] {
   for (const item of rawBots) {
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
+    const remoteServerName =
+      getNestedString(rec, ["server", "name"]) ??
+      getNestedString(rec, ["server", "on"]) ??
+      (typeof rec.server === "string" && rec.server.trim()
+        ? rec.server.trim()
+        : undefined);
+    const onClient =
+      typeof rec.onClient === "string" && rec.onClient.trim()
+        ? rec.onClient.trim()
+        : undefined;
+    const isRemote = Boolean(
+      remoteServerName || onClient || rec.remote === true,
+    );
+    if (isRemote && !options?.includeRemote) continue;
+
     const name =
       (typeof rec.name === "string" && rec.name.trim()) ||
       (typeof rec.id === "string" && rec.id.trim()) ||
       "";
     if (!name) continue;
+    const host =
+      (typeof rec.host === "string" && rec.host.trim()
+        ? rec.host.trim()
+        : undefined) ??
+      remoteServerName ??
+      onClient;
     bots.push({
       name,
       ...(typeof rec.id === "string" && rec.id.trim()
@@ -599,9 +667,7 @@ export function extractBotsFromBotListResponse(val: unknown): OrcaBotSummary[] {
       ...(typeof rec.agent === "string" && rec.agent.trim()
         ? { agent: rec.agent.trim() }
         : {}),
-      ...(typeof rec.host === "string" && rec.host.trim()
-        ? { host: rec.host.trim() }
-        : {}),
+      ...(host ? { host } : {}),
       ...(typeof rec.online === "boolean" ? { online: rec.online } : {}),
     });
   }
@@ -617,20 +683,52 @@ export function extractBotWorkspaceFromWorktreePsResponse(
     getNestedValue(val, ["worktrees"]);
   if (!Array.isArray(rawWorktrees)) return undefined;
 
+  const cleanBot = botName.trim();
+  if (!cleanBot) return undefined;
+  const lowerBot = cleanBot.toLowerCase();
+
+  const extractFolderSelector = (
+    rec: Record<string, unknown>,
+  ): string | undefined => {
+    const candidates = [
+      getNestedString(rec, ["address", "worktree"]),
+      getNestedString(rec, ["worktreeId"]),
+      getNestedString(rec, ["id"]),
+    ];
+    return candidates.find(isValidBotFolderSelector);
+  };
+
+  let exactFallback: string | undefined;
+  let ciBotHome: string | undefined;
+  let ciFallback: string | undefined;
+
   for (const wt of rawWorktrees) {
     if (!wt || typeof wt !== "object") continue;
     const rec = wt as Record<string, unknown>;
+    const selector = extractFolderSelector(rec);
+    if (!selector) continue;
+
+    const botField = typeof rec.bot === "string" ? rec.bot.trim() : "";
     const displayName =
       typeof rec.displayName === "string" ? rec.displayName.trim() : "";
-    if (displayName !== botName) continue;
-    const candidate =
-      getNestedString(rec, ["address", "worktree"]) ??
-      getNestedString(rec, ["id"]);
-    if (candidate && candidate.startsWith("folder:")) {
-      return candidate;
+    const isBotHome = rec.botHome === true;
+
+    const isExactMatch = botField === cleanBot || displayName === cleanBot;
+    if (isExactMatch) {
+      if (isBotHome) return selector;
+      if (!exactFallback) exactFallback = selector;
+      continue;
+    }
+
+    const isCiMatch =
+      botField.toLowerCase() === lowerBot ||
+      displayName.toLowerCase() === lowerBot;
+    if (isCiMatch) {
+      if (isBotHome && !ciBotHome) ciBotHome = selector;
+      else if (!ciFallback) ciFallback = selector;
     }
   }
-  return undefined;
+  return exactFallback ?? ciBotHome ?? ciFallback;
 }
 
 export function extractSessionIdFromLaunchResponse(val: unknown): string {
@@ -2032,17 +2130,45 @@ export class OrcaBridgeService {
     title?: string,
   ): Promise<OrcaSessionRecord> {
     const target = await this.resolveBot(botName);
-    const { json: launchVal } = await this.runJson([
+    const launchArgs = (workspace: string) => [
       "agent",
       "launch",
       "--agent",
       target.agent,
       "--worktree",
-      target.workspace,
+      workspace,
       "--surface",
       "chat",
       "--json",
-    ]);
+    ];
+    let launchVal: Record<string, unknown>;
+    try {
+      ({ json: launchVal } = await this.runJson(launchArgs(target.workspace)));
+    } catch (err) {
+      if (
+        err instanceof OrcaBridgeError &&
+        err.code?.toLowerCase() === "selector_not_found"
+      ) {
+        const { json: psVal } = await this.runJson([
+          "worktree",
+          "ps",
+          "--json",
+        ]);
+        const freshWorkspace = extractBotWorkspaceFromWorktreePsResponse(
+          psVal,
+          target.botName,
+        );
+        if (freshWorkspace && freshWorkspace !== target.workspace) {
+          ({ json: launchVal } = await this.runJson(
+            launchArgs(freshWorkspace),
+          ));
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
     const sessionId = extractSessionIdFromLaunchResponse(launchVal);
     this.wokenSessions.add(sessionId);
 

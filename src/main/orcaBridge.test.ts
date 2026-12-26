@@ -14,12 +14,15 @@ mock.module("electron", () => ({
 const {
   CELESTITE_MCP_TOOL_NAME,
   extractBotChatsFromResponse,
+  extractBotsFromBotListResponse,
   extractBotTargetFromToolsResponse,
   extractBotWorkFromResponse,
+  extractBotWorkspaceFromWorktreePsResponse,
   extractSessionIdFromLaunchResponse,
   formatMcpBridgeCommand,
   isInternalOrcaMessage,
   isOrcaChatUnavailableError,
+  isValidBotFolderSelector,
   normalizeOrcaSessionId,
   OrcaBridgeError,
   OrcaBridgeService,
@@ -1177,5 +1180,296 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
       }),
     });
     expect(await failingService.listBotWork("Life")).toEqual([]);
+  });
+
+  test("resolves bot home folder selector via worktree ps when bot tools returns bare repo UUID (ranim regression)", async () => {
+    expect(isValidBotFolderSelector("folder:8c7f7e17")).toBe(true);
+    expect(
+      isValidBotFolderSelector("1fe959c9-8d64-4386-848b-ecc98c82edcf"),
+    ).toBe(false);
+    expect(isValidBotFolderSelector("folder:")).toBe(false);
+
+    // 1. Bare repoId in hostMcpWorkspaceKey must NOT be accepted as a worktree selector
+    const toolsParsed = extractBotTargetFromToolsResponse({
+      ok: true,
+      result: {
+        agent: "antigravity",
+        own: [],
+        hostMcpWorkspaceKey: "1fe959c9-8d64-4386-848b-ecc98c82edcf",
+        problems: {},
+      },
+    });
+    expect(toolsParsed.agent).toBe("antigravity");
+    expect(toolsParsed.workspace).toBeUndefined();
+
+    // 2. extractBotWorkspaceFromWorktreePsResponse picks botHome folder workspace, ignoring git worktrees
+    const psPayload = {
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            workspaceKind: "git",
+            worktreeId:
+              "1fe959c9-8d64-4386-848b-ecc98c82edcf::/home/u/workspaces/ranim/feat",
+            address: { worktree: "identity:wt2:local:git-1" },
+            displayName: "ranim",
+            bot: "ranim",
+          },
+          {
+            workspaceKind: "folder-workspace",
+            worktreeId: "folder:8c7f7e17-d2d3-468c-9708-c740e5baf3b5",
+            displayName: "ranim",
+            bot: "ranim",
+            botHome: true,
+          },
+        ],
+      },
+    };
+    expect(extractBotWorkspaceFromWorktreePsResponse(psPayload, "ranim")).toBe(
+      "folder:8c7f7e17-d2d3-468c-9708-c740e5baf3b5",
+    );
+
+    // 3. End-to-end createSession falls back to worktree ps and launches with folder:<id>
+    const dir = await makeTempDir();
+    const calls: string[][] = [];
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      resolveCliCommand: async () => "/mock/orca",
+      runCli: async (_cmd, args) => {
+        calls.push([...args]);
+        if (args[0] === "bot" && args[1] === "tools") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agent: "antigravity",
+                own: [],
+                hostMcpWorkspaceKey: "1fe959c9-8d64-4386-848b-ecc98c82edcf",
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "worktree" && args[1] === "ps") {
+          return {
+            stdout: JSON.stringify(psPayload),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "agent" && args[1] === "launch") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                outcome: { kind: "structured", sessionId: "ranim-chat-1" },
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "chat" && args[1] === "rename") {
+          return {
+            stdout: JSON.stringify({ ok: true, result: {} }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`Unexpected call: ${args.join(" ")}`);
+      },
+    });
+
+    const created = await service.createSession(
+      "ranim",
+      "/vault/ranim",
+      "新对话",
+    );
+    expect(created.sessionId).toBe("ranim-chat-1");
+    expect(created.botName).toBe("ranim");
+    const launchCall = calls.find((c) => c[0] === "agent" && c[1] === "launch");
+    expect(launchCall).toEqual([
+      "agent",
+      "launch",
+      "--agent",
+      "antigravity",
+      "--worktree",
+      "folder:8c7f7e17-d2d3-468c-9708-c740e5baf3b5",
+      "--surface",
+      "chat",
+      "--json",
+    ]);
+  });
+
+  test("createSession retries once with fresh worktree ps selector on stale selector_not_found", async () => {
+    const dir = await makeTempDir();
+    const launchWorktrees: string[] = [];
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "sessions.json"),
+      resolveCliCommand: async () => "/mock/orca",
+      runCli: async (_cmd, args) => {
+        if (args[0] === "bot" && args[1] === "tools") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agent: "antigravity",
+                own: [],
+                hostMcpWorkspaceKey: "folder:stale-id",
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "agent" && args[1] === "launch") {
+          const wt = args[args.indexOf("--worktree") + 1] ?? "";
+          launchWorktrees.push(wt);
+          if (wt === "folder:stale-id") {
+            return {
+              stdout: JSON.stringify({
+                ok: false,
+                error: {
+                  code: "selector_not_found",
+                  message: "selector_not_found",
+                  data: {
+                    nextSteps: [
+                      'No Orca workspace matched the worktree selector "folder:stale-id".',
+                    ],
+                  },
+                },
+              }),
+              stderr: "",
+              exitCode: 1,
+            };
+          }
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                outcome: { kind: "structured", sessionId: "recovered-1" },
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "worktree" && args[1] === "ps") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                worktrees: [
+                  {
+                    bot: "Life",
+                    botHome: true,
+                    displayName: "Life",
+                    address: { worktree: "folder:fresh-id" },
+                  },
+                ],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "chat" && args[1] === "rename") {
+          return { stdout: '{"ok":true}', stderr: "", exitCode: 0 };
+        }
+        throw new Error(`Unexpected call: ${args.join(" ")}`);
+      },
+    });
+
+    const created = await service.createSession("Life", "/vault/test");
+    expect(created.sessionId).toBe("recovered-1");
+    expect(launchWorktrees).toEqual(["folder:stale-id", "folder:fresh-id"]);
+  });
+
+  test("selector_not_found is classified as cli_error with readable nextStep and remote bots are filtered out by default", () => {
+    expect(
+      isOrcaChatUnavailableError("selector_not_found", "selector_not_found"),
+    ).toBe(false);
+
+    try {
+      parseOrcaCliJsonResponse(
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: "selector_not_found",
+            message: "selector_not_found",
+            data: {
+              nextSteps: [
+                'No Orca workspace matched the worktree selector "1fe959c9".',
+              ],
+            },
+          },
+        }),
+        "",
+        1,
+        "agent launch",
+      );
+      throw new Error("expected throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(OrcaBridgeError);
+      const bridgeErr = err as InstanceType<typeof OrcaBridgeError>;
+      expect(bridgeErr.kind).toBe("cli_error");
+      expect(bridgeErr.code).toBe("selector_not_found");
+      expect(bridgeErr.message).toContain(
+        'No Orca workspace matched the worktree selector "1fe959c9".',
+      );
+    }
+
+    const botListPayload = {
+      ok: true,
+      result: {
+        bots: [
+          { id: "b1", name: "Life", agent: "antigravity" },
+          { id: "b2", name: "ranim", agent: "antigravity" },
+          {
+            id: "b3",
+            name: "bot",
+            agent: "dsh",
+            server: { name: "azurmac-macos", on: "azurmac-macos" },
+          },
+        ],
+      },
+    };
+    expect(
+      extractBotsFromBotListResponse(botListPayload).map((b) => b.name),
+    ).toEqual(["Life", "ranim"]);
+    expect(
+      extractBotsFromBotListResponse(botListPayload, {
+        includeRemote: true,
+      }).map((b) => ({ name: b.name, host: b.host })),
+    ).toEqual([
+      { name: "Life", host: undefined },
+      { name: "ranim", host: undefined },
+      { name: "bot", host: "azurmac-macos" },
+    ]);
+
+    // Object-shaped pr field in bot work list
+    const workItems = extractBotWorkFromResponse(
+      {
+        ok: true,
+        result: {
+          items: [
+            {
+              id: "w-pr",
+              title: "PR task",
+              state: "completed",
+              startedAt: 1000,
+              pr: {
+                number: 219,
+                url: "https://github.com/AzurIce/ranim/pull/219",
+                state: "open",
+              },
+            },
+          ],
+        },
+      },
+      "ranim",
+    );
+    expect(workItems[0]?.pr).toBe("https://github.com/AzurIce/ranim/pull/219");
   });
 });

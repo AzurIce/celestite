@@ -22,6 +22,7 @@ import {
 } from "./contextBuilder";
 import {
   areToolActivitiesEqual,
+  buildBotFilterOptions,
   canonicalizeUserMessageForMatch,
   createOrcaController,
   doUserMessagesMatchForReconciliation,
@@ -30,6 +31,7 @@ import {
   isWorkingWorkState,
   matchWorkersForChat,
   reconcileChatMessages,
+  resolveCreateTargetBot,
   shouldSendOnComposerKeyDown,
   type OrcaBridgeApi,
 } from "./controller";
@@ -1637,6 +1639,113 @@ describe("Keep-alive OrcaController", () => {
       "运营",
     );
     expect(filtered.map((c) => c.sessionId)).toEqual(["s2"]);
+  });
+
+  test("Bot filter pills filter allBotChats, combine with query, and link create target bot", () => {
+    const chats = [
+      {
+        botName: "Life",
+        sessionId: "l1",
+        title: "Vault & notist",
+        updatedAt: 500,
+        isHome: false,
+        isWorking: false,
+      },
+      {
+        botName: "ranim",
+        sessionId: "r1",
+        title: "Home",
+        updatedAt: 400,
+        isHome: true,
+        isWorking: false,
+      },
+      {
+        botName: "ranim",
+        sessionId: "r2",
+        title: "拓扑与渲染架构",
+        updatedAt: 600,
+        isHome: false,
+        isWorking: true,
+      },
+      {
+        botName: "icexiv",
+        sessionId: "i1",
+        title: "market-analyze",
+        updatedAt: 300,
+        isHome: false,
+        isWorking: false,
+      },
+      {
+        botName: "ranim",
+        sessionId: "r-closed",
+        title: "Archived",
+        updatedAt: 900,
+        isHome: false,
+        isWorking: false,
+        closed: true,
+      },
+    ];
+
+    // Selecting "全部" (null) returns all open chats across bots
+    expect(
+      filterAndSortAllBotChats(chats, "", null).map((c) => c.sessionId),
+    ).toEqual(["r2", "l1", "r1", "i1"]);
+
+    // Selecting a concrete bot immediately filters to only that bot's open chats
+    expect(
+      filterAndSortAllBotChats(chats, "", "ranim").map((c) => c.sessionId),
+    ).toEqual(["r2", "r1"]);
+
+    // Bot filter composes cleanly with search query
+    expect(
+      filterAndSortAllBotChats(chats, "渲染", "ranim").map((c) => c.sessionId),
+    ).toEqual(["r2"]);
+    expect(
+      filterAndSortAllBotChats(chats, "Vault", "ranim").map((c) => c.sessionId),
+    ).toEqual([]);
+
+    // buildBotFilterOptions preserves bot order and appends extra bots from open chats
+    const botList = buildBotFilterOptions(
+      [{ name: "Life" }, { name: "ranim" }],
+      chats,
+    );
+    expect(botList).toEqual(["Life", "ranim", "icexiv"]);
+
+    // Target create bot auto-links to active filterBot when selected
+    expect(
+      resolveCreateTargetBot({
+        filterBot: "ranim",
+        manualBot: "Life",
+        availableBots: botList,
+        defaultBot: "Life",
+      }),
+    ).toBe("ranim");
+
+    // When "全部" (null), uses manualBot if valid, otherwise defaultBot, otherwise first available bot
+    expect(
+      resolveCreateTargetBot({
+        filterBot: null,
+        manualBot: "icexiv",
+        availableBots: botList,
+        defaultBot: "Life",
+      }),
+    ).toBe("icexiv");
+    expect(
+      resolveCreateTargetBot({
+        filterBot: null,
+        manualBot: "removed-bot",
+        availableBots: botList,
+        defaultBot: "Life",
+      }),
+    ).toBe("Life");
+    expect(
+      resolveCreateTargetBot({
+        filterBot: null,
+        manualBot: "",
+        availableBots: ["ranim", "icexiv"],
+        defaultBot: "Life",
+      }),
+    ).toBe("ranim");
   });
 
   test("multi-bot pinned chats switching, unpin without deleting, working pulse dots, and worker completion auto-sync", async () => {

@@ -47,9 +47,11 @@ import {
   type ParsedSourceReference,
 } from "../orca/contextBuilder";
 import {
+  buildBotFilterOptions,
   filterAndSortAllBotChats,
   getOrcaController,
   isNearBottom,
+  resolveCreateTargetBot,
   shouldSendOnComposerKeyDown,
   type OrcaController,
 } from "../orca/controller";
@@ -820,7 +822,8 @@ function MobilePinnedChatSheet(props: {
   onClose: () => void;
 }) {
   const [query, setQuery] = createSignal("");
-  const [newBot, setNewBot] = createSignal(props.defaultBot);
+  const [filterBot, setFilterBot] = createSignal<string | null>(null);
+  const [manualBot, setManualBot] = createSignal(props.defaultBot);
   const [newTitle, setNewTitle] = createSignal("");
   let inputEl: HTMLInputElement | undefined;
 
@@ -828,8 +831,21 @@ function MobilePinnedChatSheet(props: {
     () => new Set(props.pinnedChats.map((p) => `${p.botName}\0${p.sessionId}`)),
   );
 
+  const botNames = createMemo(() =>
+    buildBotFilterOptions(props.bots, props.chats),
+  );
+
   const filteredChats = createMemo(() =>
-    filterAndSortAllBotChats(props.chats, query()),
+    filterAndSortAllBotChats(props.chats, query(), filterBot()),
+  );
+
+  const targetCreateBot = createMemo(() =>
+    resolveCreateTargetBot({
+      filterBot: filterBot(),
+      manualBot: manualBot(),
+      availableBots: botNames(),
+      defaultBot: props.defaultBot,
+    }),
   );
 
   createEffect(
@@ -837,10 +853,19 @@ function MobilePinnedChatSheet(props: {
     (isOpen) => {
       if (!isOpen) {
         setQuery("");
+        setFilterBot(null);
         setNewTitle("");
         return;
       }
-      setNewBot(props.defaultBot);
+      setFilterBot(null);
+      setManualBot(
+        resolveCreateTargetBot({
+          filterBot: null,
+          manualBot: props.defaultBot,
+          availableBots: botNames(),
+          defaultBot: props.defaultBot,
+        }),
+      );
       queueMicrotask(() => inputEl?.focus());
     },
   );
@@ -848,8 +873,20 @@ function MobilePinnedChatSheet(props: {
   const handleCreate = () => {
     if (!props.canCreate) return;
     const title = newTitle().trim() || undefined;
-    props.onCreateNew(newBot(), title);
+    props.onCreateNew(targetCreateBot(), title);
     props.onClose();
+  };
+
+  const emptyListText = () => {
+    if (props.loading) return "正在拉取全部 Bot 会话…";
+    const activeBot = filterBot();
+    const hasQuery = query().trim().length > 0;
+    if (activeBot) {
+      return hasQuery
+        ? `${activeBot} 没有匹配的会话`
+        : `${activeBot} 暂无已有会话，可在下方新建`;
+    }
+    return hasQuery ? "没有匹配的会话" : "暂无可用会话";
   };
 
   return (
@@ -881,49 +918,67 @@ function MobilePinnedChatSheet(props: {
               }}
               type="text"
               class="mobile-orca-sheet-input"
-              placeholder="搜索所有 Bot 的会话…"
+              placeholder="搜索会话…"
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
           </div>
 
-          <Show when={props.canCreate}>
-            <div class="mobile-orca-new-row">
-              <select
-                class="orca-select mobile-orca-new-bot"
-                aria-label="选择 Bot"
-                value={newBot()}
-                onChange={(e) => setNewBot(e.currentTarget.value)}
-              >
-                <For each={props.bots}>
-                  {(bot) => <option value={bot.name}>{bot.name}</option>}
-                </For>
-              </select>
-              <input
-                type="text"
-                class="mobile-orca-new-title"
-                placeholder="新会话标题（可选）"
-                value={newTitle()}
-                onInput={(e) => setNewTitle(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleCreate();
-                  }
-                }}
-              />
+          <Show when={botNames().length > 0}>
+            <div
+              class="mobile-orca-bot-filter-bar"
+              role="group"
+              aria-label="按 Bot 筛选"
+            >
               <button
                 type="button"
-                class="mobile-orca-new-submit"
-                onClick={handleCreate}
+                class={{
+                  "mobile-orca-bot-filter-pill": true,
+                  "is-active": filterBot() === null,
+                }}
+                aria-pressed={filterBot() === null ? "true" : "false"}
+                onClick={(e) => {
+                  setFilterBot(null);
+                  e.currentTarget.scrollIntoView({
+                    block: "nearest",
+                    inline: "nearest",
+                  });
+                }}
               >
-                新建
+                全部
               </button>
+              <For each={botNames()}>
+                {(name) => (
+                  <button
+                    type="button"
+                    class={{
+                      "mobile-orca-bot-filter-pill": true,
+                      "is-active": filterBot() === name,
+                    }}
+                    aria-pressed={filterBot() === name ? "true" : "false"}
+                    onClick={(e) => {
+                      setFilterBot(name);
+                      e.currentTarget.scrollIntoView({
+                        block: "nearest",
+                        inline: "nearest",
+                      });
+                    }}
+                  >
+                    {name}
+                  </button>
+                )}
+              </For>
             </div>
           </Show>
 
           <div class="mobile-sheet-body mobile-orca-sheet-list">
-            <Show when={!query().trim() && props.pinnedChats.length > 0}>
+            <Show
+              when={
+                !query().trim() &&
+                filterBot() === null &&
+                props.pinnedChats.length > 0
+              }
+            >
               <div class="mobile-orca-sheet-section-label">已固定</div>
               <For each={props.pinnedChats}>
                 {(pin) => {
@@ -973,15 +1028,7 @@ function MobilePinnedChatSheet(props: {
 
             <Show
               when={filteredChats().length > 0}
-              fallback={
-                <div class="mobile-sheet-empty">
-                  {props.loading
-                    ? "正在拉取全部 Bot 会话…"
-                    : query().trim()
-                      ? "没有匹配的会话"
-                      : "暂无可用会话"}
-                </div>
-              }
+              fallback={<div class="mobile-sheet-empty">{emptyListText()}</div>}
             >
               <For each={filteredChats()}>
                 {(chat) => {
@@ -1011,17 +1058,22 @@ function MobilePinnedChatSheet(props: {
                       }}
                     >
                       <div class="mobile-orca-chat-row-top">
-                        <span class="mobile-orca-row-label">
+                        <span
+                          class="mobile-orca-row-label"
+                          title={`${chat.botName} / ${chat.title}`}
+                        >
                           <Show when={chat.isWorking}>
                             <span
                               class="orca-toolbar-pulse"
                               aria-hidden="true"
                             />
                           </Show>
-                          <span class="mobile-orca-row-bot">
-                            {chat.botName}
-                          </span>
-                          <span class="orca-pin-sep">/</span>
+                          <Show when={filterBot() === null}>
+                            <span class="mobile-orca-row-bot">
+                              {chat.botName}
+                            </span>
+                            <span class="orca-pin-sep">/</span>
+                          </Show>
                           <span class="mobile-orca-chat-row-title">
                             {chat.title}
                           </span>
@@ -1064,6 +1116,53 @@ function MobilePinnedChatSheet(props: {
               </For>
             </Show>
           </div>
+
+          <Show when={props.canCreate}>
+            <div class="mobile-orca-new-footer">
+              <Show when={filterBot() === null}>
+                <select
+                  class="orca-select mobile-orca-new-bot"
+                  aria-label="选择新建会话的 Bot"
+                  value={targetCreateBot()}
+                  onChange={(e) => setManualBot(e.currentTarget.value)}
+                >
+                  <For each={botNames()}>
+                    {(name) => <option value={name}>{name}</option>}
+                  </For>
+                </select>
+              </Show>
+              <input
+                type="text"
+                class="mobile-orca-new-title"
+                placeholder={
+                  filterBot()
+                    ? `新建 ${targetCreateBot()} 会话（可选）`
+                    : "新建会话标题（可选）"
+                }
+                title={
+                  filterBot()
+                    ? `新建 ${targetCreateBot()} 会话（标题可选）`
+                    : "新建会话标题（可选）"
+                }
+                value={newTitle()}
+                onInput={(e) => setNewTitle(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleCreate();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class="mobile-orca-new-submit"
+                onClick={handleCreate}
+              >
+                <PlusIcon size={12} />
+                <span>新建</span>
+              </button>
+            </div>
+          </Show>
         </div>
       </div>
     </Show>
@@ -1432,7 +1531,7 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
 
       <Show when={controller.error()}>
         {(err) => (
-          <div class="orca-banner is-error" role="alert">
+          <div class="orca-banner is-error" role="alert" title={err()}>
             <span class="orca-banner-text" title={err()}>
               {err()}
             </span>
@@ -1445,6 +1544,15 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
                 新建会话
               </button>
             </Show>
+            <button
+              type="button"
+              class="orca-banner-close"
+              title="关闭错误提示"
+              aria-label="关闭错误提示"
+              onClick={() => controller.dismissError()}
+            >
+              ×
+            </button>
           </div>
         )}
       </Show>

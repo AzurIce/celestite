@@ -52,9 +52,11 @@ import {
   type ParsedSourceReference,
 } from "../orca/contextBuilder";
 import {
+  buildBotFilterOptions,
   filterAndSortAllBotChats,
   getOrcaController,
   isNearBottom,
+  resolveCreateTargetBot,
   shouldSendOnComposerKeyDown,
 } from "../orca/controller";
 import { WorkerStatusStrip } from "../orca/WorkerStatusStrip";
@@ -881,14 +883,28 @@ function PinnedChatAddPopover(props: {
   onClose: () => void;
 }) {
   const [query, setQuery] = createSignal("");
+  const [filterBot, setFilterBot] = createSignal<string | null>(null);
   const [highlightIdx, setHighlightIdx] = createSignal(0);
-  const [newBot, setNewBot] = createSignal(props.defaultBot);
+  const [manualBot, setManualBot] = createSignal(props.defaultBot);
   const [newTitle, setNewTitle] = createSignal("");
   const [creating, setCreating] = createSignal(false);
   let searchEl: HTMLInputElement | undefined;
 
+  const botNames = createMemo(() =>
+    buildBotFilterOptions(props.bots, props.chats),
+  );
+
   const filteredChats = createMemo(() =>
-    filterAndSortAllBotChats(props.chats, query()),
+    filterAndSortAllBotChats(props.chats, query(), filterBot()),
+  );
+
+  const targetCreateBot = createMemo(() =>
+    resolveCreateTargetBot({
+      filterBot: filterBot(),
+      manualBot: manualBot(),
+      availableBots: botNames(),
+      defaultBot: props.defaultBot,
+    }),
   );
 
   createEffect(
@@ -896,11 +912,20 @@ function PinnedChatAddPopover(props: {
     (isOpen) => {
       if (!isOpen) {
         setQuery("");
+        setFilterBot(null);
         setNewTitle("");
         setHighlightIdx(0);
         return;
       }
-      setNewBot(props.defaultBot);
+      setFilterBot(null);
+      setManualBot(
+        resolveCreateTargetBot({
+          filterBot: null,
+          manualBot: props.defaultBot,
+          availableBots: botNames(),
+          defaultBot: props.defaultBot,
+        }),
+      );
       setHighlightIdx(0);
       queueMicrotask(() => {
         searchEl?.focus();
@@ -922,7 +947,7 @@ function PinnedChatAddPopover(props: {
     setCreating(true);
     try {
       const title = newTitle().trim() || undefined;
-      props.onCreateNew(newBot(), title);
+      props.onCreateNew(targetCreateBot(), title);
       props.onClose();
     } finally {
       setCreating(false);
@@ -956,6 +981,18 @@ function PinnedChatAddPopover(props: {
     }
   };
 
+  const emptyListText = () => {
+    if (props.loading) return "正在拉取全部 Bot 会话…";
+    const activeBot = filterBot();
+    const hasQuery = query().trim().length > 0;
+    if (activeBot) {
+      return hasQuery
+        ? `${activeBot} 没有匹配的会话`
+        : `${activeBot} 暂无已有会话，可在下方新建`;
+    }
+    return hasQuery ? "没有匹配的会话" : "暂无可添加的会话";
+  };
+
   return (
     <Show when={props.open}>
       <div
@@ -971,7 +1008,7 @@ function PinnedChatAddPopover(props: {
             }}
             type="text"
             class="orca-chat-search-input"
-            placeholder="搜索所有 Bot 的会话…"
+            placeholder="搜索会话…"
             value={query()}
             onInput={(e) => {
               setQuery(e.currentTarget.value);
@@ -981,55 +1018,59 @@ function PinnedChatAddPopover(props: {
           />
         </div>
 
-        <Show when={props.canCreate}>
-          <div class="orca-add-new-bar">
-            <select
-              class="orca-select orca-add-new-bot"
-              aria-label="选择新建会话的 Bot"
-              value={newBot()}
-              onChange={(e) => setNewBot(e.currentTarget.value)}
-            >
-              <For each={props.bots}>
-                {(bot) => <option value={bot.name}>{bot.name}</option>}
-              </For>
-            </select>
-            <input
-              type="text"
-              class="orca-add-new-title"
-              placeholder="标题（可选）"
-              value={newTitle()}
-              onInput={(e) => setNewTitle(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleCreate();
-                }
-              }}
-            />
+        <Show when={botNames().length > 0}>
+          <div
+            class="orca-bot-filter-bar"
+            role="group"
+            aria-label="按 Bot 筛选"
+          >
             <button
               type="button"
-              class="orca-add-new-btn"
-              disabled={creating()}
-              onClick={handleCreate}
+              class={{
+                "orca-bot-filter-pill": true,
+                "is-active": filterBot() === null,
+              }}
+              aria-pressed={filterBot() === null ? "true" : "false"}
+              onClick={(e) => {
+                setFilterBot(null);
+                setHighlightIdx(0);
+                e.currentTarget.scrollIntoView({
+                  block: "nearest",
+                  inline: "nearest",
+                });
+              }}
             >
-              <PlusIcon size={11} />
-              <span>新建</span>
+              全部
             </button>
+            <For each={botNames()}>
+              {(name) => (
+                <button
+                  type="button"
+                  class={{
+                    "orca-bot-filter-pill": true,
+                    "is-active": filterBot() === name,
+                  }}
+                  aria-pressed={filterBot() === name ? "true" : "false"}
+                  onClick={(e) => {
+                    setFilterBot(name);
+                    setHighlightIdx(0);
+                    e.currentTarget.scrollIntoView({
+                      block: "nearest",
+                      inline: "nearest",
+                    });
+                  }}
+                >
+                  {name}
+                </button>
+              )}
+            </For>
           </div>
         </Show>
 
         <div class="orca-chat-list" role="listbox">
           <Show
             when={filteredChats().length > 0}
-            fallback={
-              <div class="orca-chat-empty">
-                {props.loading
-                  ? "正在拉取全部 Bot 会话…"
-                  : query().trim()
-                    ? "没有匹配的会话"
-                    : "暂无可添加的会话"}
-              </div>
-            }
+            fallback={<div class="orca-chat-empty">{emptyListText()}</div>}
           >
             <For each={filteredChats()}>
               {(chat, idx) => {
@@ -1070,8 +1111,10 @@ function PinnedChatAddPopover(props: {
                         <Show when={chat.isWorking}>
                           <span class="orca-toolbar-pulse" aria-hidden="true" />
                         </Show>
-                        <span class="orca-picker-bot">{chat.botName}</span>
-                        <span class="orca-pin-sep">/</span>
+                        <Show when={filterBot() === null}>
+                          <span class="orca-picker-bot">{chat.botName}</span>
+                          <span class="orca-pin-sep">/</span>
+                        </Show>
                         <span class="orca-chat-option-title">{chat.title}</span>
                       </span>
                       <span class="orca-chat-option-meta">
@@ -1109,6 +1152,59 @@ function PinnedChatAddPopover(props: {
             </For>
           </Show>
         </div>
+
+        <Show when={props.canCreate}>
+          <div
+            class={{
+              "orca-add-footer": true,
+              "has-bot-select": filterBot() === null,
+            }}
+          >
+            <Show when={filterBot() === null}>
+              <select
+                class="orca-select orca-add-new-bot"
+                aria-label="选择新建会话的 Bot"
+                value={targetCreateBot()}
+                onChange={(e) => setManualBot(e.currentTarget.value)}
+              >
+                <For each={botNames()}>
+                  {(name) => <option value={name}>{name}</option>}
+                </For>
+              </select>
+            </Show>
+            <input
+              type="text"
+              class="orca-add-new-title"
+              placeholder={
+                filterBot()
+                  ? `新建 ${targetCreateBot()} 会话（可选）`
+                  : "新建会话标题（可选）"
+              }
+              title={
+                filterBot()
+                  ? `新建 ${targetCreateBot()} 会话（标题可选）`
+                  : "新建会话标题（可选）"
+              }
+              value={newTitle()}
+              onInput={(e) => setNewTitle(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleCreate();
+                }
+              }}
+            />
+            <button
+              type="button"
+              class="orca-add-new-btn"
+              disabled={creating()}
+              onClick={handleCreate}
+            >
+              <PlusIcon size={11} />
+              <span>新建</span>
+            </button>
+          </div>
+        </Show>
       </div>
     </Show>
   );
@@ -1780,7 +1876,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
 
       <Show when={controller.error()}>
         {(err) => (
-          <div class="orca-banner is-error" role="alert">
+          <div class="orca-banner is-error" role="alert" title={err()}>
             <span class="orca-banner-text" title={err()}>
               {err()}
             </span>
@@ -1793,6 +1889,15 @@ export function OrcaBotView(props: OrcaBotViewProps) {
                 New chat
               </button>
             </Show>
+            <button
+              type="button"
+              class="orca-banner-close"
+              title="Dismiss error"
+              aria-label="Dismiss error"
+              onClick={() => controller.dismissError()}
+            >
+              ×
+            </button>
           </div>
         )}
       </Show>
