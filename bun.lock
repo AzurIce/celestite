@@ -15,6 +15,7 @@
         "@codemirror/search": "^6.7.3",
         "@codemirror/state": "^6.7.6",
         "@codemirror/view": "^6.44.2",
+        "@notist/html-wasm": "file:./vendor/notist-html-wasm",
         "@silurus/ooxml": "^0.91.2",
         "@solidjs/web": "^2.0.0",
         "@xterm/addon-fit": "^0.11.0",
@@ -207,6 +208,8 @@
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.6", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2" } }, "sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw=="],
 
     "@noble/hashes": ["@noble/hashes@1.8.2", "", {}, "sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA=="],
+
+    "@notist/html-wasm": ["@notist/html-wasm@file:vendor/notist-html-wasm", {}],
 
     "@oxc-project/types": ["@oxc-project/types@0.156.0", "", {}, "sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw=="],
 

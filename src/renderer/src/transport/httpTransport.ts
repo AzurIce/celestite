@@ -65,6 +65,8 @@ import type {
   TerminalSessionInfo,
 } from "../../../shared/terminal";
 import type {
+  EvaluateDocumentOptions,
+  EvaluateDocumentResponse,
   RenderDocumentOptions,
   RenderDocumentResponse,
 } from "../notist/types";
@@ -730,6 +732,26 @@ export function createHttpWsTransport(
     getCachedFileMeta: (relPath: string) => {
       const cached = fileMetaCache.get(relPath);
       return cached ? { ...cached } : undefined;
+    },
+    evaluateNotistDocument: async (
+      relPath: string,
+      evalOpts: EvaluateDocumentOptions = {},
+    ): Promise<EvaluateDocumentResponse | null> => {
+      try {
+        return await requestJson<EvaluateDocumentResponse>(
+          "/api/notist/evaluate",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              relPath,
+              ...(evalOpts.text !== undefined ? { text: evalOpts.text } : {}),
+            }),
+          },
+        );
+      } catch (err) {
+        if (isAuthStatusError(err)) throw err;
+        return null;
+      }
     },
     renderNotistDocument: async (
       relPath: string,

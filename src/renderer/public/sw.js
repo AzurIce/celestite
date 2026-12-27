@@ -10,6 +10,7 @@ function isStaticAssetPath(pathname) {
     pathname.startsWith("/assets/") ||
     pathname.startsWith("/pdfjs/") ||
     pathname.startsWith("/ooxml/") ||
+    pathname.startsWith("/notist-wasm/") ||
     pathname.startsWith("/grammars/") ||
     pathname.startsWith("/icons/") ||
     pathname === "/manifest.webmanifest"

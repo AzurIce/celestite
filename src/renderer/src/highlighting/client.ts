@@ -1,11 +1,28 @@
 import type { LanguageId } from "../../../shared/languages";
+import {
+  codeHighlightCache,
+  CodeHighlightLruCache,
+  highlightsToHtml,
+  makeCodeHighlightKey,
+  resolveCodeBlockLanguage,
+} from "./codeBlocks";
 import type {
+  CodeBlockHighlightInput,
   HighlightReply,
   MinimapHighlightReply,
   SyntaxRequest,
   SyntaxReply,
 } from "./protocol";
 import type { Span } from "./ranges";
+import type { Highlight } from "./tokens";
+
+export {
+  codeHighlightCache,
+  CodeHighlightLruCache,
+  highlightsToHtml,
+  makeCodeHighlightKey,
+  resolveCodeBlockLanguage,
+};
 
 let worker: Worker | undefined;
 let idleTimer: number | undefined;
@@ -26,7 +43,11 @@ function release(id: number) {
 }
 
 function send(request: SyntaxRequest) {
-  if (request.type === "open" || request.type === "anchor")
+  if (
+    request.type === "open" ||
+    request.type === "anchor" ||
+    request.type === "highlightBlocks"
+  )
     globalThis.clearTimeout(idleTimer);
   try {
     if (!worker) {
@@ -62,6 +83,7 @@ export function openHighlightSession(
   const id = ++nextId;
   sessions.set(id, (reply) => {
     if ("line" in reply) return;
+    if ("type" in reply && reply.type === "highlightBlocks") return;
     if ("type" in reply && reply.type === "minimap") {
       receiveMinimap?.(reply);
       return;
@@ -96,4 +118,79 @@ export function lookupNotistAnchor(content: string, anchor: string) {
     });
     send({ type: "anchor", id, content, anchor });
   });
+}
+
+function requestWorkerHighlightBlocks(
+  blocks: CodeBlockHighlightInput[],
+): Promise<Array<Highlight[] | null>> {
+  if (blocks.length === 0 || typeof Worker === "undefined") {
+    return Promise.resolve(blocks.map(() => null));
+  }
+  return new Promise<Array<Highlight[] | null>>((resolve) => {
+    const id = ++nextId;
+    sessions.set(id, (reply) => {
+      release(id);
+      if ("type" in reply && reply.type === "highlightBlocks") {
+        resolve(reply.results);
+      } else {
+        resolve(blocks.map(() => null));
+      }
+    });
+    send({ type: "highlightBlocks", id, blocks });
+  });
+}
+
+/**
+ * Highlights a batch of fenced code blocks using Celestite's shared
+ * `web-tree-sitter` Worker and populates `codeHighlightCache` (500-entry LRU).
+ * Returns a map keyed by `makeCodeHighlightKey(lang, text)` (`${lang}\0${text}`).
+ */
+export async function highlightCodeBlocks(
+  blocks: ReadonlyArray<CodeBlockHighlightInput>,
+  options: {
+    cache?: CodeHighlightLruCache;
+    workerBatch?: (
+      pending: CodeBlockHighlightInput[],
+    ) => Promise<Array<Highlight[] | null>>;
+  } = {},
+): Promise<Record<string, string>> {
+  const cache = options.cache ?? codeHighlightCache;
+  const runBatch = options.workerBatch ?? requestWorkerHighlightBlocks;
+  const out: Record<string, string> = {};
+  const pending: CodeBlockHighlightInput[] = [];
+  const pendingKeys: string[] = [];
+  const seenPending = new Set<string>();
+
+  for (const block of blocks) {
+    const lang = (block.lang ?? "").trim();
+    const text = block.text ?? "";
+    if (!lang || !text) continue;
+    const key = makeCodeHighlightKey(lang, text);
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      out[key] = cached;
+      continue;
+    }
+    if (!resolveCodeBlockLanguage(lang) || seenPending.has(key)) {
+      continue;
+    }
+    seenPending.add(key);
+    pending.push({ lang, text });
+    pendingKeys.push(key);
+  }
+
+  if (pending.length === 0) {
+    return out;
+  }
+
+  const results = await runBatch(pending);
+  for (let i = 0; i < pending.length; i += 1) {
+    const tokens = results[i];
+    if (!tokens || tokens.length === 0) continue;
+    const html = highlightsToHtml(pending[i]!.text, tokens);
+    cache.set(pendingKeys[i]!, html);
+    out[pendingKeys[i]!] = html;
+  }
+
+  return out;
 }

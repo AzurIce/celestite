@@ -6,6 +6,8 @@ import type {
 } from "../../../shared/ipc";
 import type { TransportConnectionState } from "../../../shared/remoteVault";
 import type {
+  EvaluateDocumentOptions,
+  EvaluateDocumentResponse,
   RenderDocumentOptions,
   RenderDocumentResponse,
   RenderedHeading,
@@ -38,6 +40,7 @@ export interface AssetUrlResolver {
   notistAssetBaseUrl(): string;
   pdfjsAssetBaseUrl(category: PdfJsAssetCategory): string;
   ooxmlWasmUrl(format: OfficeWasmFormat): string;
+  notistHtmlWasmUrl(): string;
   orcaAttachmentUrl(filename: string): string;
   isWorkspaceAssetUrl(url: string): boolean;
 }
@@ -73,6 +76,11 @@ export interface CelestiteTransport extends CelestiteApi {
   getCachedFileMeta?: (
     relPath: string,
   ) => { mtimeMs?: number; sha256?: string } | undefined;
+  /** Direct HTTP/remote Notist document evaluation (`POST /api/notist/evaluate`). */
+  evaluateNotistDocument?: (
+    relPath: string,
+    options?: EvaluateDocumentOptions,
+  ) => Promise<EvaluateDocumentResponse | null>;
   /** Direct HTTP/remote Notist document rendering (`POST /api/notist/render`). */
   renderNotistDocument?: (
     relPath: string,

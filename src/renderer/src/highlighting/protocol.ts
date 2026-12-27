@@ -24,12 +24,27 @@ export type MinimapHighlightReply = {
   tokens: Highlight[];
 };
 
+export interface CodeBlockHighlightInput {
+  lang: string;
+  text: string;
+}
+
+export type CodeBlockHighlightReply = {
+  id: number;
+  type: "highlightBlocks";
+  results: Array<Highlight[] | null>;
+};
+
 export type HighlightReply =
   { id: number; tokens: Highlight[] } | { id: number; error: string };
 
 export type SyntaxRequest =
   | HighlightRequest
-  | { id: number; type: "anchor"; content: string; anchor: string };
+  | { id: number; type: "anchor"; content: string; anchor: string }
+  | { id: number; type: "highlightBlocks"; blocks: CodeBlockHighlightInput[] };
 
 export type SyntaxReply =
-  HighlightReply | MinimapHighlightReply | { id: number; line: number | null };
+  | HighlightReply
+  | MinimapHighlightReply
+  | CodeBlockHighlightReply
+  | { id: number; line: number | null };

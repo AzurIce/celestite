@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import solid from "@solidjs/vite-plugin";
 import type { Plugin, PluginOption } from "vite";
@@ -9,6 +9,57 @@ export const OOXML_WASM_FILES = [
   "pptx_parser_bg.wasm",
   "xlsx_parser_bg.wasm",
 ] as const;
+
+export const NOTIST_HTML_WASM_FILE = "notist_html_wasm_bg.wasm" as const;
+
+function resolveNotistHtmlWasmSource(): string | null {
+  const candidates = [
+    resolve("vendor/notist-html-wasm/dist", NOTIST_HTML_WASM_FILE),
+    resolve("node_modules/@notist/html-wasm/dist", NOTIST_HTML_WASM_FILE),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function copyNotistHtmlWasmAssets(outDir: string): Plugin {
+  return {
+    name: "copy-notist-html-wasm-assets",
+    configureServer(server) {
+      let cachedBytes: Buffer | null = null;
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? "").split("?")[0];
+        if (pathname !== `/notist-wasm/${NOTIST_HTML_WASM_FILE}`) {
+          return next();
+        }
+        const src = resolveNotistHtmlWasmSource();
+        if (!src) {
+          res.statusCode = 404;
+          res.end("Notist HTML WASM asset not found");
+          return;
+        }
+        cachedBytes ??= readFileSync(src);
+        res.setHeader("Content-Type", "application/wasm");
+        res.setHeader("Cache-Control", "no-cache");
+        res.end(cachedBytes);
+      });
+    },
+    closeBundle() {
+      const src = resolveNotistHtmlWasmSource();
+      if (!src) {
+        throw new Error(
+          `Missing @notist/html-wasm binary (${NOTIST_HTML_WASM_FILE}). Ensure vendor/notist-html-wasm/dist/ is present.`,
+        );
+      }
+      const outRoot = resolve(outDir, "notist-wasm");
+      mkdirSync(outRoot, { recursive: true });
+      cpSync(src, resolve(outRoot, NOTIST_HTML_WASM_FILE));
+    },
+  };
+}
 
 export function copyPdfJsAssets(outDir: string): Plugin {
   return {
@@ -49,6 +100,7 @@ export function createRendererPlugins(outDir: string): PluginOption[] {
     grammarPlugin(),
     copyPdfJsAssets(outDir),
     copyOoxmlAssets(outDir),
+    copyNotistHtmlWasmAssets(outDir),
   ];
 }
 

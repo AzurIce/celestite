@@ -1,7 +1,49 @@
 import { ChangeSet, Text } from "@codemirror/state";
+import { compareHighlights, highlightsFor } from "./captures";
+import { resolveCodeBlockLanguage } from "./codeBlocks";
 import { SyntaxDocument } from "./document";
+import { loadGrammar } from "./grammars";
 import { notistAnchorLine } from "./notistAnchors";
-import type { SyntaxRequest, SyntaxReply } from "./protocol";
+import type {
+  CodeBlockHighlightInput,
+  SyntaxRequest,
+  SyntaxReply,
+} from "./protocol";
+import type { Highlight } from "./tokens";
+
+async function highlightCodeBlockBatch(
+  blocks: readonly CodeBlockHighlightInput[],
+): Promise<Array<Highlight[] | null>> {
+  const results: Array<Highlight[] | null> = [];
+  for (const block of blocks) {
+    const langId = resolveCodeBlockLanguage(block.lang);
+    if (!langId || !block.text) {
+      results.push(null);
+      continue;
+    }
+    try {
+      const grammar = await loadGrammar(langId);
+      const tree = grammar.parser.parse(block.text);
+      if (!tree) {
+        grammar.parser.reset();
+        results.push(null);
+        continue;
+      }
+      try {
+        const tokens = highlightsFor(tree, grammar, [], {
+          from: 0,
+          to: block.text.length,
+        }).sort(compareHighlights);
+        results.push(tokens);
+      } finally {
+        tree.delete();
+      }
+    } catch {
+      results.push(null);
+    }
+  }
+  return results;
+}
 
 const documents = new Map<number, SyntaxDocument>();
 
@@ -18,6 +60,15 @@ self.onmessage = async (event: MessageEvent<SyntaxRequest>) => {
     if (request.type === "anchor") {
       const line = await notistAnchorLine(request.content, request.anchor);
       self.postMessage({ id, line } satisfies SyntaxReply);
+      return;
+    }
+    if (request.type === "highlightBlocks") {
+      const results = await highlightCodeBlockBatch(request.blocks);
+      self.postMessage({
+        id,
+        type: "highlightBlocks",
+        results,
+      } satisfies SyntaxReply);
       return;
     }
     if (request.type === "minimap") {

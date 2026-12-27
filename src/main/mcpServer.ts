@@ -29,6 +29,7 @@ import type {
   LspServerConfig,
   LspServerStatus,
 } from "../shared/lsp";
+import { extractHeadingsFromWireIr } from "../shared/notistWireHeadings";
 import { generateStableCardId, OrcaCardStore } from "./orcaCardStore";
 
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
@@ -1304,13 +1305,48 @@ export class CelestiteMcpServer {
     }
 
     if (mode === "render_summary") {
+      if (notistCaps.evaluateDocument) {
+        const res = (await this.lsp.request(
+          "notist",
+          "notist/evaluateDocument",
+          {
+            uri,
+            ...(transientText !== undefined ? { text: transientText } : {}),
+          },
+        )) as Record<string, unknown> | null;
+        const manifest =
+          res?.manifest && typeof res.manifest === "object"
+            ? (res.manifest as Record<string, unknown>)
+            : {};
+        const headings = res?.ir
+          ? extractHeadingsFromWireIr(res.ir, transientText)
+          : [];
+        return {
+          supported: true,
+          mode,
+          relPath: cleanRelPath,
+          title: res?.title ?? null,
+          headings,
+          components: Array.isArray(manifest.components)
+            ? manifest.components
+            : [],
+          error: res?.error ?? null,
+          missingImports: res?.missingImports ?? [],
+          missingData: res?.missingData ?? [],
+          missingAssets: Array.isArray(manifest.missingAssets)
+            ? manifest.missingAssets
+            : [],
+          irVersion: res?.irVersion ?? 1,
+          hasIr: Boolean(res?.ir),
+        };
+      }
       if (!notistCaps.renderDocument) {
         return {
           supported: false,
           mode,
           relPath: cleanRelPath,
           message:
-            "notist lsp does not advertise experimental.notist.renderDocument capability.",
+            "notist lsp does not advertise experimental.notist.evaluateDocument or renderDocument capability.",
         };
       }
       const res = (await this.lsp.request("notist", "notist/renderDocument", {
@@ -1468,25 +1504,31 @@ export class CelestiteMcpServer {
         status.capabilities?.experimental as
           { notist?: Record<string, unknown> } | undefined
       )?.notist ?? {};
-    if (!notistCaps.renderDocument) {
+    const useEvaluate = Boolean(notistCaps.evaluateDocument);
+    if (!useEvaluate && !notistCaps.renderDocument) {
       return {
         ok: false,
         diagnostics: [],
         error:
-          "notist lsp does not advertise experimental.notist.renderDocument capability.",
+          "notist lsp does not advertise experimental.notist.evaluateDocument or renderDocument capability.",
       };
     }
 
     let rawRes: unknown;
     try {
-      rawRes = await this.lsp.request("notist", "notist/renderDocument", {
-        uri,
-        text: source,
-        render: {
-          assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
-          mathMode: "raw",
-        },
-      });
+      rawRes = useEvaluate
+        ? await this.lsp.request("notist", "notist/evaluateDocument", {
+            uri,
+            text: source,
+          })
+        : await this.lsp.request("notist", "notist/renderDocument", {
+            uri,
+            text: source,
+            render: {
+              assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
+              mathMode: "raw",
+            },
+          });
     } catch (err) {
       return {
         ok: false,
@@ -1503,9 +1545,16 @@ export class CelestiteMcpServer {
       return {
         ok: false,
         diagnostics: [],
-        error: "notist/renderDocument returned an empty response",
+        error: useEvaluate
+          ? "notist/evaluateDocument returned an empty response"
+          : "notist/renderDocument returned an empty response",
       };
     }
+
+    const manifest =
+      res.manifest && typeof res.manifest === "object"
+        ? (res.manifest as Record<string, unknown>)
+        : null;
 
     interface CardDiagnostic {
       severity: number;
@@ -1541,8 +1590,9 @@ export class CelestiteMcpServer {
           (x): x is string => typeof x === "string" && x.trim().length > 0,
         )
       : [];
-    const missingAssets = Array.isArray(res.missingAssets)
-      ? res.missingAssets.filter(
+    const rawMissingAssets = manifest?.missingAssets ?? res.missingAssets;
+    const missingAssets = Array.isArray(rawMissingAssets)
+      ? rawMissingAssets.filter(
           (x): x is string => typeof x === "string" && x.trim().length > 0,
         )
       : [];
@@ -1568,27 +1618,42 @@ export class CelestiteMcpServer {
       diagnostics.push({ severity: 1, message: renderError });
     }
 
-    const html = typeof res.html === "string" ? res.html : "";
     const errorDiags = diagnostics.filter((d) => d.severity === 1);
-    const hasErrorMarkup = html ? NOTIST_ERROR_MARKUP_RE.test(html) : false;
+    if (useEvaluate) {
+      if (errorDiags.length > 0 || !res.ir) {
+        const errorMsg =
+          renderError ??
+          errorDiags[0]?.message ??
+          "notist/evaluateDocument produced empty IR";
+        return {
+          ok: false,
+          diagnostics,
+          error: errorMsg,
+        };
+      }
+    } else {
+      const html = typeof res.html === "string" ? res.html : "";
+      const hasErrorMarkup = html ? NOTIST_ERROR_MARKUP_RE.test(html) : false;
 
-    if (errorDiags.length > 0 || !html.trim() || hasErrorMarkup) {
-      const errorMsg =
-        renderError ??
-        errorDiags[0]?.message ??
-        (hasErrorMarkup
-          ? "Notist rendered error placeholder markup"
-          : "notist/renderDocument produced empty HTML");
-      return {
-        ok: false,
-        diagnostics,
-        error: errorMsg,
-      };
+      if (errorDiags.length > 0 || !html.trim() || hasErrorMarkup) {
+        const errorMsg =
+          renderError ??
+          errorDiags[0]?.message ??
+          (hasErrorMarkup
+            ? "Notist rendered error placeholder markup"
+            : "notist/renderDocument produced empty HTML");
+        return {
+          ok: false,
+          diagnostics,
+          error: errorMsg,
+        };
+      }
     }
 
+    const rawComponents = manifest?.components ?? res.components;
     const requiredComponents: string[] = [];
-    if (Array.isArray(res.components)) {
-      for (const comp of res.components) {
+    if (Array.isArray(rawComponents)) {
+      for (const comp of rawComponents) {
         if (comp && typeof comp === "object") {
           const tag = (comp as { tag?: unknown }).tag;
           if (typeof tag === "string" && tag.trim()) {

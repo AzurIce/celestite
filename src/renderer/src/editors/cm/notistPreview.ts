@@ -18,6 +18,13 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type { NotistClient } from "../../notist/client";
+import { extractCodeBlockLanguage } from "../../notist/documentHost";
+import {
+  codeHighlightCache,
+  highlightCodeBlocks,
+  makeCodeHighlightKey,
+  resolveCodeBlockLanguage,
+} from "../../highlighting/client";
 import type {
   EditorDecor,
   PreviewWidgetItem,
@@ -646,6 +653,53 @@ export class NotistHtmlWidget extends WidgetType {
       body.className = "cm-notist-block-body";
       body.innerHTML = this.html;
       upgradeNotistAudioImages(body);
+      let widgetDisposed = false;
+      const pendingCodeTargets: Array<{
+        codeEl: HTMLElement;
+        lang: string;
+        text: string;
+        key: string;
+      }> = [];
+      for (const pre of Array.from(body.querySelectorAll("pre"))) {
+        const lang = extractCodeBlockLanguage(pre);
+        const codeEl = pre.querySelector("code");
+        if (
+          !lang ||
+          !codeEl ||
+          codeEl.childElementCount > 0 ||
+          !resolveCodeBlockLanguage(lang)
+        ) {
+          continue;
+        }
+        const text = codeEl.textContent ?? "";
+        if (!text) continue;
+        const key = makeCodeHighlightKey(lang, text);
+        const cached = codeHighlightCache.get(key);
+        if (cached !== undefined) {
+          codeEl.innerHTML = cached;
+        } else {
+          pendingCodeTargets.push({ codeEl, lang, text, key });
+        }
+      }
+      if (pendingCodeTargets.length > 0) {
+        void highlightCodeBlocks(
+          pendingCodeTargets.map((t) => ({ lang: t.lang, text: t.text })),
+        ).then((htmlByKey) => {
+          if (widgetDisposed) return;
+          for (const t of pendingCodeTargets) {
+            if (!t.codeEl.isConnected || t.codeEl.childElementCount > 0) {
+              continue;
+            }
+            const highlighted = htmlByKey[t.key];
+            if (highlighted) {
+              t.codeEl.innerHTML = highlighted;
+            }
+          }
+        });
+      }
+      addWidgetCleanup(wrap, () => {
+        widgetDisposed = true;
+      });
       const syncBlockAudioClass = () => {
         const hasAudioOnly =
           Boolean(body.querySelector("audio")) && !body.querySelector("video");

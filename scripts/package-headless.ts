@@ -79,6 +79,10 @@ function assertWebAssetsComplete(webDir: string): void {
   assertExists(join(webDir, "index.html"), "web index.html");
   assertExists(join(webDir, "pdfjs"), "web pdfjs/");
   assertExists(join(webDir, "ooxml"), "web ooxml/");
+  assertExists(
+    join(webDir, "notist-wasm/notist_html_wasm_bg.wasm"),
+    "web notist-wasm/notist_html_wasm_bg.wasm",
+  );
   assertExists(join(webDir, "grammars"), "web grammars/");
   const assetsDir = join(webDir, "assets");
   assertExists(assetsDir, "web assets/");

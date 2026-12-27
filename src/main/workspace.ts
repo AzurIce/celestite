@@ -365,11 +365,49 @@ async function resolveOoxmlAsset(relPath: string): Promise<string | null> {
   return null;
 }
 
+const NOTIST_WASM_ASSET_FILES = new Set(["notist_html_wasm_bg.wasm"]);
+
+async function resolveNotistWasmAsset(relPath: string): Promise<string | null> {
+  const parts = relPath.split("/").filter(Boolean);
+  if (parts.length !== 1 || !NOTIST_WASM_ASSET_FILES.has(parts[0]!)) {
+    return null;
+  }
+  const fileName = parts[0]!;
+
+  const candidateRoots = [
+    join(import.meta.dirname, "../renderer/notist-wasm"),
+    join(app.getAppPath(), "vendor/notist-html-wasm/dist"),
+    join(app.getAppPath(), "node_modules/@notist/html-wasm/dist"),
+    join(process.cwd(), "vendor/notist-html-wasm/dist"),
+    join(process.cwd(), "node_modules/@notist/html-wasm/dist"),
+  ];
+
+  for (const root of candidateRoots) {
+    const resolvedRoot = resolve(root);
+    const candidate = resolve(resolvedRoot, fileName);
+    if (
+      candidate !== resolvedRoot &&
+      !candidate.startsWith(resolvedRoot + sep)
+    ) {
+      continue;
+    }
+    try {
+      const info = await stat(candidate);
+      if (info.isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Try next root
+    }
+  }
+  return null;
+}
+
 /**
  * Registers the sandboxed `celestite-file://workspace/<relPath>` protocol
  * (delegating directly to `handleWorkspaceAssetRequest`), plus
- * `celestite-file://pdfjs/*`, `celestite-file://ooxml/*`, and
- * `celestite-file://orca-attachment/*`.
+ * `celestite-file://pdfjs/*`, `celestite-file://ooxml/*`,
+ * `celestite-file://notist-wasm/*`, and `celestite-file://orca-attachment/*`.
  */
 export function registerMediaProtocol(service: WorkspaceService): void {
   const corsHeaders = {
@@ -416,6 +454,12 @@ export function registerMediaProtocol(service: WorkspaceService): void {
         absPath = assetPath;
       } else if (url.hostname === "ooxml") {
         const assetPath = await resolveOoxmlAsset(relPath);
+        if (!assetPath) {
+          return new Response("Not found", { status: 404 });
+        }
+        absPath = assetPath;
+      } else if (url.hostname === "notist-wasm") {
+        const assetPath = await resolveNotistWasmAsset(relPath);
         if (!assetPath) {
           return new Response("Not found", { status: 404 });
         }

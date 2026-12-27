@@ -16,6 +16,7 @@ import {
   type CelestiteViewInstance,
   type DiscoveredPackageView,
 } from "../notist/packageViews";
+import { getNotistHtmlWasm } from "../notist/wasmRenderer";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
 import { getDocPath } from "../store/workspace";
 import type { EditorContext } from "../workbench/types";
@@ -245,73 +246,93 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
       const targetDocId = target.docId;
       activeDocIdForCleanup = targetDocId;
 
-      const controller = createCelestiteViewHost({
-        docId: targetDocId,
-        getDocPath: () => {
-          const current = props.ctx.workspace.getDocument(targetDocId);
-          return current ? getDocPath(current) : docPath();
-        },
-        getDocumentText: () => {
-          const current = props.ctx.workspace.getDocument(targetDocId);
-          return current?.loaded ? current.content : "";
-        },
-        componentModulePath: view.componentModulePath,
-        inspectDocument: (opts) => {
-          const currentRoot = props.ctx.workspace.rootPath();
-          const currentDoc = props.ctx.workspace.getDocument(targetDocId);
-          if (!currentRoot || !currentDoc) return Promise.resolve(null);
-          return notistClient.inspectDocument(
-            currentRoot,
-            getDocPath(currentDoc),
-            opts,
-          );
-        },
-        renderDocument: (opts) => {
-          const currentRoot = props.ctx.workspace.rootPath();
-          const currentDoc = props.ctx.workspace.getDocument(targetDocId);
-          if (!currentRoot || !currentDoc) return Promise.resolve(null);
-          return notistClient.renderDocument(
-            currentRoot,
-            getDocPath(currentDoc),
-            opts,
-          );
-        },
-        openLocation: (relPath, line, character, opts) => {
-          props.ctx.openLocation(relPath, line, character, opts);
-        },
-        setHoverHighlight: (hoverTarget) => {
-          if (!hoverTarget) {
-            clearInspectHoverHighlightIfDoc(targetDocId);
-          } else {
-            setInspectHoverHighlight(hoverTarget);
-          }
-        },
-        subscribeDocumentChange: (listener) =>
-          props.ctx.workspace.onDocContentChanged((ev) => {
-            if (ev.docId === targetDocId) {
-              listener(ev.content);
-            }
-          }),
-      });
-      activeHostController = controller;
+      void getNotistHtmlWasm()
+        .catch(() => null)
+        .then((wasmModule) => {
+          if (seq !== mountSeq) return;
+          const controller = createCelestiteViewHost({
+            docId: targetDocId,
+            getDocPath: () => {
+              const current = props.ctx.workspace.getDocument(targetDocId);
+              return current ? getDocPath(current) : docPath();
+            },
+            getDocumentText: () => {
+              const current = props.ctx.workspace.getDocument(targetDocId);
+              return current?.loaded ? current.content : "";
+            },
+            componentModulePath: view.componentModulePath,
+            wasmModule,
+            evaluateDocument: () => {
+              const currentRoot = props.ctx.workspace.rootPath();
+              const currentDoc = props.ctx.workspace.getDocument(targetDocId);
+              if (!currentRoot || !currentDoc) return Promise.resolve(null);
+              return notistClient.evaluateDocument(
+                currentRoot,
+                getDocPath(currentDoc),
+                currentDoc.loaded ? { text: currentDoc.content } : {},
+              );
+            },
+            ensureComponents: (components) =>
+              notistClient.ensureComponentsRegistered(components),
+            readPackageAsset: (assetPath) =>
+              notistClient.readPackageAsset(assetPath),
+            inspectDocument: (opts) => {
+              const currentRoot = props.ctx.workspace.rootPath();
+              const currentDoc = props.ctx.workspace.getDocument(targetDocId);
+              if (!currentRoot || !currentDoc) return Promise.resolve(null);
+              return notistClient.inspectDocument(
+                currentRoot,
+                getDocPath(currentDoc),
+                opts,
+              );
+            },
+            renderDocument: (opts) => {
+              const currentRoot = props.ctx.workspace.rootPath();
+              const currentDoc = props.ctx.workspace.getDocument(targetDocId);
+              if (!currentRoot || !currentDoc) return Promise.resolve(null);
+              return notistClient.renderDocument(
+                currentRoot,
+                getDocPath(currentDoc),
+                opts,
+              );
+            },
+            openLocation: (relPath, line, character, opts) => {
+              props.ctx.openLocation(relPath, line, character, opts);
+            },
+            setHoverHighlight: (hoverTarget) => {
+              if (!hoverTarget) {
+                clearInspectHoverHighlightIfDoc(targetDocId);
+              } else {
+                setInspectHoverHighlight(hoverTarget);
+              }
+            },
+            subscribeDocumentChange: (listener) =>
+              props.ctx.workspace.onDocContentChanged((ev) => {
+                if (ev.docId === targetDocId) {
+                  listener(ev.content);
+                }
+              }),
+          });
+          activeHostController = controller;
 
-      void Promise.resolve()
-        .then(() => view.definition.mount(mountContainer, controller.host))
-        .then((instance) => {
-          if (seq !== mountSeq) {
-            try {
-              instance?.dispose();
-            } catch {
-              // Ignore cleanup errors for stale async mount
-            }
-            return;
-          }
-          if (!instance || typeof instance.dispose !== "function") {
-            throw new Error(
-              `View "${view.definition.id}" mount() must return an object with dispose()`,
-            );
-          }
-          activeInstance = instance;
+          return Promise.resolve()
+            .then(() => view.definition.mount(mountContainer, controller.host))
+            .then((instance) => {
+              if (seq !== mountSeq) {
+                try {
+                  instance?.dispose();
+                } catch {
+                  // Ignore cleanup errors for stale async mount
+                }
+                return;
+              }
+              if (!instance || typeof instance.dispose !== "function") {
+                throw new Error(
+                  `View "${view.definition.id}" mount() must return an object with dispose()`,
+                );
+              }
+              activeInstance = instance;
+            });
         })
         .catch((err) => {
           if (seq !== mountSeq) return;

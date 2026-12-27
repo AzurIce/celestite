@@ -111,6 +111,8 @@ export function extractNotistLivePreviewCaps(
   const rec = raw as Record<string, unknown>;
   const editorDecor = Boolean(rec.editorDecor);
   const evalWidgets = Boolean(rec.evalWidgets);
+  const evalWidgetsIr = Boolean(rec.evalWidgetsIr);
+  const evaluateDocument = Boolean(rec.evaluateDocument);
   const renderDocument = Boolean(rec.renderDocument);
   const inspectDocument = Boolean(rec.inspectDocument);
   const readPackageAsset = Boolean(rec.readPackageAsset);
@@ -118,6 +120,8 @@ export function extractNotistLivePreviewCaps(
   if (
     !editorDecor &&
     !evalWidgets &&
+    !evalWidgetsIr &&
+    !evaluateDocument &&
     !renderDocument &&
     !inspectDocument &&
     !readPackageAsset &&
@@ -130,6 +134,8 @@ export function extractNotistLivePreviewCaps(
       typeof rec.protocolVersion === "number" ? rec.protocolVersion : 1,
     editorDecor,
     evalWidgets,
+    evalWidgetsIr,
+    evaluateDocument,
     renderDocument,
     inspectDocument,
     readPackageAsset,

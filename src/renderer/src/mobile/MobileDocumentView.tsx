@@ -8,12 +8,18 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { getNotistClient } from "../notist/client";
+import {
+  isNotistPackageViewEditorId,
+  type DiscoveredPackageView,
+} from "../notist/packageViews";
 import type { RenderedHeading } from "../notist/types";
 import type { WorkspaceState } from "../store/workspace";
 import { getTransport, isAuthStatusError } from "../transport";
 import type { NoteDocument } from "../types";
 import type { EditorContext } from "../workbench/types";
 import { MobileCodeViewer } from "./MobileCodeViewer";
+import { MobilePackageViewHost } from "./MobilePackageViewHost";
 import {
   classifyMobileDocumentKind,
   getFileBaseName,
@@ -47,10 +53,14 @@ export interface MobileDocumentViewProps {
   relPath: string;
   vaultRoot: string;
   refreshTick: number;
+  sourceText?: string | null;
+  activeViewId?: string;
   pendingAnchor: string | null;
   targetLine: number | null;
   onConsumeAnchor: () => void;
   onHeadingsChange: (headings: RenderedHeading[]) => void;
+  onAvailableViewsChange?: (views: DiscoveredPackageView[]) => void;
+  onSelectView?: (viewId: string) => void;
   onNavigateLink: (rawTarget: string) => void;
   onOpenLocation: (relPath: string, line?: number) => void;
   onAuthRequired: () => void;
@@ -192,32 +202,70 @@ function MobileAdaptedViewer(props: {
 }
 
 export function MobileDocumentView(props: MobileDocumentViewProps) {
+  const notistClient = getNotistClient();
   const docKind = createMemo(() => classifyMobileDocumentKind(props.relPath));
 
-  // Clear stale headings when switching to non-Notist documents
+  // Track discovered `@!View` dynamic views for Notist documents reactively
   createEffect(
-    () => ({ relPath: props.relPath, kind: docKind() }),
-    ({ kind }) => {
+    () => ({
+      relPath: props.relPath,
+      kind: docKind(),
+      views:
+        docKind() === "notist"
+          ? notistClient.getDocumentPackageViews(props.relPath)
+          : [],
+    }),
+    ({ kind, views }) => {
       if (kind !== "notist") {
         props.onHeadingsChange([]);
+        props.onAvailableViewsChange?.([]);
+        return;
       }
+      props.onAvailableViewsChange?.(views);
     },
   );
 
-  // Keyed descriptor guarantees heavy viewers (PDF.js / Office WASM / EML / CSV)
-  // fully unmount and dispose their resources whenever the user switches files.
-  const viewerKey = createMemo(() => `${docKind()}::${props.relPath}`);
+  const isPackageView = createMemo(
+    () =>
+      docKind() === "notist" &&
+      Boolean(
+        props.activeViewId && isNotistPackageViewEditorId(props.activeViewId),
+      ),
+  );
+
+  // Keyed descriptor guarantees heavy viewers (PDF.js / Office WASM / EML / CSV / Package Views)
+  // fully unmount and dispose their resources whenever the user switches files or views.
+  const viewerKey = createMemo(() =>
+    isPackageView()
+      ? `pkg-view::${props.activeViewId}::${props.relPath}`
+      : `${docKind()}::${props.relPath}`,
+  );
 
   return (
     <Show when={viewerKey()} keyed>
       {(_key) => {
         const kind = docKind();
         if (kind === "notist") {
+          if (isPackageView() && props.activeViewId) {
+            return (
+              <MobilePackageViewHost
+                relPath={props.relPath}
+                vaultRoot={props.vaultRoot}
+                editorId={props.activeViewId}
+                refreshTick={props.refreshTick}
+                sourceText={props.sourceText}
+                onOpenLocation={props.onOpenLocation}
+                onSwitchToReader={() => props.onSelectView?.("reader")}
+                onAuthRequired={props.onAuthRequired}
+              />
+            );
+          }
           return (
             <NotistReaderView
               relPath={props.relPath}
               vaultRoot={props.vaultRoot}
               refreshTick={props.refreshTick}
+              sourceText={props.sourceText}
               pendingAnchor={props.pendingAnchor}
               onConsumeAnchor={props.onConsumeAnchor}
               onHeadingsChange={props.onHeadingsChange}

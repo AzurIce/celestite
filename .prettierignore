@@ -5,3 +5,4 @@ target/
 bun.lock
 flake.lock
 *.tsbuildinfo
+vendor/notist-html-wasm/

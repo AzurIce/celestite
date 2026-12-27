@@ -33,6 +33,9 @@ export function createElectronAssetUrlResolver(): AssetUrlResolver {
     ooxmlWasmUrl(format: OfficeWasmFormat): string {
       return `celestite-file://ooxml/${format}_parser_bg.wasm`;
     },
+    notistHtmlWasmUrl(): string {
+      return "celestite-file://notist-wasm/notist_html_wasm_bg.wasm";
+    },
     orcaAttachmentUrl(filename: string): string {
       return `celestite-file://orca-attachment/${encodeURIComponent(filename)}`;
     },
@@ -76,6 +79,11 @@ export function createHttpAssetUrlResolver(
       return useLocalBundled
         ? `celestite-file://ooxml/${format}_parser_bg.wasm`
         : `${prefix}/ooxml/${format}_parser_bg.wasm`;
+    },
+    notistHtmlWasmUrl(): string {
+      return useLocalBundled
+        ? "celestite-file://notist-wasm/notist_html_wasm_bg.wasm"
+        : `${prefix}/notist-wasm/notist_html_wasm_bg.wasm`;
     },
     orcaAttachmentUrl(filename: string): string {
       return `${prefix}/api/orca/attachments/${encodeURIComponent(filename)}`;

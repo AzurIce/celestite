@@ -357,8 +357,8 @@ function rewriteHostStringToClient(
  * Recursively rewrites host LSP JSON-RPC results and notifications (outbound)
  * so all `file://<rootRealPath>/...` URIs (in both object values and keys, such
  * as `WorkspaceEdit.changes`, `documentChanges`, `publishDiagnostics`,
- * `Location`, `LocationLink`, `notist/inspectDocument`, `notist/editorDecor`,
- * etc.) become canonical `vault:///...` URIs and no host absolute root path
+ * `Location`, `LocationLink`, `notist/evaluateDocument`, `notist/inspectDocument`,
+ * `notist/editorDecor`, etc.) become canonical `vault:///...` URIs and no host absolute root path
  * ever leaks to remote clients.
  */
 export function rewriteHostToClientLspPayload<T>(

@@ -19,6 +19,8 @@ export interface NotistDocumentHostProps {
   class?: string;
   /** Enable clickable inline `<code>` vault path references (default: true for `"chat"`, false for `"article"`). */
   enableCodePathRefs?: boolean;
+  /** Defer offscreen code block highlighting via `IntersectionObserver` (default: true for `"article"`). */
+  viewportLazyHighlight?: boolean;
   onOpenReference?: (ref: ParsedSourceReference) => void;
   onOpenEditorLink?: (target: string) => Promise<boolean> | boolean;
   onOpenExternalUrl?: (href: string) => void;
@@ -72,6 +74,7 @@ export function NotistDocumentHost(props: NotistDocumentHostProps) {
         vaultRoot,
         enableCodePathRefs,
         ensureHeadingIds: true,
+        viewportLazyHighlight: props.viewportLazyHighlight ?? isArticle(),
       });
     },
   );

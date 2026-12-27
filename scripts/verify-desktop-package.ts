@@ -93,6 +93,10 @@ function main(): void {
   );
   assertDir(join(appDir, "out/renderer/pdfjs"), "out/renderer/pdfjs");
   assertDir(join(appDir, "out/renderer/ooxml"), "out/renderer/ooxml");
+  assertFile(
+    join(appDir, "out/renderer/notist-wasm/notist_html_wasm_bg.wasm"),
+    "out/renderer/notist-wasm/notist_html_wasm_bg.wasm",
+  );
   assertDir(join(appDir, "out/renderer/grammars"), "out/renderer/grammars");
 
   const assetsDir = join(appDir, "out/renderer/assets");

@@ -365,6 +365,83 @@
   color: var(--syn-parameter);
 }
 
+/* Tree-sitter syntax highlight tokens (shared vocabulary with CodeMirror) */
+.notist-doc-prose pre code .cm-hl-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.notist-doc-prose pre code .cm-hl-keyword,
+.notist-doc-prose pre code .cm-hl-marker {
+  color: var(--syn-keyword);
+  font-weight: 500;
+}
+
+.notist-doc-prose pre code .cm-hl-operator {
+  color: var(--syn-operator);
+}
+
+.notist-doc-prose pre code .cm-hl-string {
+  color: var(--syn-string);
+}
+
+.notist-doc-prose pre code .cm-hl-number {
+  color: var(--syn-number);
+}
+
+.notist-doc-prose pre code .cm-hl-function {
+  color: var(--syn-function);
+}
+
+.notist-doc-prose pre code .cm-hl-type {
+  color: var(--syn-type);
+}
+
+.notist-doc-prose pre code .cm-hl-namespace,
+.notist-doc-prose pre code .cm-hl-escape {
+  color: var(--syn-namespace);
+}
+
+.notist-doc-prose pre code .cm-hl-parameter {
+  color: var(--syn-parameter);
+}
+
+.notist-doc-prose pre code .cm-hl-path,
+.notist-doc-prose pre code .cm-hl-url {
+  color: var(--syn-path);
+}
+
+.notist-doc-prose pre code .cm-hl-punctuation {
+  color: var(--text-muted);
+}
+
+.notist-doc-prose pre code .cm-hl-added {
+  color: var(--git-added);
+}
+
+.notist-doc-prose pre code .cm-hl-removed,
+.notist-doc-prose pre code .cm-hl-error {
+  color: var(--git-conflict);
+}
+
+.notist-doc-prose pre code .cm-hl-modified,
+.notist-doc-prose pre code .cm-hl-warning {
+  color: var(--git-modified);
+}
+
+.notist-doc-prose pre code .cm-hl-title,
+.notist-doc-prose pre code .cm-hl-strong {
+  font-weight: 600;
+}
+
+.notist-doc-prose pre code .cm-hl-emphasis {
+  font-style: italic;
+}
+
+.notist-doc-prose pre code .cm-hl-strike {
+  text-decoration: line-through;
+}
+
 /* ── Mermaid Cards ──────────────────────────────────────────────────── */
 
 .notist-doc-mermaid {

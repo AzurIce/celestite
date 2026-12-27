@@ -1757,6 +1757,325 @@ function normalizeEvaluatedNode(
   };
 }
 
+function formatWireData(data: unknown): string {
+  if (!isRecord(data)) return formatCompactScalar(data);
+  switch (data.type) {
+    case "unit":
+      return "()";
+    case "bool":
+    case "int":
+    case "float":
+      return String(data.value);
+    case "string":
+      return typeof data.value === "string"
+        ? formatQuoted(data.value, 26)
+        : '""';
+    case "path": {
+      const rp = data.value;
+      if (isRecord(rp)) {
+        return rp.root === "package"
+          ? `pkg(${String(rp.package)}:${String(rp.rel)})`
+          : `ws(${String(rp.rel)})`;
+      }
+      return "path";
+    }
+    case "list":
+      return `[${Array.isArray(data.items) ? data.items.length : 0}]`;
+    case "dict":
+      return `{${Array.isArray(data.entries) ? data.entries.length : 0}}`;
+    case "struct": {
+      const mod = typeof data.module === "string" ? data.module : "";
+      const name = typeof data.name === "string" ? data.name : "Struct";
+      const label = mod ? formatEvaluatedFunctionName(`${mod}::${name}`) : name;
+      if (data.structKind === "tuple" && Array.isArray(data.fields)) {
+        return `@${label}(${data.fields.map(formatWireData).join(", ")})`;
+      }
+      if (data.structKind === "named" && Array.isArray(data.fields)) {
+        const parts = data.fields
+          .slice(0, 3)
+          .filter(
+            (e): e is [string, unknown] => Array.isArray(e) && e.length >= 2,
+          )
+          .map(([k, v]) => `${k}=${formatWireData(v)}`);
+        return parts.length > 0
+          ? `@${label}(${parts.join(", ")})`
+          : `@${label}`;
+      }
+      return `@${label}`;
+    }
+    default:
+      return formatCompactScalar(data);
+  }
+}
+
+function summarizeWireAttrs(attrs: unknown): string {
+  if (!Array.isArray(attrs) || attrs.length === 0) return "";
+  const parts: string[] = [];
+  for (const item of attrs) {
+    if (!isRecord(item)) continue;
+    if (item.type === "struct") {
+      parts.push(formatWireData(item));
+    } else if (item.type === "dict" && Array.isArray(item.entries)) {
+      for (const entry of item.entries) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const [k, v] = entry;
+        if (k === "id" && isRecord(v) && v.type === "string") {
+          parts.push(`#${String(v.value)}`);
+        } else if (typeof k === "string") {
+          parts.push(`${k}=${formatWireData(v)}`);
+        }
+      }
+    }
+  }
+  return parts.join(" ");
+}
+
+function normalizeWireInline(
+  raw: unknown,
+  path: string,
+  index: SourceOffsetIndex,
+): IrTreeNode {
+  if (!isRecord(raw)) {
+    return {
+      id: path,
+      label: "inline",
+      detail: formatCompactScalar(raw),
+      tone: "inline",
+      range: null,
+      children: [],
+    };
+  }
+  const kind = typeof raw.kind === "string" ? raw.kind : "inline";
+  const range = extractByteSpan(raw.span, index);
+  const details: string[] = [];
+  const children: IrTreeNode[] = [];
+  const tags: string[] = [];
+
+  if (
+    (kind === "text" || kind === "raw" || kind === "math") &&
+    typeof raw.value === "string"
+  ) {
+    details.push(formatQuoted(raw.value));
+  } else if (
+    (kind === "link" || kind === "wikiLink" || kind === "image") &&
+    typeof raw.target === "string"
+  ) {
+    details.push(truncateText(raw.target, 34));
+  } else if (
+    (kind === "linkPath" || kind === "imagePath") &&
+    isRecord(raw.target)
+  ) {
+    tags.push(String(raw.target.root ?? "path"));
+    details.push(truncateText(String(raw.target.rel ?? ""), 34));
+  } else if (kind === "custom") {
+    const mod = typeof raw.module === "string" ? raw.module : "";
+    const name = typeof raw.name === "string" ? raw.name : "custom";
+    details.push(
+      `fn=${formatEvaluatedFunctionName(mod ? `${mod}::${name}` : name)}`,
+    );
+  }
+
+  if (kind === "fragment" && Array.isArray(raw.children)) {
+    raw.children.forEach((c, i) =>
+      children.push(normalizeWireInline(c, `${path}/${i}`, index)),
+    );
+  } else if (isRecord(raw.child)) {
+    children.push(normalizeWireInline(raw.child, `${path}/c`, index));
+  } else if (isRecord(raw.label)) {
+    children.push(normalizeWireInline(raw.label, `${path}/l`, index));
+  }
+
+  const attrStr = summarizeWireAttrs(raw.attrs);
+  if (attrStr) details.push(attrStr);
+
+  return {
+    id: path,
+    label: kind,
+    ...(details.length > 0 ? { detail: details.join(" · ") } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    tone: kind === "custom" || kind === "math" ? "call" : "inline",
+    range:
+      range ??
+      unionRanges(
+        children.map((c) => c.range),
+        index,
+      ),
+    children,
+  };
+}
+
+function normalizeWireBlock(
+  raw: unknown,
+  path: string,
+  index: SourceOffsetIndex,
+): IrTreeNode {
+  if (!isRecord(raw)) {
+    return {
+      id: path,
+      label: "block",
+      detail: formatCompactScalar(raw),
+      tone: "block",
+      range: null,
+      children: [],
+    };
+  }
+  const kind = typeof raw.kind === "string" ? raw.kind : "block";
+  const range = extractByteSpan(raw.span, index);
+  const details: string[] = [];
+  const tags: string[] = [];
+  const children: IrTreeNode[] = [];
+  const meta: Record<string, string | number | boolean> = { level: "block" };
+
+  if (kind === "heading" && typeof raw.level === "number") {
+    tags.push(`h${raw.level}`);
+    if (isRecord(raw.title)) {
+      children.push(normalizeWireInline(raw.title, `${path}/t`, index));
+    }
+  } else if (kind === "paragraph" && isRecord(raw.content)) {
+    children.push(normalizeWireInline(raw.content, `${path}/c`, index));
+  } else if (kind === "codeBlock") {
+    if (typeof raw.lang === "string" && raw.lang) {
+      tags.push(raw.lang);
+    }
+    if (typeof raw.text === "string") {
+      details.push(formatQuoted(raw.text, 34));
+    }
+  } else if (kind === "math" && typeof raw.expr === "string") {
+    details.push(formatQuoted(raw.expr, 34));
+  } else if (kind === "callout") {
+    if (typeof raw.calloutKind === "string" && raw.calloutKind) {
+      tags.push(raw.calloutKind);
+    }
+    if (isRecord(raw.body)) {
+      children.push(normalizeWireBlock(raw.body, `${path}/b`, index));
+    }
+  } else if (kind === "list") {
+    details.push(`ordered=${Boolean(raw.ordered)}`);
+    if (raw.ordered && typeof raw.start === "number" && raw.start !== 1) {
+      details.push(`start=${raw.start}`);
+    }
+    if (Array.isArray(raw.items)) {
+      raw.items.forEach((item, i) =>
+        children.push(normalizeWireBlock(item, `${path}/${i}`, index)),
+      );
+    }
+  } else if (kind === "fragment" && Array.isArray(raw.children)) {
+    raw.children.forEach((child, i) =>
+      children.push(normalizeWireBlock(child, `${path}/${i}`, index)),
+    );
+  } else if (kind === "section") {
+    if (isRecord(raw.heading)) {
+      children.push(normalizeWireBlock(raw.heading, `${path}/h`, index));
+    }
+    if (isRecord(raw.body)) {
+      children.push(normalizeWireBlock(raw.body, `${path}/b`, index));
+    }
+  } else if (kind === "table") {
+    if (Array.isArray(raw.headers)) {
+      raw.headers.forEach((h, i) =>
+        children.push(normalizeWireInline(h, `${path}/th/${i}`, index)),
+      );
+    }
+    if (Array.isArray(raw.rows)) {
+      details.push(`${raw.rows.length} rows`);
+    }
+  } else if (kind === "custom") {
+    const mod = typeof raw.module === "string" ? raw.module : "";
+    const name = typeof raw.name === "string" ? raw.name : "custom";
+    const full = mod ? `${mod}::${name}` : name;
+    meta.function = full;
+    if (mod) meta.module = mod;
+    details.push(`fn=${formatEvaluatedFunctionName(full)}`);
+    if (Array.isArray(raw.props) && raw.props.length > 0) {
+      const propNames = raw.props
+        .slice(0, 3)
+        .filter(
+          (p): p is [string, unknown] => Array.isArray(p) && p.length >= 2,
+        )
+        .map(([k, v]) => {
+          const valKind =
+            isRecord(v) && typeof v.kind === "string" ? v.kind : "?";
+          return `${k}:${valKind}`;
+        });
+      if (propNames.length > 0) {
+        details.push(propNames.join(", "));
+      }
+    }
+    if (isRecord(raw.defaultSlot)) {
+      if (raw.defaultSlot.kind === "block" && isRecord(raw.defaultSlot.value)) {
+        children.push(
+          normalizeWireBlock(raw.defaultSlot.value, `${path}/slot`, index),
+        );
+      } else if (
+        raw.defaultSlot.kind === "inline" &&
+        isRecord(raw.defaultSlot.value)
+      ) {
+        children.push(
+          normalizeWireInline(raw.defaultSlot.value, `${path}/slot`, index),
+        );
+      }
+    }
+  } else if (isRecord(raw.body)) {
+    children.push(normalizeWireBlock(raw.body, `${path}/b`, index));
+  }
+
+  const attrStr = summarizeWireAttrs(raw.attrs);
+  if (attrStr) details.push(attrStr);
+
+  return {
+    id: path,
+    label: kind,
+    ...(details.length > 0 ? { detail: details.join(" · ") } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    tone: kind === "custom" || kind === "math" ? "call" : "block",
+    range:
+      range ??
+      unionRanges(
+        children.map((c) => c.range),
+        index,
+      ),
+    meta,
+    children,
+  };
+}
+
+/**
+ * Normalizes a lossless Phase-2 Wire IR (`BlockWire` from `notist/evaluateDocument`)
+ * into `IrTreeNode[]` preserving `wikiLink`/`linkPath`/`imagePath`/`sectionBox`,
+ * `ResourcePathWire` roots, and ordered `AttrsWire` annotations.
+ */
+export function buildWireEvaluatedTree(
+  wireDoc: unknown,
+  index: SourceOffsetIndex,
+): EvaluatedTreeResult {
+  if (!isRecord(wireDoc)) return { nodes: [] };
+  if (wireDoc.kind === "document" && isRecord(wireDoc.body)) {
+    const nodes: IrTreeNode[] = [];
+    if (Array.isArray(wireDoc.attrs) && wireDoc.attrs.length > 0) {
+      wireDoc.attrs.forEach((attr, i) => {
+        nodes.push({
+          id: `wire/doc-attr/${i}`,
+          label: "doc-attr",
+          detail: formatWireData(attr),
+          tone: "attr",
+          range: null,
+          children: [],
+        });
+      });
+    }
+    const body = wireDoc.body;
+    if (body.kind === "fragment" && Array.isArray(body.children)) {
+      body.children.forEach((child, i) => {
+        nodes.push(normalizeWireBlock(child, `wire/b/${i}`, index));
+      });
+    } else {
+      nodes.push(normalizeWireBlock(body, "wire/body", index));
+    }
+    return { nodes };
+  }
+  return { nodes: [normalizeWireBlock(wireDoc, "wire/root", index)] };
+}
+
 /**
  * Normalizes `stages.evaluated` into an `IrTreeNode[]` for both full-block
  * responses (`{ attrs, blocks }`) and `notist::query` selector responses
@@ -1847,14 +2166,26 @@ function computeEditorMapListItems(
   return items;
 }
 
+function summarizeWidgetIr(ir: PreviewWidgetItem["ir"]): string {
+  if (!ir || !ir.value || typeof ir.value !== "object") return "";
+  const val = ir.value;
+  if (val.kind === "custom") {
+    const mod = val.module ?? "";
+    const name = val.name || "custom";
+    return `ir:${formatEvaluatedFunctionName(mod ? `${mod}::${name}` : name)}`;
+  }
+  return `ir:${ir.level}:${val.kind}`;
+}
+
 function summarizeWidgetEval(widget: PreviewWidgetItem | undefined): {
   summary: string;
   tone: IrBadgeTone | null;
 } {
   if (!widget) return { summary: "no-eval", tone: null };
+  const irPart = summarizeWidgetIr(widget.ir);
   if (widget.error) {
     return {
-      summary: `err: ${truncateText(widget.error, 46)}`,
+      summary: `${irPart ? `${irPart} · ` : ""}err: ${truncateText(widget.error, 46)}`,
       tone: "error",
     };
   }
@@ -1862,9 +2193,12 @@ function summarizeWidgetEval(widget: PreviewWidgetItem | undefined): {
     const tagMatch = /<([a-zA-Z0-9-]+)/.exec(widget.html);
     const tag = tagMatch ? `<${tagMatch[1]}>` : "html";
     return {
-      summary: `${tag} (${widget.html.length}ch)`,
+      summary: `${irPart ? `${irPart} -> ` : ""}${tag} (${widget.html.length}ch)`,
       tone: null,
     };
+  }
+  if (irPart) {
+    return { summary: irPart, tone: null };
   }
   return { summary: "empty", tone: null };
 }

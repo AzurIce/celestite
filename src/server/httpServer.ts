@@ -38,6 +38,7 @@ import {
   createWebCapabilities,
   type TransportCapabilities,
 } from "../shared/capabilities";
+import { extractHeadingsFromWireIr } from "../shared/notistWireHeadings";
 import {
   EMPTY_WORKSPACE_SESSION_STATE,
   MAX_EXTERNAL_MEMORY_FILE_BYTES,
@@ -796,6 +797,7 @@ export async function startCelestiteServer(
       : cleanPath.startsWith("assets/") ||
           cleanPath.startsWith("pdfjs/") ||
           cleanPath.startsWith("ooxml/") ||
+          cleanPath.startsWith("notist-wasm/") ||
           cleanPath.startsWith("grammars/")
         ? "public, max-age=31536000, immutable"
         : cleanPath.startsWith("icons/")
@@ -1377,6 +1379,45 @@ export async function startCelestiteServer(
         return;
       }
 
+      if (pathname === "/api/notist/evaluate" && method === "POST") {
+        const body = await readJsonBody(req);
+        const relPath =
+          typeof body.relPath === "string" ? body.relPath.trim() : "";
+        if (!relPath) {
+          sendJson(res, 400, { error: "Missing relPath" });
+          return;
+        }
+        const absPath = await workspace.resolveWorkspaceFile(relPath);
+        const status = await lspManager.ensureStarted("notist");
+        if (status.state !== "ready") {
+          sendJson(res, 503, {
+            error: status.message || "Notist LSP is not available",
+          });
+          return;
+        }
+        const text = typeof body.text === "string" ? body.text : undefined;
+        if (text === undefined) {
+          await syncDiskFingerprintForPath(absPath);
+        }
+        const uri = pathToFileURL(absPath).href;
+
+        const evaluated = await lspManager.request(
+          "notist",
+          "notist/evaluateDocument",
+          {
+            uri,
+            ...(text !== undefined ? { text } : {}),
+          },
+        );
+        const scrubbed = scrubHostPathsFromPayload(
+          evaluated,
+          rootRealPath,
+          "relPath",
+        );
+        sendJson(res, 200, scrubbed);
+        return;
+      }
+
       if (pathname === "/api/notist/render" && method === "POST") {
         const body = await readJsonBody(req);
         const relPath =
@@ -1452,6 +1493,31 @@ export async function startCelestiteServer(
         }
         await syncDiskFingerprintForPath(absPath);
         if (serverCfg.id === "notist") {
+          const notistCaps =
+            (
+              status.capabilities?.experimental as
+                { notist?: Record<string, unknown> } | undefined
+            )?.notist ?? {};
+          if (notistCaps.evaluateDocument) {
+            try {
+              const [evaluated, sourceText] = await Promise.all([
+                lspManager.request("notist", "notist/evaluateDocument", {
+                  uri,
+                }) as Promise<{ ir?: unknown } | null>,
+                readFile(absPath, "utf8").catch(() => undefined),
+              ]);
+              if (evaluated?.ir) {
+                const headings = extractHeadingsFromWireIr(
+                  evaluated.ir,
+                  sourceText,
+                );
+                sendJson(res, 200, { relPath, headings, symbols: [] });
+                return;
+              }
+            } catch {
+              // Fall through to legacy renderDocument / documentSymbol
+            }
+          }
           try {
             const rendered = (await lspManager.request(
               "notist",

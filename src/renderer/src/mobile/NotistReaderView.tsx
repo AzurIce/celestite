@@ -15,6 +15,8 @@ export interface NotistReaderViewProps {
   relPath: string;
   vaultRoot: string;
   refreshTick: number;
+  /** Optional preloaded raw text used for client-side `sourceMap` span computation. */
+  sourceText?: string | null;
   pendingAnchor: string | null;
   onConsumeAnchor: () => void;
   onHeadingsChange: (headings: RenderedHeading[]) => void;
@@ -101,17 +103,37 @@ export function NotistReaderView(props: NotistReaderViewProps) {
         const transport = getTransport();
         let fallbackReason: string | undefined;
 
-        // 1. Primary path: Notist full document render (with Web Component registration & hot-reload)
+        // 1. Primary path: Notist evaluateDocument + @notist/html-wasm (with legacy renderDocument fallback)
         try {
+          let sourceForMap = props.sourceText ?? undefined;
+          if (
+            sourceForMap === undefined &&
+            notistClient.supportsEvaluateDocument()
+          ) {
+            sourceForMap = await transport
+              .readFile(relPath)
+              .catch(() => undefined);
+          }
           let res = null;
-          if (transport.renderNotistDocument) {
+          if (notistClient.supportsEvaluateDocument()) {
+            res = await notistClient.renderEvaluatedDocument(
+              vaultRoot,
+              relPath,
+              {
+                source: sourceForMap,
+                mathMode: "raw",
+                sourceMap: true,
+              },
+            );
+          } else if (transport.renderNotistDocument) {
             const raw = await transport.renderNotistDocument(relPath, {
               mathMode: "raw",
               sourceMap: true,
             });
-            res = await notistClient.prepareRenderedDocument(raw);
+            res = await notistClient.prepareRenderedDocument(raw, relPath);
           } else {
             res = await notistClient.renderDocument(vaultRoot, relPath, {
+              source: sourceForMap,
               mathMode: "raw",
               sourceMap: true,
             });

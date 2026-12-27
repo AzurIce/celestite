@@ -1917,6 +1917,70 @@
   color: var(--syn-parameter);
 }
 
+/* Tree-sitter syntax highlight tokens (shared vocabulary with CodeMirror) */
+.orca-notist-prose pre code .cm-hl-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.orca-notist-prose pre code .cm-hl-keyword,
+.orca-notist-prose pre code .cm-hl-marker {
+  color: var(--syn-keyword);
+  font-weight: 500;
+}
+
+.orca-notist-prose pre code .cm-hl-operator {
+  color: var(--syn-operator);
+}
+
+.orca-notist-prose pre code .cm-hl-string {
+  color: var(--syn-string);
+}
+
+.orca-notist-prose pre code .cm-hl-number {
+  color: var(--syn-number);
+}
+
+.orca-notist-prose pre code .cm-hl-function {
+  color: var(--syn-function);
+}
+
+.orca-notist-prose pre code .cm-hl-type {
+  color: var(--syn-type);
+}
+
+.orca-notist-prose pre code .cm-hl-namespace,
+.orca-notist-prose pre code .cm-hl-escape {
+  color: var(--syn-namespace);
+}
+
+.orca-notist-prose pre code .cm-hl-parameter {
+  color: var(--syn-parameter);
+}
+
+.orca-notist-prose pre code .cm-hl-path,
+.orca-notist-prose pre code .cm-hl-url {
+  color: var(--syn-path);
+}
+
+.orca-notist-prose pre code .cm-hl-punctuation {
+  color: var(--text-muted);
+}
+
+.orca-notist-prose pre code .cm-hl-added {
+  color: var(--git-added);
+}
+
+.orca-notist-prose pre code .cm-hl-removed,
+.orca-notist-prose pre code .cm-hl-error {
+  color: var(--git-conflict);
+}
+
+.orca-notist-prose pre code .cm-hl-modified,
+.orca-notist-prose pre code .cm-hl-warning {
+  color: var(--git-modified);
+}
+
 .orca-notist-mermaid {
   margin: 8px 0;
   border-radius: var(--radius-sm);

@@ -46,6 +46,7 @@ const OPCODE_PING = 0x9;
 const OPCODE_PONG = 0xa;
 
 export const READ_ONLY_WS_LSP_METHODS = new Set([
+  "notist/evaluateDocument",
   "notist/renderDocument",
   "notist/inspectDocument",
   "notist/readPackageAsset",

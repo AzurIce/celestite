@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { highlightCodeBlocks } from "../highlighting/client";
 import { getTransport } from "../transport";
 import type { AssetUrlResolver } from "../transport/types";
 import type { NoteDocument } from "../types";
@@ -13,21 +14,43 @@ import type {
   EditorProviderDefinition,
 } from "../workbench/types";
 import {
+  getWorkspaceAssetBaseUrl,
   isPackageMountPath,
   isSafeNotistAssetRelPath,
   normalizeNotistRelPath,
 } from "./protocol";
 import type {
+  AttrsWire,
+  BlockWire,
+  CodeBlockRef,
+  DataStructWire,
+  DataWire,
+  DocumentHeading,
+  EvaluateDocumentResponse,
+  InlineWire,
   InspectDependencies,
   InspectDependencyEntry,
   InspectDocumentOptions,
   InspectDocumentResponse,
   InspectPackageAsset,
+  PackageMountEntry,
+  ReadPackageAssetResponse,
   RenderDocumentOptions,
+  RenderManifest,
   RequiredComponent,
+  ResourcePathWire,
+  VisibleAnchors,
+  WasmRenderDocumentOptions,
+  WasmRenderDocumentResult,
+  WasmRenderOptions,
 } from "./types";
+import {
+  getNotistHtmlWasmSync,
+  mergeRenderHooksWithDefaults,
+  type NotistHtmlWasmModule,
+} from "./wasmRenderer";
 
-export const CELESTITE_VIEW_PROTOCOL_VERSION = 1 as const;
+export const CELESTITE_VIEW_PROTOCOL_VERSION = 2 as const;
 export const NOTIST_PKG_VIEW_EDITOR_PREFIX = "notist-pkg-view:";
 
 export type CelestiteThemeMode = "light" | "dark";
@@ -47,13 +70,45 @@ export interface CelestiteCursorInfo {
   utf8Offset?: number;
 }
 
+export interface CelestiteHtmlRenderer {
+  sectionize(doc: BlockWire): BlockWire;
+  renderDocument(
+    doc: BlockWire,
+    options?: Partial<WasmRenderDocumentOptions>,
+  ): WasmRenderDocumentResult;
+  renderBlock(block: BlockWire, options?: Partial<WasmRenderOptions>): string;
+  renderInline(
+    inline: InlineWire,
+    options?: Partial<WasmRenderOptions>,
+  ): string;
+  collectHeadings(doc: BlockWire, source?: string): DocumentHeading[];
+  collectVisibleAnchors(doc: BlockWire, source?: string): VisibleAnchors;
+  collectCodeBlocks(doc: BlockWire): CodeBlockRef[];
+  getStatusCss(): string;
+  readAttrDict(node: { attrs?: AttrsWire }): Record<string, DataWire>;
+  readAnnotations(
+    node: { attrs?: AttrsWire },
+    typeId?: string,
+  ): DataStructWire[];
+  highlightCodeBlocks(
+    blocks: ReadonlyArray<{ lang: string; text: string }>,
+  ): Promise<Record<string, string>>;
+}
+
 export interface CelestiteViewHost {
-  readonly protocolVersion: 1;
+  readonly protocolVersion: 2;
   readonly docPath: string;
   readonly docId: string;
   readonly componentModulePath: string;
   readonly theme: CelestiteThemeMode;
   getDocumentText(): string;
+  evaluateDocument(): Promise<EvaluateDocumentResponse | null>;
+  readonly htmlRenderer: CelestiteHtmlRenderer;
+  ensureComponents(
+    components?: readonly RequiredComponent[],
+  ): Promise<Map<string, string>>;
+  resolveResourcePath(path: ResourcePathWire): string;
+  readPackageAsset(assetPath: string): Promise<ReadPackageAssetResponse | null>;
   inspectDocument(options?: {
     stages?: ("ast" | "lowered" | "evaluated")[];
     maxNodes?: number;
@@ -430,14 +485,39 @@ function collectExactCelestiteViewTypeIds(
 const CELESTITE_VIEW_FALLBACK_RE =
   /(?:^|[+/])celestite(?:\.git)?(?:#[^/]*)?\/lib\.not::View$/;
 
+function isBuiltinNotistViewModule(rawModule: string): boolean {
+  const norm = rawModule.trim().replace(/\\/g, "/");
+  return (
+    norm === "notist/view" ||
+    norm === "notist/view/lib.not" ||
+    norm === "notist/view#lib.not" ||
+    norm === "notist-builtin:///view" ||
+    norm === "notist-builtin:///view/lib.not" ||
+    norm.endsWith("/notist/view/lib.not") ||
+    norm.endsWith("/notist/view")
+  );
+}
+
 function isCelestiteViewAnnotationType(
   rawType: string,
   exactTypes: ReadonlySet<string>,
 ): boolean {
   const norm = rawType.trim().replace(/\\/g, "/");
   if (!norm) return false;
+  if (
+    norm === "notist/view::View" ||
+    norm === "notist/view/lib.not::View" ||
+    norm === "notist/view#lib.not::View" ||
+    norm === "notist-builtin:///view::View" ||
+    norm === "notist-builtin:///view/lib.not::View"
+  ) {
+    return true;
+  }
+  if (exactTypes.size > 0 && exactTypes.has(norm)) {
+    return true;
+  }
   if (exactTypes.size > 0) {
-    return exactTypes.has(norm);
+    return false;
   }
   return (
     norm === "celestite::View" ||
@@ -449,6 +529,169 @@ function isCelestiteViewAnnotationType(
     norm.endsWith("+celestite#lib.not::View") ||
     CELESTITE_VIEW_FALLBACK_RE.test(norm)
   );
+}
+
+function isDeclaredViewStruct(
+  item: DataStructWire,
+  exactCelestiteTypes: ReadonlySet<string>,
+): boolean {
+  if (item.name !== "View") return false;
+  if (isBuiltinNotistViewModule(item.module)) return true;
+  return isCelestiteViewAnnotationType(
+    `${item.module}::${item.name}`,
+    exactCelestiteTypes,
+  );
+}
+
+function readNamedStructField(
+  fields: readonly [string, DataWire][],
+  key: string,
+): DataWire | undefined {
+  for (const [k, v] of fields) {
+    if (k === key) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts `@!View { id, title, entry }` document-level annotations directly
+ * from a lossless `EvaluateDocumentResponse` (`notist/evaluateDocument`).
+ * Recognizes both built-in `notist/view::View` and legacy `celestite::View`,
+ * resolving `ResourcePathWire` entries accurately via `manifest.verifiedPackageMounts`.
+ */
+export function extractDeclaredViewsFromEvaluate(
+  res: EvaluateDocumentResponse | null | undefined,
+): DeclaredViewAnnotation[] {
+  if (!res || !res.ir || typeof res.ir !== "object") return [];
+  const attrs = res.ir.attrs;
+  if (!Array.isArray(attrs) || attrs.length === 0) return [];
+
+  const manifest = res.manifest ?? {};
+  const normalizedDeps = normalizeInspectDependencies(manifest.dependencies);
+  const exactCelestiteTypes = collectExactCelestiteViewTypeIds(normalizedDeps);
+
+  const mountsByKey = new Map<string, PackageMountEntry>();
+  if (Array.isArray(manifest.verifiedPackageMounts)) {
+    for (const mount of manifest.verifiedPackageMounts) {
+      if (!mount || typeof mount !== "object") continue;
+      const pkgId =
+        typeof mount.packageId === "string" ? mount.packageId.trim() : "";
+      const rel =
+        typeof mount.rel === "string" ? normalizeNotistRelPath(mount.rel) : "";
+      const mountRel =
+        typeof mount.mountRel === "string"
+          ? normalizeNotistRelPath(mount.mountRel)
+          : "";
+      if (!pkgId || !rel || !mountRel) continue;
+      mountsByKey.set(`${pkgId}\0${rel}`, {
+        packageId: pkgId,
+        rel,
+        mountRel,
+      });
+    }
+  }
+
+  const assetHashByEntry = new Map<string, string>();
+  if (Array.isArray(manifest.components)) {
+    for (const comp of manifest.components) {
+      if (!comp?.entryPath || !comp.assetHash) continue;
+      assetHashByEntry.set(
+        normalizeNotistRelPath(comp.entryPath),
+        comp.assetHash,
+      );
+    }
+  }
+
+  const vrootPrefix =
+    typeof manifest.vrootPrefix === "string"
+      ? normalizeNotistRelPath(manifest.vrootPrefix)
+      : "";
+
+  const declared: DeclaredViewAnnotation[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const attr of attrs) {
+    if (!attr || attr.type !== "struct" || attr.structKind !== "named") {
+      continue;
+    }
+    if (!isDeclaredViewStruct(attr, exactCelestiteTypes)) {
+      continue;
+    }
+
+    const titleData = readNamedStructField(attr.fields, "title");
+    const title = titleData?.type === "string" ? titleData.value.trim() : "";
+    if (!title) continue;
+
+    const idData = readNamedStructField(attr.fields, "id");
+    const rawId = idData?.type === "string" ? idData.value.trim() : "";
+    const id = rawId || slugifyViewId(title);
+    const viewKey = buildDeclaredViewKey(id);
+    if (seenKeys.has(viewKey)) continue;
+
+    const entryData = readNamedStructField(attr.fields, "entry");
+    if (!entryData) continue;
+
+    if (entryData.type === "string") {
+      const cleanRel = normalizeWorkspaceRelPath(entryData.value.trim());
+      if (!cleanRel || !isSafeNotistAssetRelPath(cleanRel)) continue;
+      const resolvedRel = vrootPrefix ? `${vrootPrefix}/${cleanRel}` : cleanRel;
+      seenKeys.add(viewKey);
+      declared.push({
+        id,
+        title,
+        viewKey,
+        assetPath: resolvedRel,
+        componentModulePath: "",
+      });
+    } else if (entryData.type === "path") {
+      const rp = entryData.value;
+      if (rp.root === "workspace") {
+        const cleanRel = normalizeWorkspaceRelPath(rp.rel.trim());
+        if (!cleanRel || !isSafeNotistAssetRelPath(cleanRel)) continue;
+        const resolvedRel = vrootPrefix
+          ? `${vrootPrefix}/${cleanRel}`
+          : cleanRel;
+        seenKeys.add(viewKey);
+        declared.push({
+          id,
+          title,
+          viewKey,
+          assetPath: resolvedRel,
+          componentModulePath: "",
+        });
+      } else if (rp.root === "package") {
+        const pkgId = rp.package.trim();
+        const pkgRel = normalizeNotistRelPath(rp.rel);
+        if (!pkgId || !pkgRel || !isSafeNotistAssetRelPath(pkgRel)) continue;
+        const mount = mountsByKey.get(`${pkgId}\0${pkgRel}`);
+        if (!mount) continue;
+        if (
+          !isPackageMountPath(mount.mountRel) ||
+          !isSafeNotistAssetRelPath(mount.mountRel)
+        ) {
+          continue;
+        }
+        const assetHash = assetHashByEntry.get(mount.mountRel);
+        const componentModulePath = resolvePackageModulePathFromDeps(
+          pkgId,
+          normalizedDeps,
+        );
+        seenKeys.add(viewKey);
+        declared.push({
+          id,
+          title,
+          viewKey,
+          assetPath: mount.mountRel,
+          ...(assetHash ? { assetHash } : {}),
+          componentModulePath,
+          packageId: pkgId,
+          packageRelPath: pkgRel,
+        });
+      }
+    }
+  }
+
+  return declared;
 }
 
 function resolvePackageModulePathFromDeps(
@@ -559,7 +802,8 @@ export function extractDeclaredViewsFromInspect(
       continue;
     }
     const fieldRec = fields as Record<string, unknown>;
-    const title = typeof fieldRec.title === "string" ? fieldRec.title.trim() : "";
+    const title =
+      typeof fieldRec.title === "string" ? fieldRec.title.trim() : "";
     if (!title) continue;
 
     const rawId = typeof fieldRec.id === "string" ? fieldRec.id.trim() : "";
@@ -649,6 +893,47 @@ function normalizeWorkspaceRelPath(raw: string): string | null {
     }
   }
   return parts.join("/");
+}
+
+/**
+ * Resolves a lossless `ResourcePathWire` (`workspace` or `package`) into a
+ * renderer-loadable asset URL using `RenderManifest.vrootPrefix` and
+ * `RenderManifest.verifiedPackageMounts`.
+ */
+export function resolvePackageViewResourcePath(
+  path: ResourcePathWire,
+  manifest?: RenderManifest,
+  assetResolver: Pick<
+    AssetUrlResolver,
+    "workspaceFileUrl" | "isWorkspaceAssetUrl"
+  > = getTransport().assets,
+): string {
+  if (!path || typeof path !== "object") return "";
+  if (path.root === "workspace") {
+    const cleanRel = normalizeWorkspaceRelPath(path.rel.trim());
+    if (!cleanRel || !isSafeNotistAssetRelPath(cleanRel)) return "";
+    const vroot =
+      typeof manifest?.vrootPrefix === "string"
+        ? normalizeNotistRelPath(manifest.vrootPrefix)
+        : "";
+    const fullRel = vroot ? `${vroot}/${cleanRel}` : cleanRel;
+    return assetResolver.workspaceFileUrl(fullRel);
+  }
+  if (path.root === "package") {
+    const pkgId = path.package.trim();
+    const rel = normalizeNotistRelPath(path.rel);
+    if (!pkgId || !rel || !isSafeNotistAssetRelPath(rel)) return "";
+    const mount = manifest?.verifiedPackageMounts?.find(
+      (m) => m.packageId === pkgId && normalizeNotistRelPath(m.rel) === rel,
+    );
+    if (!mount) return "";
+    const mountRel = normalizeNotistRelPath(mount.mountRel);
+    if (!isPackageMountPath(mountRel) || !isSafeNotistAssetRelPath(mountRel)) {
+      return "";
+    }
+    return assetResolver.workspaceFileUrl(mountRel);
+  }
+  return "";
 }
 
 /**
@@ -847,6 +1132,17 @@ export interface CreateCelestiteViewHostOptions {
   getDocPath: () => string;
   getDocumentText: () => string;
   componentModulePath: string;
+  evaluateDocument?: () => Promise<EvaluateDocumentResponse | null>;
+  ensureComponents?: (
+    components: readonly RequiredComponent[],
+  ) => Promise<Map<string, string>>;
+  readPackageAsset?: (
+    assetPath: string,
+  ) => Promise<ReadPackageAssetResponse | null>;
+  wasmModule?: NotistHtmlWasmModule | null;
+  highlightBlocks?: (
+    blocks: ReadonlyArray<{ lang: string; text: string }>,
+  ) => Promise<Record<string, string>>;
   inspectDocument: (options: InspectDocumentOptions) => Promise<unknown>;
   renderDocument: (options: RenderDocumentOptions) => Promise<unknown>;
   openLocation: (
@@ -872,6 +1168,7 @@ export interface CreateCelestiteViewHostOptions {
     AssetUrlResolver,
     "workspaceFileUrl" | "isWorkspaceAssetUrl"
   >;
+  assetBaseUrl?: () => string;
 }
 
 export interface CelestiteViewHostController {
@@ -885,15 +1182,29 @@ export const DEFAULT_PACKAGE_VIEW_INSPECT_STAGES: (
 )[] = ["evaluated"];
 export const DEFAULT_PACKAGE_VIEW_INSPECT_MAX_NODES = 100_000;
 
+function requireWasmModule(
+  explicit?: NotistHtmlWasmModule | null,
+): NotistHtmlWasmModule {
+  const mod = explicit ?? getNotistHtmlWasmSync();
+  if (!mod) {
+    throw new Error(
+      "Notist HTML WASM renderer is not initialized yet. Ensure host awaits getNotistHtmlWasm() before mounting.",
+    );
+  }
+  return mod;
+}
+
 /**
- * Constructs a `CelestiteViewHost` v1 instance with cached offset indexing and
- * automatic subscription cleanup when the host is disposed.
+ * Constructs a `CelestiteViewHost` v2 instance with pre-bound `htmlRenderer`,
+ * cached offset indexing, manifest/tagMap propagation, and automatic cleanup.
  */
 export function createCelestiteViewHost(
   options: CreateCelestiteViewHostOptions,
 ): CelestiteViewHostController {
   const getTheme = options.getTheme ?? getCurrentCelestiteTheme;
   const subscribeTheme = options.subscribeTheme ?? subscribeCelestiteTheme;
+  const getAssetBase = options.assetBaseUrl ?? getWorkspaceAssetBaseUrl;
+  const runHighlightBlocks = options.highlightBlocks ?? highlightCodeBlocks;
 
   const cleanups = new Set<() => void>();
   const cursorListeners = new Set<(cursor: CelestiteCursorInfo) => void>();
@@ -901,6 +1212,8 @@ export function createCelestiteViewHost(
   let cachedText: string | null = null;
   let cachedIndex: SourceOffsetIndex | null = null;
   let lastCursorKey = "";
+  let latestManifest: RenderManifest | undefined = undefined;
+  let latestTagMap = new Map<string, string>();
 
   const getOffsetIndex = (): SourceOffsetIndex => {
     const text = options.getDocumentText();
@@ -927,6 +1240,105 @@ export function createCelestiteViewHost(
     return wrapped;
   };
 
+  const buildBoundRenderOptions = <
+    T extends Partial<WasmRenderOptions> | Partial<WasmRenderDocumentOptions>,
+  >(
+    override?: T,
+  ): T => {
+    const effectiveManifest = override?.manifest ?? latestManifest;
+    const hooks = mergeRenderHooksWithDefaults({
+      manifest: effectiveManifest,
+      tagMap: latestTagMap,
+      hooks: override?.hooks,
+      useHighlightCache: !override?.prehighlighted,
+    });
+    return {
+      manifest: effectiveManifest,
+      preset: override?.preset ?? "preview",
+      docPath: override?.docPath ?? options.getDocPath(),
+      assetBaseUrl:
+        override?.assetBaseUrl !== undefined
+          ? override.assetBaseUrl
+          : getAssetBase(),
+      mathMode: override?.mathMode ?? "raw",
+      ...override,
+      ...(hooks ? { hooks } : {}),
+    } as T;
+  };
+
+  const htmlRenderer: CelestiteHtmlRenderer = {
+    sectionize(doc) {
+      return requireWasmModule(options.wasmModule).sectionize(doc);
+    },
+    renderDocument(doc, renderOpts) {
+      const wasm = requireWasmModule(options.wasmModule);
+      return wasm.renderDocument(doc, buildBoundRenderOptions(renderOpts));
+    },
+    renderBlock(block, renderOpts) {
+      const wasm = requireWasmModule(options.wasmModule);
+      return wasm.renderBlock(block, buildBoundRenderOptions(renderOpts));
+    },
+    renderInline(inline, renderOpts) {
+      const wasm = requireWasmModule(options.wasmModule);
+      return wasm.renderInline(inline, buildBoundRenderOptions(renderOpts));
+    },
+    collectHeadings(doc, source) {
+      return requireWasmModule(options.wasmModule).collectHeadings(
+        doc,
+        source ?? options.getDocumentText(),
+      );
+    },
+    collectVisibleAnchors(doc, source) {
+      return requireWasmModule(options.wasmModule).collectVisibleAnchors(
+        doc,
+        source ?? options.getDocumentText(),
+      );
+    },
+    collectCodeBlocks(doc) {
+      return requireWasmModule(options.wasmModule).collectCodeBlocks(doc);
+    },
+    getStatusCss() {
+      return requireWasmModule(options.wasmModule).getStatusCss();
+    },
+    readAttrDict(node) {
+      return requireWasmModule(options.wasmModule).readAttrDict(node);
+    },
+    readAnnotations(node, typeId) {
+      return requireWasmModule(options.wasmModule).readAnnotations(
+        node,
+        typeId,
+      );
+    },
+    highlightCodeBlocks(blocks) {
+      return runHighlightBlocks(blocks);
+    },
+  };
+
+  const ensureComponentsImpl = async (
+    components?: readonly RequiredComponent[],
+  ): Promise<Map<string, string>> => {
+    const list = components ?? latestManifest?.components ?? [];
+    if (!options.ensureComponents || list.length === 0) {
+      return new Map(latestTagMap);
+    }
+    const tagMap = await options.ensureComponents(list);
+    latestTagMap = new Map(tagMap);
+    return new Map(tagMap);
+  };
+
+  const evaluateDocumentImpl =
+    async (): Promise<EvaluateDocumentResponse | null> => {
+      if (!options.evaluateDocument) return null;
+      const res = await options.evaluateDocument();
+      if (res && !disposed) {
+        latestManifest = res.manifest;
+        if (res.manifest?.components && res.manifest.components.length > 0) {
+          await ensureComponentsImpl(res.manifest.components);
+        }
+      }
+      return res;
+    };
+
   const host: CelestiteViewHost = {
     protocolVersion: CELESTITE_VIEW_PROTOCOL_VERSION,
     get docPath() {
@@ -939,6 +1351,20 @@ export function createCelestiteViewHost(
     },
     getDocumentText() {
       return options.getDocumentText();
+    },
+    evaluateDocument: evaluateDocumentImpl,
+    htmlRenderer,
+    ensureComponents: ensureComponentsImpl,
+    resolveResourcePath(path) {
+      return resolvePackageViewResourcePath(
+        path,
+        latestManifest,
+        options.assetResolver,
+      );
+    },
+    readPackageAsset(assetPath) {
+      if (!options.readPackageAsset) return Promise.resolve(null);
+      return options.readPackageAsset(assetPath);
     },
     inspectDocument(inspectOpts) {
       return options.inspectDocument({
@@ -954,7 +1380,44 @@ export function createCelestiteViewHost(
           : {}),
       });
     },
-    renderDocument(renderOpts) {
+    async renderDocument(renderOpts) {
+      const wasm = options.wasmModule ?? getNotistHtmlWasmSync();
+      if (options.evaluateDocument && wasm) {
+        const evalRes = await evaluateDocumentImpl();
+        if (evalRes) {
+          if (evalRes.error || !evalRes.ir) {
+            return {
+              version: evalRes.version,
+              html: null,
+              title: evalRes.title,
+              headings: [],
+              components: evalRes.manifest?.components ?? [],
+              error: evalRes.error,
+              missingImports: evalRes.missingImports ?? [],
+              missingData: evalRes.missingData ?? [],
+              missingAssets: evalRes.manifest?.missingAssets ?? [],
+              packageAssets: evalRes.manifest?.packageAssets ?? [],
+            };
+          }
+          const rendered = htmlRenderer.renderDocument(evalRes.ir, {
+            manifest: evalRes.manifest,
+            source: options.getDocumentText(),
+            sourceMap: Boolean(renderOpts?.sourceMap),
+          });
+          return {
+            version: evalRes.version,
+            html: rendered.html,
+            title: evalRes.title,
+            headings: rendered.headings,
+            components: evalRes.manifest?.components ?? [],
+            error: null,
+            missingImports: evalRes.missingImports ?? [],
+            missingData: evalRes.missingData ?? [],
+            missingAssets: evalRes.manifest?.missingAssets ?? [],
+            packageAssets: evalRes.manifest?.packageAssets ?? [],
+          };
+        }
+      }
       return options.renderDocument({
         text: options.getDocumentText(),
         ...(renderOpts?.sourceMap !== undefined

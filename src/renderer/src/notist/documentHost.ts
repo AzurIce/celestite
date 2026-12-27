@@ -8,6 +8,12 @@ import {
   type MermaidThemeMode,
 } from "../editors/cm/mermaidRenderer";
 import { isAudioPath } from "../editors/extensions";
+import {
+  codeHighlightCache,
+  highlightCodeBlocks,
+  makeCodeHighlightKey,
+  resolveCodeBlockLanguage,
+} from "../highlighting/client";
 import { parseInlineCodePathReference } from "../orca/contextBuilder";
 import {
   bindAssetContainer,
@@ -331,6 +337,14 @@ export interface EnhanceNotistDomOptions {
   enableCodePathRefs?: boolean;
   /** Assign deterministic slug IDs to headings lacking an explicit `id` attribute (default: true). */
   ensureHeadingIds?: boolean;
+  /** Enable async `web-tree-sitter` code-block highlighting backfill (default: true). */
+  enableCodeHighlight?: boolean;
+  /** On mobile/long articles, defer offscreen code block highlighting via `IntersectionObserver` (default: false). */
+  viewportLazyHighlight?: boolean;
+  /** Optional override for batch code highlighting (used by tests). */
+  highlightBlocks?: (
+    blocks: ReadonlyArray<{ lang: string; text: string }>,
+  ) => Promise<Record<string, string>>;
   copyText?: (text: string) => Promise<void> | void;
   copyResetMs?: number;
   getMermaidTheme?: () => MermaidThemeMode;
@@ -575,13 +589,23 @@ export function enhanceNotistDom(
   }
   mediaCleanups.push(bindAssetContainer(container));
 
-  // 2. Enhance code blocks (Mermaid diagrams + Copy button on regular <pre>)
+  // 2. Enhance code blocks (Mermaid diagrams + Copy button on regular <pre> + async tree-sitter highlight)
   const mermaidJobs: Array<{
     source: string;
     card: HTMLElement;
     canvas: HTMLElement;
     fallbackCodeBlock: HTMLElement;
   }> = [];
+
+  interface CodeHighlightJob {
+    pre: HTMLElement;
+    codeEl: HTMLElement;
+    lang: string;
+    text: string;
+    key: string;
+    started: boolean;
+  }
+  const codeHighlightJobs: CodeHighlightJob[] = [];
 
   const wrapStandardCodeBlock = (
     pre: HTMLElement,
@@ -665,6 +689,92 @@ export function enhanceNotistDom(
     parent.insertBefore(placeholder, pre);
     const wrapped = wrapStandardCodeBlock(pre, lang);
     parent.replaceChild(wrapped, placeholder);
+
+    if (
+      options.enableCodeHighlight !== false &&
+      lang &&
+      codeEl &&
+      codeEl.childElementCount === 0 &&
+      resolveCodeBlockLanguage(lang)
+    ) {
+      const exactText = codeEl.textContent ?? "";
+      if (exactText) {
+        const key = makeCodeHighlightKey(lang, exactText);
+        const cachedHtml = codeHighlightCache.get(key);
+        if (cachedHtml !== undefined) {
+          codeEl.innerHTML = cachedHtml;
+        } else {
+          codeHighlightJobs.push({
+            pre,
+            codeEl,
+            lang,
+            text: exactText,
+            key,
+            started: false,
+          });
+        }
+      }
+    }
+  }
+
+  let highlightObserver: IntersectionObserver | null = null;
+  if (codeHighlightJobs.length > 0) {
+    const runHighlight = options.highlightBlocks ?? highlightCodeBlocks;
+    let highlightSeq = 0;
+
+    const flushJobs = (batch: CodeHighlightJob[]) => {
+      const pending = batch.filter((j) => !j.started);
+      if (pending.length === 0) return;
+      for (const job of pending) {
+        job.started = true;
+      }
+      const seq = ++highlightSeq;
+      void runHighlight(
+        pending.map((j) => ({ lang: j.lang, text: j.text })),
+      ).then((htmlByKey) => {
+        if (disposed || seq > highlightSeq) return;
+        for (const job of pending) {
+          if (!job.codeEl.isConnected) continue;
+          const html = htmlByKey[job.key];
+          if (html && job.codeEl.childElementCount === 0) {
+            job.codeEl.innerHTML = html;
+          }
+        }
+      });
+    };
+
+    if (
+      options.viewportLazyHighlight &&
+      typeof IntersectionObserver !== "undefined"
+    ) {
+      const jobByPre = new Map<Element, CodeHighlightJob>();
+      for (const job of codeHighlightJobs) {
+        jobByPre.set(job.pre, job);
+      }
+      highlightObserver = new IntersectionObserver(
+        (entries) => {
+          if (disposed) return;
+          const visible: CodeHighlightJob[] = [];
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const job = jobByPre.get(entry.target);
+            if (job && !job.started) {
+              visible.push(job);
+            }
+            highlightObserver?.unobserve(entry.target);
+          }
+          if (visible.length > 0) {
+            flushJobs(visible);
+          }
+        },
+        { rootMargin: "240px 0px" },
+      );
+      for (const job of codeHighlightJobs) {
+        highlightObserver.observe(job.pre);
+      }
+    } else {
+      flushJobs(codeHighlightJobs);
+    }
   }
 
   let unsubMermaidTheme: (() => void) | null = null;
@@ -751,5 +861,7 @@ export function enhanceNotistDom(
     mediaCleanups.length = 0;
     unsubMermaidTheme?.();
     unsubMermaidTheme = null;
+    highlightObserver?.disconnect();
+    highlightObserver = null;
   };
 }

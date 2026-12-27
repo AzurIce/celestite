@@ -1,4 +1,59 @@
+import type {
+  AnnotationContext,
+  AttrsWire,
+  BlockWire,
+  CodeBlockRef,
+  CustomNodeFieldsWire,
+  CustomValueWire,
+  DataStructWire,
+  DataWire,
+  DocumentHeading,
+  ExplicitIdAnchor,
+  HtmlAttrPatch,
+  InlineWire,
+  JsAnnotationHandler,
+  JsRenderHooks,
+  MathMode,
+  PackageMountEntry,
+  RenderDocumentOptions as WasmRenderDocumentOptions,
+  RenderDocumentResult as WasmRenderDocumentResult,
+  RenderManifest,
+  RenderOptions as WasmRenderOptions,
+  RenderPreset,
+  ResourcePathWire,
+  SpanWire,
+  TableAlignWire,
+  VisibleAnchors,
+} from "@notist/html-wasm";
 import type { LspDiagnostic } from "../../../shared/lsp";
+
+export type {
+  AnnotationContext,
+  AttrsWire,
+  BlockWire,
+  CodeBlockRef,
+  CustomNodeFieldsWire,
+  CustomValueWire,
+  DataStructWire,
+  DataWire,
+  DocumentHeading,
+  ExplicitIdAnchor,
+  HtmlAttrPatch,
+  InlineWire,
+  JsAnnotationHandler,
+  JsRenderHooks,
+  MathMode,
+  PackageMountEntry,
+  RenderManifest,
+  RenderPreset,
+  ResourcePathWire,
+  SpanWire,
+  TableAlignWire,
+  VisibleAnchors,
+  WasmRenderDocumentOptions,
+  WasmRenderDocumentResult,
+  WasmRenderOptions,
+};
 
 export interface Utf16Range {
   from: number;
@@ -78,12 +133,16 @@ export interface WidgetRenderOptions {
   mathMode?: MathRenderMode;
 }
 
+export type WidgetIrPayload =
+  { level: "block"; value: BlockWire } | { level: "inline"; value: InlineWire };
+
 export interface PreviewWidgetItem {
   slotId: number;
   kind: WidgetSlotKind;
   isBlock: boolean;
   from: number;
   to: number;
+  ir?: WidgetIrPayload | null;
   html: string | null;
   error: string | null;
 }
@@ -100,8 +159,26 @@ export interface RequiredComponent {
 
 export interface PreviewWidgetsOutput {
   version?: number | null;
+  irVersion?: number;
   widgets: PreviewWidgetItem[];
+  manifest?: RenderManifest;
   components: RequiredComponent[];
+}
+
+export interface EvaluateDocumentOptions {
+  text?: string;
+}
+
+export interface EvaluateDocumentResponse {
+  version: number | null;
+  irVersion: number;
+  ir: BlockWire | null;
+  title: string | null;
+  manifest: RenderManifest;
+  error: string | null;
+  diagnostics?: RenderDocumentDiagnostic[];
+  missingImports: string[];
+  missingData: string[];
 }
 
 export interface RenderedHeading {
@@ -113,6 +190,8 @@ export interface RenderedHeading {
 
 export interface RenderDocumentOptions {
   text?: string;
+  /** Optional raw source text used strictly for client-side `sourceMap` span computation when `text` is omitted. */
+  source?: string;
   mathMode?: MathRenderMode;
   sourceMap?: boolean;
 }
@@ -192,8 +271,7 @@ export interface InspectDependencyEntry {
 }
 
 export type InspectDependencies =
-  | Record<string, string | InspectDependencyEntry>
-  | InspectDependencyEntry[];
+  Record<string, string | InspectDependencyEntry> | InspectDependencyEntry[];
 
 export interface InspectDocumentResponse {
   version: number | null;
@@ -211,6 +289,8 @@ export interface NotistLspLivePreviewCaps {
   protocolVersion: number;
   editorDecor: boolean;
   evalWidgets: boolean;
+  evalWidgetsIr: boolean;
+  evaluateDocument: boolean;
   renderDocument: boolean;
   inspectDocument: boolean;
   readPackageAsset: boolean;
@@ -219,6 +299,7 @@ export interface NotistLspLivePreviewCaps {
 
 export type {
   CelestiteCursorInfo,
+  CelestiteHtmlRenderer,
   CelestiteThemeMode,
   CelestiteViewDefinition,
   CelestiteViewHost,

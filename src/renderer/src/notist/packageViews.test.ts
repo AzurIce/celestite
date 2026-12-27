@@ -337,7 +337,7 @@ describe("createCelestiteViewHost", () => {
     });
 
     const { host } = controller;
-    expect(host.protocolVersion).toBe(1);
+    expect(host.protocolVersion).toBe(2);
     expect(host.docId).toBe("doc-1");
     expect(host.docPath).toBe("notes/demo.md");
     expect(host.componentModulePath).toBe("pkg:demo-kit/lib.not");
@@ -475,7 +475,10 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     let inspectHandler:
       | ((
           params: Record<string, unknown>,
-        ) => InspectDocumentResponse | null | Promise<InspectDocumentResponse | null>)
+        ) =>
+          | InspectDocumentResponse
+          | null
+          | Promise<InspectDocumentResponse | null>)
       | null = null;
 
     (globalThis as { customElements?: CustomElementRegistry }).customElements =
@@ -869,7 +872,11 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     const workspaceMountV2 = () => ({ dispose() {} });
 
     const env = setupNotistViewEnv(async (url) => {
-      if (url.includes("_notist/rev/1/_notist/pkgs/notist-timeline-abc/dist/timeline.js")) {
+      if (
+        url.includes(
+          "_notist/rev/1/_notist/pkgs/notist-timeline-abc/dist/timeline.js",
+        )
+      ) {
         return {
           default: {
             description: "Timeline v2",

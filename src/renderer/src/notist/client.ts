@@ -10,6 +10,7 @@ import {
   DEFAULT_PACKAGE_VIEW_INSPECT_MAX_NODES,
   extractCelestiteViewForAnnotation,
   extractCelestiteViewsFromModule,
+  extractDeclaredViewsFromEvaluate,
   extractDeclaredViewsFromInspect,
   shouldFallbackInspectMaxNodes,
   type CelestiteViewDefinition,
@@ -33,6 +34,8 @@ import {
 } from "./protocol";
 import type {
   EditorDocument,
+  EvaluateDocumentOptions,
+  EvaluateDocumentResponse,
   InspectDocumentOptions,
   InspectDocumentResponse,
   NotistLspLivePreviewCaps,
@@ -43,10 +46,35 @@ import type {
   RenderDocumentResponse,
   RequiredComponent,
 } from "./types";
+import {
+  renderEvaluatedDocumentWithWasm,
+  renderEvaluatedWidgetWithWasm,
+} from "./wasmRenderer";
 
 export { extractNotistLivePreviewCaps, WORKSPACE_ASSET_BASE_URL };
 
 const NOTIST_SERVER_ID = "notist";
+const EVAL_CACHE_MAX_ENTRIES = 16;
+const EVAL_CACHE_TTL_MS = 2_500;
+
+interface EvalCacheEntry {
+  response: EvaluateDocumentResponse;
+  storedAt: number;
+}
+
+function hashEvalText(text: string | undefined): string {
+  if (text === undefined) return "\x01live";
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}-${text.length}`;
+}
 
 export interface ComponentRuntimeState {
   rev: number;
@@ -345,6 +373,11 @@ export class NotistClient {
     string,
     { key: string; promise: Promise<DiscoveredPackageView[]> }
   >();
+  private readonly evalCache = new Map<string, EvalCacheEntry>();
+  private readonly inflightEvaluations = new Map<
+    string,
+    Promise<EvaluateDocumentResponse | null>
+  >();
   private readonly importModule: (
     url: string,
   ) => Promise<NotistComponentModule>;
@@ -492,6 +525,7 @@ export class NotistClient {
 
   private bumpHotReloadVersion(): void {
     this.hotReloadVersion += 1;
+    this.evalCache.clear();
     for (const listener of this.hotReloadListeners) {
       listener();
     }
@@ -568,6 +602,7 @@ export class NotistClient {
    * such as regular Markdown notes.
    */
   handleWorkspaceChanged(event?: WorkspaceChangeEvent): void {
+    this.evalCache.clear();
     if (!event || event.hasUnknownChanges) {
       this.markAllComponentsDirty();
       this.bumpHotReloadVersion();
@@ -606,6 +641,7 @@ export class NotistClient {
    * by the LSP so unchanged components are not needlessly remounted.
    */
   notifyExternalChange(): void {
+    this.evalCache.clear();
     this.notifyDependencyChanged();
   }
 
@@ -828,13 +864,15 @@ export class NotistClient {
   }
 
   /**
-   * Lightweight discovery probe that inspects `relPath` via
-   * `notist/inspectDocument({ stages: ["evaluated"], maxNodes: 0 })` (with
-   * `maxNodes: 100000` fallback for older `notist` builds) to discover
-   * first-class `@!View` document annotations and load their ESM entries.
-   * Falls back to `notist/renderDocument` when no `@!View` annotations are
-   * present (or `inspectDocument` is unavailable) for smooth compatibility
-   * with legacy `[[component]]` packages.
+   * Lightweight discovery probe that discovers first-class `@!View` document
+   * annotations (both `notist/view::View` and legacy `celestite::View`) and
+   * loads their ESM entries.
+   *
+   * Priority:
+   * 1. `evaluateDocument` (single lossless Wire IR + RenderManifest roundtrip;
+   *    works over both WS LSP and HTTP `/api/notist/evaluate`, zero extra `inspectDocument`).
+   * 2. Legacy `inspectDocument({ stages: ["evaluated"], maxNodes: 0 })`.
+   * 3. Legacy `renderDocument` fallback for `[[component]]` `celestiteView` exports.
    */
   async discoverDocumentViews(
     rootPath: string,
@@ -854,6 +892,37 @@ export class NotistClient {
 
     const promise = (async () => {
       let declared: DeclaredViewAnnotation[] = [];
+
+      if (this.supportsEvaluateDocument()) {
+        if (forceReload) {
+          this.evalCache.clear();
+        }
+        const evalRes = await this.evaluateDocument(
+          rootPath,
+          norm,
+          content !== undefined ? { text: content } : {},
+        );
+        declared = extractDeclaredViewsFromEvaluate(evalRes);
+        this.recordDocumentDeclaredViews(norm, declared);
+
+        if (declared.length > 0) {
+          await this.ensureViewEntriesLoaded(declared, forceReload);
+          return this.getDocumentPackageViews(norm);
+        }
+
+        const comps = evalRes?.manifest?.components ?? [];
+        if (comps.length > 0) {
+          if (forceReload) {
+            for (const comp of comps) {
+              const st = this.componentStates.get(comp.tag);
+              if (st) st.dirty = true;
+            }
+          }
+          await this.ensureComponentsRegistered(comps);
+          this.recordDocumentComponents(norm, comps, "render");
+        }
+        return this.getDocumentPackageViews(norm);
+      }
 
       if (this.supportsInspectDocument()) {
         let inspectRes = await this.inspectDocument(rootPath, norm, {
@@ -913,10 +982,26 @@ export class NotistClient {
 
   supportsLivePreview(): boolean {
     const caps = this.getLivePreviewCaps();
-    return Boolean(caps?.editorDecor && caps?.evalWidgets);
+    return Boolean(
+      caps?.editorDecor && (caps?.evalWidgets || caps?.evalWidgetsIr),
+    );
+  }
+
+  supportsEvaluateDocument(): boolean {
+    const transport = getTransport();
+    if (
+      transport.capabilities.notistRender &&
+      typeof transport.evaluateNotistDocument === "function"
+    ) {
+      return true;
+    }
+    return Boolean(this.getLivePreviewCaps()?.evaluateDocument);
   }
 
   supportsRenderDocument(): boolean {
+    if (this.supportsEvaluateDocument()) {
+      return true;
+    }
     const transport = getTransport();
     if (
       transport.capabilities.notistRender &&
@@ -932,7 +1017,11 @@ export class NotistClient {
   }
 
   supportsViewDiscovery(): boolean {
-    return this.supportsInspectDocument() || this.supportsRenderDocument();
+    return (
+      this.supportsEvaluateDocument() ||
+      this.supportsInspectDocument() ||
+      this.supportsRenderDocument()
+    );
   }
 
   supportsVirtualDocuments(): boolean {
@@ -971,6 +1060,8 @@ export class NotistClient {
     this.viewEntryStates.clear();
     this.docDeclaredViews.clear();
     this.inflightProbes.clear();
+    this.evalCache.clear();
+    this.inflightEvaluations.clear();
     this.bumpHotReloadVersion();
     this.bumpPackageViewsVersion();
   }
@@ -1012,9 +1103,12 @@ export class NotistClient {
   }
 
   /**
-   * Evaluates live-preview widgets via `notist/evalWidgets` on the external
-   * `notist lsp` server, awaits Web Component registration/hot-reload, and
-   * rewrites versioned custom element tags in returned widget HTML.
+   * Evaluates live-preview widgets via `notist/evalWidgets`.
+   * When the LSP server advertises `evalWidgetsIr`, requests lossless IR
+   * (`format: "ir"`) + merged `RenderManifest` (including `wikilinkHrefs`)
+   * and renders each widget locally via `@notist/html-wasm` with hot-reload
+   * custom element tags injected directly via `hooks.webComponentTag`.
+   * Falls back to legacy HTML widget responses for older `notist` builds.
    */
   async evalWidgets(
     rootPath: string,
@@ -1024,7 +1118,7 @@ export class NotistClient {
     if (!rootPath || !relPath || typeof window === "undefined") return null;
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
     const caps = extractNotistLivePreviewCaps(status);
-    if (!caps?.evalWidgets) return null;
+    if (!caps?.evalWidgets && !caps?.evalWidgetsIr) return null;
 
     const uri = relPathToFileUri(rootPath, relPath);
     try {
@@ -1033,6 +1127,67 @@ export class NotistClient {
       if (content === undefined) {
         await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
       }
+
+      if (caps.evalWidgetsIr) {
+        const res = (await getTransport().lsp.request(
+          NOTIST_SERVER_ID,
+          "notist/evalWidgets",
+          {
+            uri,
+            ...(content !== undefined ? { text: content } : {}),
+            format: "ir",
+          },
+        )) as PreviewWidgetsOutput | null;
+        if (!res) return null;
+
+        const components = res.manifest?.components ?? res.components ?? [];
+        const tagMap =
+          components.length > 0
+            ? await this.ensureComponentsRegistered(components)
+            : new Map<string, string>();
+        this.recordDocumentComponents(relPath, components, "widgets");
+
+        const assetBaseUrl = getWorkspaceAssetBaseUrl();
+        const renderedWidgets = await Promise.all(
+          res.widgets.map(async (w) => {
+            if (!w.ir) {
+              if (w.html && tagMap.size > 0) {
+                return {
+                  ...w,
+                  html: rewriteCustomElementTags(w.html, tagMap),
+                };
+              }
+              return w;
+            }
+            try {
+              const html = await renderEvaluatedWidgetWithWasm({
+                ir: w.ir,
+                manifest: res.manifest,
+                docPath: relPath,
+                assetBaseUrl,
+                mathMode: "raw",
+                preset: "preview",
+                tagMap,
+              });
+              return { ...w, html };
+            } catch (err) {
+              return {
+                ...w,
+                html: null,
+                error:
+                  w.error ?? (err instanceof Error ? err.message : String(err)),
+              };
+            }
+          }),
+        );
+
+        return {
+          ...res,
+          components,
+          widgets: renderedWidgets,
+        };
+      }
+
       const res = (await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/evalWidgets",
@@ -1071,6 +1226,190 @@ export class NotistClient {
     }
   }
 
+  private getCachedEvaluation(
+    cacheKey: string,
+  ): EvaluateDocumentResponse | undefined {
+    const hit = this.evalCache.get(cacheKey);
+    if (!hit) return undefined;
+    if (Date.now() - hit.storedAt > EVAL_CACHE_TTL_MS) {
+      this.evalCache.delete(cacheKey);
+      return undefined;
+    }
+    this.evalCache.delete(cacheKey);
+    this.evalCache.set(cacheKey, hit);
+    return hit.response;
+  }
+
+  private putCachedEvaluation(
+    cacheKey: string,
+    response: EvaluateDocumentResponse,
+  ): void {
+    if (this.evalCache.has(cacheKey)) {
+      this.evalCache.delete(cacheKey);
+    }
+    this.evalCache.set(cacheKey, { response, storedAt: Date.now() });
+    while (this.evalCache.size > EVAL_CACHE_MAX_ENTRIES) {
+      const oldest = this.evalCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.evalCache.delete(oldest);
+    }
+  }
+
+  /**
+   * Evaluates a Notist document into lossless Phase-2 Wire IR + `RenderManifest`
+   * via `notist/evaluateDocument` (or `POST /api/notist/evaluate` in HTTP mode).
+   * Uses a short-lived cache and in-flight deduplication so reader, view
+   * discovery, and dynamic package views share a single evaluation roundtrip.
+   */
+  async evaluateDocument(
+    rootPath: string,
+    relPath: string,
+    options: EvaluateDocumentOptions = {},
+  ): Promise<EvaluateDocumentResponse | null> {
+    if (!rootPath || !relPath || typeof window === "undefined") return null;
+    const norm = normalizeNotistRelPath(relPath);
+    if (!norm) return null;
+
+    const transport = getTransport();
+    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
+    const caps = extractNotistLivePreviewCaps(status);
+
+    const useHttp =
+      Boolean(transport.evaluateNotistDocument) &&
+      (!transport.capabilities.lspFull || !caps?.evaluateDocument);
+    if (!useHttp && !caps?.evaluateDocument) {
+      return null;
+    }
+
+    const cacheKey = `${this.workspaceEpoch}\0${this.hotReloadVersion}\0${useHttp ? "http" : "lsp"}\0${rootPath}\0${norm}\0${hashEvalText(options.text)}`;
+    const cached = this.getCachedEvaluation(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const inflight = this.inflightEvaluations.get(cacheKey);
+    if (inflight) {
+      return inflight;
+    }
+
+    const run = (async (): Promise<EvaluateDocumentResponse | null> => {
+      try {
+        let res: EvaluateDocumentResponse | null = null;
+        if (useHttp && transport.evaluateNotistDocument) {
+          res = await transport.evaluateNotistDocument(norm, options);
+        } else {
+          const uri = relPathToFileUri(rootPath, norm);
+          if (options.text === undefined) {
+            await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
+          }
+          res = (await transport.lsp.request(
+            NOTIST_SERVER_ID,
+            "notist/evaluateDocument",
+            {
+              uri,
+              ...(options.text !== undefined ? { text: options.text } : {}),
+            },
+          )) as EvaluateDocumentResponse | null;
+        }
+        if (res) {
+          this.putCachedEvaluation(cacheKey, res);
+          const declared = extractDeclaredViewsFromEvaluate(res);
+          this.recordDocumentDeclaredViews(norm, declared);
+          if (declared.length > 0) {
+            void this.ensureViewEntriesLoaded(declared, false);
+          }
+        }
+        return res;
+      } catch (err) {
+        if (
+          err &&
+          typeof err === "object" &&
+          "status" in err &&
+          (err as { status?: number }).status === 401
+        ) {
+          throw err;
+        }
+        return null;
+      }
+    })().finally(() => {
+      if (this.inflightEvaluations.get(cacheKey) === run) {
+        this.inflightEvaluations.delete(cacheKey);
+      }
+    });
+
+    this.inflightEvaluations.set(cacheKey, run);
+    return run;
+  }
+
+  /**
+   * Renders a Notist document client-side by evaluating lossless Wire IR via
+   * `evaluateDocument`, registering required Web Components (obtaining active
+   * hot-reload tags), and emitting HTML via `@notist/html-wasm` (`hooks.webComponentTag`
+   * rewrites tags directly in Rust without DOM `<template>` re-parsing).
+   */
+  async renderEvaluatedDocument(
+    rootPath: string,
+    relPath: string,
+    options: RenderDocumentOptions = {},
+  ): Promise<RenderDocumentResponse | null> {
+    const evalRes = await this.evaluateDocument(
+      rootPath,
+      relPath,
+      options.text !== undefined ? { text: options.text } : {},
+    );
+    if (!evalRes) return null;
+
+    const manifest = evalRes.manifest ?? {};
+    const components = manifest.components ?? [];
+    if (evalRes.error || !evalRes.ir) {
+      this.recordDocumentComponents(relPath, components, "render");
+      return {
+        version: evalRes.version,
+        html: null,
+        title: evalRes.title,
+        headings: [],
+        components,
+        error: evalRes.error,
+        diagnostics: evalRes.diagnostics,
+        missingImports: evalRes.missingImports ?? [],
+        missingData: evalRes.missingData ?? [],
+        missingAssets: manifest.missingAssets ?? [],
+        packageAssets: manifest.packageAssets ?? [],
+      };
+    }
+
+    const tagMap =
+      components.length > 0
+        ? await this.ensureComponentsRegistered(components)
+        : new Map<string, string>();
+    this.recordDocumentComponents(relPath, components, "render");
+
+    const rendered = await renderEvaluatedDocumentWithWasm({
+      ir: evalRes.ir,
+      manifest,
+      docPath: normalizeNotistRelPath(relPath),
+      assetBaseUrl: getWorkspaceAssetBaseUrl(),
+      source: options.text ?? options.source,
+      sourceMap: Boolean(options.sourceMap),
+      mathMode: options.mathMode ?? "raw",
+      preset: "preview",
+      tagMap,
+    });
+
+    return {
+      version: evalRes.version,
+      html: rendered.html,
+      title: evalRes.title,
+      headings: rendered.headings,
+      components,
+      error: null,
+      diagnostics: evalRes.diagnostics,
+      missingImports: evalRes.missingImports ?? [],
+      missingData: evalRes.missingData ?? [],
+      missingAssets: manifest.missingAssets ?? [],
+      packageAssets: manifest.packageAssets ?? [],
+    };
+  }
+
   /**
    * Registers any required Web Components for a `RenderDocumentResponse` and
    * rewrites custom element tags in `res.html` when versioned hot-reload tags
@@ -1098,10 +1437,9 @@ export class NotistClient {
   }
 
   /**
-   * Renders a full Notist document via `notist/renderDocument` (or directly
-   * via `transport.renderNotistDocument` in HTTP mode), awaits Web Component
-   * registration/hot-reload, and rewrites versioned custom element tags in
-   * the rendered HTML.
+   * Renders a full Notist document, preferring `evaluateDocument` + `@notist/html-wasm`
+   * when supported and falling back to legacy `notist/renderDocument` (or HTTP
+   * `/api/notist/render`) for older `notist` servers.
    */
   async renderDocument(
     rootPath: string,
@@ -1109,13 +1447,23 @@ export class NotistClient {
     options: RenderDocumentOptions = {},
   ): Promise<RenderDocumentResponse | null> {
     if (!rootPath || !relPath || typeof window === "undefined") return null;
+
+    if (this.supportsEvaluateDocument()) {
+      const evaluated = await this.renderEvaluatedDocument(
+        rootPath,
+        relPath,
+        options,
+      );
+      if (evaluated) {
+        return evaluated;
+      }
+    }
+
     const transport = getTransport();
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
     const caps = extractNotistLivePreviewCaps(status);
 
-    // Prefer HTTP /api/notist/render in read-only web/mobile mode or when
-    // bidirectional WS LSP is not ready yet; when full WS LSP is ready, go
-    // through LSP so unsaved didChange buffers stay synchronized.
+    // Legacy fallback: HTTP /api/notist/render or LSP notist/renderDocument
     if (
       transport.renderNotistDocument &&
       (!transport.capabilities.lspFull || !caps?.renderDocument)
@@ -1308,7 +1656,11 @@ export class NotistClient {
       })
       .catch((err) => {
         const reason =
-          err instanceof Error ? err.message : err !== undefined ? String(err) : "unknown error";
+          err instanceof Error
+            ? err.message
+            : err !== undefined
+              ? String(err)
+              : "unknown error";
         console.warn(
           `[Notist] Failed to load @View entry "${state.assetPath}" (${url}): ${reason}`,
         );

@@ -23,6 +23,7 @@ import {
 import { renderFileTypeIcon } from "../components/FileIcons";
 import { OutlineRailIcon } from "../components/Icons";
 import { getNotistClient } from "../notist/client";
+import type { DiscoveredPackageView } from "../notist/packageViews";
 import { getAssetHotReload } from "../store/assetHotReload";
 import { scrollNotistHostToHeading } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
@@ -284,6 +285,11 @@ export default function MobileReaderApp() {
   const [fileIndexLoaded, setFileIndexLoaded] = createSignal(false);
 
   const [headings, setHeadings] = createSignal<RenderedHeading[]>([]);
+  const [availablePackageViews, setAvailablePackageViews] = createSignal<
+    DiscoveredPackageView[]
+  >([]);
+  const [activePackageViewId, setActivePackageViewId] =
+    createSignal<string>("reader");
   const [refreshTick, setRefreshTick] = createSignal(0);
   const [contentRenderedTick, setContentRenderedTick] = createSignal(0);
 
@@ -399,7 +405,28 @@ export default function MobileReaderApp() {
     return p ? classifyMobileDocumentKind(p) : null;
   });
 
+  const isPackageViewActive = createMemo(
+    () =>
+      currentDocKind() === "notist" &&
+      activePackageViewId() !== "reader" &&
+      availablePackageViews().some((v) => v.editorId === activePackageViewId()),
+  );
+
+  const selectDocumentView = (viewId: string) => {
+    if (viewId === activePackageViewId()) return;
+    if (viewId !== "reader") {
+      window.getSelection()?.removeAllRanges();
+      setNativeSelection(null);
+      if (blockSelectMode()) {
+        exitBlockSelectMode();
+      }
+      setTopBarHidden(false);
+    }
+    setActivePackageViewId(viewId);
+  };
+
   const showOutlineButton = createMemo(() => {
+    if (isPackageViewActive()) return false;
     const kind = currentDocKind();
     return kind === "notist" || kind === "code";
   });
@@ -412,6 +439,7 @@ export default function MobileReaderApp() {
   );
 
   const showBlockSelectButton = createMemo(() => {
+    if (isPackageViewActive()) return false;
     const kind = currentDocKind();
     return (
       orcaEnabled() &&
@@ -717,6 +745,8 @@ export default function MobileReaderApp() {
     }
 
     setCurrentPath(relPath);
+    setActivePackageViewId("reader");
+    setAvailablePackageViews([]);
     setPendingAnchor(options.anchor ?? null);
     setTargetLine(options.line ?? null);
     if (!relPath) {
@@ -795,6 +825,7 @@ export default function MobileReaderApp() {
 
     if (
       !currentPath() ||
+      isPackageViewActive() ||
       blockSelectMode() ||
       drawerOpen() ||
       searchOpen() ||
@@ -1391,6 +1422,55 @@ export default function MobileReaderApp() {
             </div>
           </Show>
 
+          <Show
+            when={
+              !editing() &&
+              currentPath() &&
+              currentDocKind() === "notist" &&
+              availablePackageViews().length > 0
+            }
+          >
+            <div
+              class="mobile-view-switcher"
+              role="tablist"
+              aria-label="文档视图切换"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={
+                  activePackageViewId() === "reader" ? "true" : "false"
+                }
+                class={{
+                  "mobile-view-pill": true,
+                  "is-active": activePackageViewId() === "reader",
+                }}
+                onClick={() => selectDocumentView("reader")}
+              >
+                阅读
+              </button>
+              <For each={availablePackageViews()}>
+                {(view) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    data-mobile-view-id={view.editorId}
+                    aria-selected={
+                      activePackageViewId() === view.editorId ? "true" : "false"
+                    }
+                    class={{
+                      "mobile-view-pill": true,
+                      "is-active": activePackageViewId() === view.editorId,
+                    }}
+                    onClick={() => selectDocumentView(view.editorId)}
+                  >
+                    {view.definition.title}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+
           <main
             ref={(el) => {
               scrollEl = el;
@@ -1399,10 +1479,11 @@ export default function MobileReaderApp() {
               "mobile-main": true,
               "is-block-select": blockSelectMode(),
               "is-fullbleed-viewer":
-                currentDocKind() !== null &&
-                currentDocKind() !== "notist" &&
-                currentDocKind() !== "code" &&
-                currentDocKind() !== "unsupported",
+                isPackageViewActive() ||
+                (currentDocKind() !== null &&
+                  currentDocKind() !== "notist" &&
+                  currentDocKind() !== "code" &&
+                  currentDocKind() !== "unsupported"),
             }}
             onScroll={handleMainScroll}
           >
@@ -1580,10 +1661,23 @@ export default function MobileReaderApp() {
                       relPath={relPath()}
                       vaultRoot={ws().rootPath}
                       refreshTick={refreshTick()}
+                      sourceText={currentRawText()}
+                      activeViewId={activePackageViewId()}
                       pendingAnchor={pendingAnchor()}
                       targetLine={targetLine()}
                       onConsumeAnchor={() => setPendingAnchor(null)}
                       onHeadingsChange={setHeadings}
+                      onAvailableViewsChange={(views) => {
+                        setAvailablePackageViews(views);
+                        const cur = activePackageViewId();
+                        if (
+                          cur !== "reader" &&
+                          !views.some((v) => v.editorId === cur)
+                        ) {
+                          setActivePackageViewId("reader");
+                        }
+                      }}
+                      onSelectView={selectDocumentView}
                       onNavigateLink={handleNavigateLink}
                       onOpenLocation={(path, line) =>
                         openFile(path, { line: line ?? null })

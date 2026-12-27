@@ -23,6 +23,7 @@ import { getLspClient, relPathToFileUri } from "../lsp/client";
 import { getNotistClient } from "../notist/client";
 import type {
   EditorDocument,
+  EvaluateDocumentResponse,
   InspectDocumentResponse,
   InspectStage,
   PreviewWidgetsOutput,
@@ -37,6 +38,7 @@ import {
   buildEditorMapTree,
   buildEvaluatedTree,
   buildLoweredTree,
+  buildWireEvaluatedTree,
   createSourceOffsetIndex,
   findDeepestNodeAtUtf16,
   formatLineRange,
@@ -194,6 +196,7 @@ export function IrInspectorView(props: IrInspectorViewProps) {
     props.editorCtx ? "compare" : "phase1",
   );
   const [showAst, setShowAst] = createSignal(false);
+  const [showWireIr, setShowWireIr] = createSignal(false);
   const [scope, setScope] = createSignal<IrInspectorScope>("around");
   const [followCursor, setFollowCursor] = createSignal(true);
   const [selectorInput, setSelectorInput] = createSignal("");
@@ -202,6 +205,8 @@ export function IrInspectorView(props: IrInspectorViewProps) {
 
   const [inspectRes, setInspectRes] =
     createSignal<InspectDocumentResponse | null>(null);
+  const [evaluateRes, setEvaluateRes] =
+    createSignal<EvaluateDocumentResponse | null>(null);
   const [editorDoc, setEditorDoc] = createSignal<EditorDocument | null>(null);
   const [evalWidgets, setEvalWidgets] =
     createSignal<PreviewWidgetsOutput | null>(null);
@@ -246,8 +251,9 @@ export function IrInspectorView(props: IrInspectorViewProps) {
       inspectable,
       lspState: status?.state ?? "idle",
       supportsInspect: Boolean(caps?.inspectDocument),
+      supportsEvaluate: Boolean(caps?.evaluateDocument),
       supportsEditorDecor: Boolean(caps?.editorDecor),
-      supportsEvalWidgets: Boolean(caps?.evalWidgets),
+      supportsEvalWidgets: Boolean(caps?.evalWidgets || caps?.evalWidgetsIr),
     };
   });
 
@@ -356,14 +362,23 @@ export function IrInspectorView(props: IrInspectorViewProps) {
       ctx: activeContext(),
       phase: phase(),
       showAst: showAst(),
+      showWire: showWireIr(),
       lineRange: activeLineRange(),
       selector: appliedSelector(),
       tick: refreshTick(),
     }),
-    ({ ctx, phase: curPhase, showAst: wantAst, lineRange, selector }) => {
+    ({
+      ctx,
+      phase: curPhase,
+      showAst: wantAst,
+      showWire,
+      lineRange,
+      selector,
+    }) => {
       if (!ctx || !ctx.inspectable || !ctx.loaded) {
         reqSeq += 1;
         setInspectRes(null);
+        setEvaluateRes(null);
         setEditorDoc(null);
         setEvalWidgets(null);
         setLoading(false);
@@ -376,14 +391,18 @@ export function IrInspectorView(props: IrInspectorViewProps) {
       // Layer 2 when open in LSP; Layer 3 transient text when unopened or read-only
       const transientText = isOpenInLsp ? undefined : ctx.content;
 
+      const needWire =
+        showWire &&
+        ctx.supportsEvaluate &&
+        (curPhase === "phase2" || curPhase === "compare");
       const needInspect =
         ctx.supportsInspect &&
         (curPhase === "phase1" ||
-          curPhase === "phase2" ||
-          curPhase === "compare");
+          curPhase === "compare" ||
+          (curPhase === "phase2" && !needWire));
       const needEditorMap = curPhase === "editor-map";
 
-      if (!needInspect && !needEditorMap) {
+      if (!needInspect && !needWire && !needEditorMap) {
         setLoading(false);
         return;
       }
@@ -398,22 +417,41 @@ export function IrInspectorView(props: IrInspectorViewProps) {
           stages.push("lowered");
           if (wantAst) stages.push("ast");
         }
-        if (curPhase === "phase2" || curPhase === "compare") {
+        if ((curPhase === "phase2" || curPhase === "compare") && !needWire) {
           stages.push("evaluated");
         }
         const effectiveSelector =
           curPhase === "phase2" || curPhase === "compare" ? selector : "";
+        if (stages.length > 0) {
+          tasks.push(
+            notistClient
+              .inspectDocument(ctx.rootPath, ctx.relPath, {
+                ...(transientText !== undefined ? { text: transientText } : {}),
+                stages,
+                ...(lineRange
+                  ? { lineRange }
+                  : { maxNodes: FULL_DOC_MAX_NODES }),
+                ...(effectiveSelector ? { selector: effectiveSelector } : {}),
+              })
+              .then((res) => {
+                if (mySeq !== reqSeq) return;
+                setInspectRes(res);
+              }),
+          );
+        }
+      }
+
+      if (needWire) {
         tasks.push(
           notistClient
-            .inspectDocument(ctx.rootPath, ctx.relPath, {
-              ...(transientText !== undefined ? { text: transientText } : {}),
-              stages,
-              ...(lineRange ? { lineRange } : { maxNodes: FULL_DOC_MAX_NODES }),
-              ...(effectiveSelector ? { selector: effectiveSelector } : {}),
-            })
+            .evaluateDocument(
+              ctx.rootPath,
+              ctx.relPath,
+              transientText !== undefined ? { text: transientText } : {},
+            )
             .then((res) => {
               if (mySeq !== reqSeq) return;
-              setInspectRes(res);
+              setEvaluateRes(res);
             }),
         );
       }
@@ -456,9 +494,12 @@ export function IrInspectorView(props: IrInspectorViewProps) {
     showAst() ? astNodes() : loweredResult().nodes,
   );
 
-  const evaluatedResult = createMemo(() =>
-    buildEvaluatedTree(inspectRes()?.stages.evaluated, offsetIndex()),
-  );
+  const evaluatedResult = createMemo(() => {
+    if (showWireIr() && activeContext()?.supportsEvaluate) {
+      return buildWireEvaluatedTree(evaluateRes()?.ir, offsetIndex());
+    }
+    return buildEvaluatedTree(inspectRes()?.stages.evaluated, offsetIndex());
+  });
 
   const diagnostics = createMemo<LspDiagnostic[]>(() => {
     const res = inspectRes();
@@ -649,9 +690,18 @@ export function IrInspectorView(props: IrInspectorViewProps) {
         ? inspectRes()?.stages.ast
         : inspectRes()?.stages.lowered;
     } else if (curPhase === "phase2") {
-      payload = inspectRes()?.stages.evaluated;
+      payload =
+        showWireIr() && activeContext()?.supportsEvaluate
+          ? evaluateRes()
+          : inspectRes()?.stages.evaluated;
     } else if (curPhase === "compare") {
-      payload = inspectRes()?.stages;
+      payload =
+        showWireIr() && activeContext()?.supportsEvaluate
+          ? {
+              ...(inspectRes()?.stages ?? {}),
+              evaluatedWire: evaluateRes(),
+            }
+          : inspectRes()?.stages;
     } else {
       payload = {
         editorDecor: editorDoc(),
@@ -823,27 +873,46 @@ export function IrInspectorView(props: IrInspectorViewProps) {
 
   const renderPhase2Subbar = () => (
     <div class="ir-subbar ir-subbar-query">
-      <input
-        type="text"
-        class={{
-          "ir-selector-input": true,
-          "is-invalid": !selectorValidation().valid,
-        }}
-        placeholder="notist::query  e.g. ctor:list  function:math"
-        aria-label="Filter evaluated IR with notist::query selector"
-        value={selectorInput()}
-        onInput={(e) => setSelectorInput(e.currentTarget.value)}
-      />
-      <Show when={evaluatedResult().selector}>
-        <span class="ir-subbar-meta">
-          {evaluatedResult().matchCount ?? 0} match
-          {evaluatedResult().matchCount === 1 ? "" : "es"}
-        </span>
+      <Show
+        when={!showWireIr()}
+        fallback={
+          <span class="ir-subbar-title">
+            Lossless Wire IR (v{evaluateRes()?.irVersion ?? 1})
+          </span>
+        }
+      >
+        <input
+          type="text"
+          class={{
+            "ir-selector-input": true,
+            "is-invalid": !selectorValidation().valid,
+          }}
+          placeholder="notist::query  e.g. ctor:list  function:math"
+          aria-label="Filter evaluated IR with notist::query selector"
+          value={selectorInput()}
+          onInput={(e) => setSelectorInput(e.currentTarget.value)}
+        />
+        <Show when={evaluatedResult().selector}>
+          <span class="ir-subbar-meta">
+            {evaluatedResult().matchCount ?? 0} match
+            {evaluatedResult().matchCount === 1 ? "" : "es"}
+          </span>
+        </Show>
+        <Show when={!selectorValidation().valid}>
+          <span class="ir-subbar-hint" title={selectorValidation().hint}>
+            prefix:value
+          </span>
+        </Show>
       </Show>
-      <Show when={!selectorValidation().valid}>
-        <span class="ir-subbar-hint" title={selectorValidation().hint}>
-          prefix:value
-        </span>
+      <Show when={activeContext()?.supportsEvaluate}>
+        <button
+          type="button"
+          class={{ "ir-mini-toggle": true, "is-active": showWireIr() }}
+          onClick={() => setShowWireIr((v) => !v)}
+          title="Toggle lossless Phase-2 Wire IR (notist/evaluateDocument)"
+        >
+          Wire
+        </button>
       </Show>
     </div>
   );
