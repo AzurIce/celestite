@@ -2449,6 +2449,28 @@ body.is-vault-rail-dragging * {
   font-style: italic;
 }
 
+.tab-item.has-view-badge {
+  max-width: 248px;
+}
+
+.tab-view-badge {
+  flex-shrink: 0;
+  height: 16px;
+  line-height: 14px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tab-item.is-active .tab-view-badge {
+  color: var(--text-secondary);
+}
+
 .tab-slot {
   width: 18px;
   height: 18px;
@@ -2657,9 +2679,11 @@ body.is-vault-rail-dragging * {
   font-weight: 400;
   color: var(--text-muted);
   white-space: nowrap;
+  user-select: none;
   transition:
     color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
+    background-color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
 }
 
 .editor-view-btn:hover {
@@ -2671,6 +2695,60 @@ body.is-vault-rail-dragging * {
   background: var(--bg-canvas);
   font-weight: 500;
   box-shadow: 0 0 0 1px var(--border-subtle);
+}
+
+.editor-view-btn.is-dragging {
+  opacity: 0.45;
+}
+
+body.is-view-dragging,
+body.is-view-dragging * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+
+.view-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 400;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.16),
+    0 1px 4px rgba(0, 0, 0, 0.1);
+  font-size: 11.5px;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.96;
+  will-change: transform;
+}
+
+.view-drag-ghost-doc {
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-drag-ghost-sep {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.view-drag-ghost-view {
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .empty-slides {

@@ -68,6 +68,20 @@ export interface TabDragPayload {
   tabId: string;
 }
 
+export interface ViewDragPayload {
+  sourcePaneId: string;
+  sourceTabId: string;
+  docId: string;
+  editorId: string;
+  editorLabel: string;
+  docName: string;
+}
+
+export interface HorizontalRange {
+  left: number;
+  right: number;
+}
+
 export type TabDropTarget =
   | { kind: "tabbar"; paneId: string; insertIndex: number }
   | { kind: "pane"; paneId: string; position: DropPosition }
@@ -163,6 +177,41 @@ export function countDocTabRefs(
     }
   }
   return count;
+}
+
+/**
+ * Returns docIds that are open in multiple distinct views across the workspace
+ * or in multiple tabs within the same pane, so the TabBar can display subtle
+ * view badges only where disambiguation is helpful.
+ */
+export function getMultiViewDocIds(
+  state: EditorLayoutState,
+): ReadonlySet<string> {
+  const editorsByDoc = new Map<string, Set<string>>();
+  const result = new Set<string>();
+
+  for (const pane of Object.values(state.panes)) {
+    const seenInPane = new Set<string>();
+    for (const tab of pane.tabs) {
+      const docId = tab.target.docId;
+      if (seenInPane.has(docId)) {
+        result.add(docId);
+      } else {
+        seenInPane.add(docId);
+      }
+      let editors = editorsByDoc.get(docId);
+      if (!editors) {
+        editors = new Set<string>();
+        editorsByDoc.set(docId, editors);
+      }
+      editors.add(tab.editorId);
+      if (editors.size > 1) {
+        result.add(docId);
+      }
+    }
+  }
+
+  return result;
 }
 
 function normalizeNode(
@@ -628,6 +677,143 @@ export function canDropTabOnRoot(
   const paneCount = Object.keys(state.panes).length;
   if (paneCount <= 1 && sourcePane.tabs.length <= 1) return false;
   return true;
+}
+
+/**
+ * Checks whether dropping a dragged view switcher item onto a pane position
+ * is meaningful. Splitting (left/right/top/bottom) is always valid even on a
+ * single-tab pane because a view drag spawns a new tab rather than moving the
+ * source tab out. Dropping on center is valid unless the exact same
+ * `(docId, editorId)` is already the active non-preview tab of `targetPaneId`.
+ */
+export function canDropViewOnPane(
+  state: EditorLayoutState,
+  docId: string,
+  editorId: string,
+  targetPaneId: string,
+  position: DropPosition,
+): boolean {
+  const pane = state.panes[targetPaneId];
+  if (!pane) return false;
+  if (position !== "center") return true;
+  const active = pane.tabs.find((t) => t.id === pane.activeTabId);
+  if (
+    active &&
+    active.target.docId === docId &&
+    active.editorId === editorId &&
+    !active.preview
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true if dropping a dragged view switcher item onto `targetPaneId`'s
+ * TabBar at `insertIndex` would have no visible effect (identical `(docId, editorId)`
+ * is already pinned & active at an adjacent slot).
+ */
+export function isNoOpViewTabBarDrop(
+  state: EditorLayoutState,
+  docId: string,
+  editorId: string,
+  targetPaneId: string,
+  insertIndex: number,
+): boolean {
+  const pane = state.panes[targetPaneId];
+  if (!pane) return true;
+  const existingIdx = pane.tabs.findIndex(
+    (t) => t.target.docId === docId && t.editorId === editorId,
+  );
+  if (existingIdx === -1) return false;
+  const existing = pane.tabs[existingIdx];
+  if (existing.preview || pane.activeTabId !== existing.id) return false;
+  return insertIndex === existingIdx || insertIndex === existingIdx + 1;
+}
+
+/**
+ * Opens a new tab in `targetPaneId` (optionally at `insertIndex`) without
+ * altering other view tabs of the same document. If an identical
+ * `(docId, editorId)` tab already exists in `targetPaneId`, pins it,
+ * optionally reorders it to `insertIndex`, and activates it.
+ */
+export function openNewTabInPane(
+  state: EditorLayoutState,
+  targetPaneId: string,
+  newTab: TabInstance,
+  insertIndex?: number,
+): { state: EditorLayoutState; tabId: string; reusedExisting: boolean } {
+  const targetPane = state.panes[targetPaneId];
+  if (!targetPane) {
+    return { state, tabId: newTab.id, reusedExisting: false };
+  }
+
+  const duplicateIdx = targetPane.tabs.findIndex(
+    (t) =>
+      t.target.docId === newTab.target.docId && t.editorId === newTab.editorId,
+  );
+
+  const focused = focusPane(state, targetPaneId);
+
+  if (duplicateIdx !== -1) {
+    const existing = targetPane.tabs[duplicateIdx];
+    const pinnedExisting = existing.preview
+      ? { ...existing, preview: false }
+      : existing;
+    const nextTabs = targetPane.tabs.map((t, idx) =>
+      idx === duplicateIdx ? pinnedExisting : t,
+    );
+    if (insertIndex !== undefined) {
+      const adjusted =
+        insertIndex > duplicateIdx ? insertIndex - 1 : insertIndex;
+      const bounded = Math.max(0, Math.min(adjusted, nextTabs.length - 1));
+      if (bounded !== duplicateIdx) {
+        const [item] = nextTabs.splice(duplicateIdx, 1);
+        nextTabs.splice(bounded, 0, item);
+      }
+    }
+    return {
+      state: {
+        ...focused,
+        panes: {
+          ...focused.panes,
+          [targetPaneId]: {
+            ...targetPane,
+            tabs: nextTabs,
+            activeTabId: pinnedExisting.id,
+          },
+        },
+      },
+      tabId: pinnedExisting.id,
+      reusedExisting: true,
+    };
+  }
+
+  const pinnedNew: TabInstance = newTab.preview
+    ? { ...newTab, preview: false }
+    : newTab;
+  const bounded =
+    insertIndex === undefined
+      ? targetPane.tabs.length
+      : Math.max(0, Math.min(insertIndex, targetPane.tabs.length));
+  const nextTabs = [...targetPane.tabs];
+  nextTabs.splice(bounded, 0, pinnedNew);
+
+  return {
+    state: {
+      ...focused,
+      panes: {
+        ...focused.panes,
+        [targetPaneId]: {
+          ...targetPane,
+          tabs: nextTabs,
+          activeTabId: pinnedNew.id,
+        },
+      },
+    },
+    tabId: pinnedNew.id,
+    reusedExisting: false,
+  };
 }
 
 /**
@@ -1124,4 +1310,20 @@ export function hitTestPaneDropZone(
     return dLeft <= dRight ? "left" : "right";
   }
   return dTop <= dBottom ? "top" : "bottom";
+}
+
+/**
+ * Given a pointer X coordinate and the ordered horizontal bounding ranges of
+ * tab items inside a TabBar, returns the insertion index in `[0..tabRanges.length]`.
+ */
+export function hitTestTabBarInsertIndex(
+  clientX: number,
+  tabRanges: readonly HorizontalRange[],
+): number {
+  for (let i = 0; i < tabRanges.length; i++) {
+    const range = tabRanges[i];
+    const mid = (range.left + range.right) / 2;
+    if (clientX < mid) return i;
+  }
+  return tabRanges.length;
 }

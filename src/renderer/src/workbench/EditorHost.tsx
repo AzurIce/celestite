@@ -1,5 +1,5 @@
 import { SlidesControl } from "./SlidesControl";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import type { ActiveEditorSnapshot } from "@shared/orca";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import { hasRemoteVaultSupport, transportCapabilities } from "../transport";
@@ -11,6 +11,7 @@ import type {
   EditorProviderDefinition,
   TabInstance,
 } from "./types";
+import { createViewDragController } from "./viewDrag";
 
 interface EditorHostProps {
   paneId: string;
@@ -27,6 +28,9 @@ interface ActiveEditorMount {
 }
 
 export function EditorHost(props: EditorHostProps) {
+  const viewDrag = createViewDragController(props.tabs);
+  onSettled(() => () => viewDrag.dispose());
+
   const activeMount = createMemo<ActiveEditorMount | null>(
     () => {
       const tab = props.tabs.getPaneActiveTab(props.paneId);
@@ -86,7 +90,7 @@ export function EditorHost(props: EditorHostProps) {
   };
 
   return (
-    <main class="editor-pane">
+    <main class="editor-pane" data-editor-pane-id={props.paneId}>
       <Show
         when={activeMount()}
         keyed
@@ -235,6 +239,7 @@ export function EditorHost(props: EditorHostProps) {
                 <Show when={availableEditors().length > 1}>
                   <div
                     class="editor-view-switcher"
+                    data-view-switcher-pane-id={props.paneId}
                     role="tablist"
                     aria-label="Editor views"
                   >
@@ -243,20 +248,55 @@ export function EditorHost(props: EditorHostProps) {
                         const isActive = () =>
                           props.tabs.getPaneActiveTab(props.paneId)
                             ?.editorId === editor.id;
+                        const isDragging = () => {
+                          const dragged = props.tabs.draggingView();
+                          return (
+                            dragged?.sourcePaneId === props.paneId &&
+                            dragged?.sourceTabId === mount.tab.id &&
+                            dragged?.editorId === editor.id
+                          );
+                        };
                         return (
                           <button
                             type="button"
                             role="tab"
                             aria-selected={isActive() ? "true" : "false"}
+                            draggable={false}
+                            data-editor-id={editor.id}
                             class={{
                               "editor-view-btn": true,
                               "is-active": isActive(),
+                              "is-dragging": isDragging(),
                             }}
                             title={withShortcutHint(
-                              `Switch to ${editor.label}`,
+                              `Switch to ${editor.label} (drag to open in new tab or split)`,
                               props.workspace.settings().shortcuts
                                 .switchEditorView,
                             )}
+                            onDragStart={(e) => e.preventDefault()}
+                            onPointerDown={(e) => {
+                              const doc = props.workspace.getDocument(
+                                mount.tab.target.docId,
+                              );
+                              if (!doc) return;
+                              const switcherEl = (
+                                e.currentTarget as HTMLElement
+                              ).closest(
+                                ".editor-view-switcher",
+                              ) as HTMLElement | null;
+                              viewDrag.begin(
+                                e,
+                                {
+                                  sourcePaneId: props.paneId,
+                                  sourceTabId: mount.tab.id,
+                                  docId: doc.id,
+                                  editorId: editor.id,
+                                  editorLabel: editor.label,
+                                  docName: doc.name,
+                                },
+                                switcherEl,
+                              );
+                            }}
                             onClick={() =>
                               props.tabs.switchTabEditor(
                                 mount.tab.id,

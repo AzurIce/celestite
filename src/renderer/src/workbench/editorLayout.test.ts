@@ -2,15 +2,20 @@ import { describe, expect, test } from "bun:test";
 import {
   activateTabInPane,
   canDropTabOnPane,
+  canDropViewOnPane,
   closeTabsInLayout,
   computeLayoutGeometry,
   countDocTabRefs,
   createInitialEditorLayout,
   equalizeSplit,
   focusPane,
+  getMultiViewDocIds,
   hitTestPaneDropZone,
+  hitTestTabBarInsertIndex,
+  isNoOpViewTabBarDrop,
   moveTabInLayout,
   normalizeEditorLayout,
+  openNewTabInPane,
   resizeSplitPair,
   splitPaneWithDuplicateTab,
   splitPaneWithNewTab,
@@ -389,5 +394,164 @@ describe("editorLayout tree invariants and operations", () => {
     expect(next.root).toEqual({ type: "pane", paneId: "pane-1" });
     expect(next.panes["pane-1"].tabs.map((t) => t.id)).toEqual(["t1"]);
     expect(activateTabInPane(next, "pane-1", "t1").activePaneId).toBe("pane-1");
+  });
+
+  test("openNewTabInPane opens a distinct view of the same doc at insertIndex without mutating existing tabs", () => {
+    const initial = stateWithTabs([
+      makeTab("t1", "d1", "notist"),
+      makeTab("t2", "d2", "notist"),
+    ]);
+
+    const insertedEnd = openNewTabInPane(
+      initial,
+      "pane-1",
+      makeTab("t3", "d1", "notist-ir"),
+    );
+    expect(insertedEnd.reusedExisting).toBe(false);
+    expect(
+      insertedEnd.state.panes["pane-1"].tabs.map((t) => [
+        t.id,
+        t.target.docId,
+        t.editorId,
+      ]),
+    ).toEqual([
+      ["t1", "d1", "notist"],
+      ["t2", "d2", "notist"],
+      ["t3", "d1", "notist-ir"],
+    ]);
+    expect(insertedEnd.state.panes["pane-1"].activeTabId).toBe("t3");
+
+    // Insert a third view at index 0
+    const insertedStart = openNewTabInPane(
+      insertedEnd.state,
+      "pane-1",
+      makeTab("t4", "d1", "plain-text"),
+      0,
+    );
+    expect(insertedStart.reusedExisting).toBe(false);
+    expect(
+      insertedStart.state.panes["pane-1"].tabs.map((t) => [t.id, t.editorId]),
+    ).toEqual([
+      ["t4", "plain-text"],
+      ["t1", "notist"],
+      ["t2", "notist"],
+      ["t3", "notist-ir"],
+    ]);
+    expect(insertedStart.state.panes["pane-1"].activeTabId).toBe("t4");
+
+    // Re-opening an identical (docId, editorId) reuses and optionally moves it without touching other views
+    const reused = openNewTabInPane(
+      insertedStart.state,
+      "pane-1",
+      makeTab("t5", "d1", "notist-ir"),
+      1,
+    );
+    expect(reused.reusedExisting).toBe(true);
+    expect(reused.tabId).toBe("t3");
+    expect(
+      reused.state.panes["pane-1"].tabs.map((t) => [t.id, t.editorId]),
+    ).toEqual([
+      ["t4", "plain-text"],
+      ["t3", "notist-ir"],
+      ["t1", "notist"],
+      ["t2", "notist"],
+    ]);
+    expect(reused.state.panes["pane-1"].activeTabId).toBe("t3");
+  });
+
+  test("canDropViewOnPane allows self-splitting single-tab panes and guards redundant center drops", () => {
+    const single = stateWithTabs([makeTab("t1", "d1", "notist", false)]);
+
+    // Splitting a single-tab pane is allowed for both active and inactive views
+    expect(canDropViewOnPane(single, "d1", "notist", "pane-1", "right")).toBe(
+      true,
+    );
+    expect(
+      canDropViewOnPane(single, "d1", "plain-text", "pane-1", "bottom"),
+    ).toBe(true);
+
+    // Center drop is blocked only when identical (docId, editorId) is already active & pinned
+    expect(canDropViewOnPane(single, "d1", "notist", "pane-1", "center")).toBe(
+      false,
+    );
+    expect(
+      canDropViewOnPane(single, "d1", "notist-ir", "pane-1", "center"),
+    ).toBe(true);
+
+    // Preview active tab can still be pinned/activated via center drop
+    const previewSingle = stateWithTabs([makeTab("t1", "d1", "notist", true)]);
+    expect(
+      canDropViewOnPane(previewSingle, "d1", "notist", "pane-1", "center"),
+    ).toBe(true);
+  });
+
+  test("isNoOpViewTabBarDrop and hitTestTabBarInsertIndex handle insertion slots accurately", () => {
+    const state = stateWithTabs([
+      makeTab("t1", "d1", "notist"),
+      makeTab("t2", "d2", "notist"),
+    ]);
+
+    // Same active (d1, notist) at adjacent slots 0/1 is a no-op, but moving after t2 (index 2) is not
+    expect(isNoOpViewTabBarDrop(state, "d1", "notist", "pane-1", 0)).toBe(true);
+    expect(isNoOpViewTabBarDrop(state, "d1", "notist", "pane-1", 1)).toBe(true);
+    expect(isNoOpViewTabBarDrop(state, "d1", "notist", "pane-1", 2)).toBe(
+      false,
+    );
+
+    // Different view of d1 is never a no-op at any slot
+    expect(isNoOpViewTabBarDrop(state, "d1", "notist-ir", "pane-1", 0)).toBe(
+      false,
+    );
+    expect(isNoOpViewTabBarDrop(state, "d1", "notist-ir", "pane-1", 1)).toBe(
+      false,
+    );
+
+    // Horizontal hit testing across tab midpoints
+    const ranges = [
+      { left: 0, right: 100 },
+      { left: 100, right: 200 },
+      { left: 200, right: 300 },
+    ];
+    expect(hitTestTabBarInsertIndex(10, ranges)).toBe(0);
+    expect(hitTestTabBarInsertIndex(50, ranges)).toBe(1);
+    expect(hitTestTabBarInsertIndex(149, ranges)).toBe(1);
+    expect(hitTestTabBarInsertIndex(151, ranges)).toBe(2);
+    expect(hitTestTabBarInsertIndex(290, ranges)).toBe(3);
+    expect(hitTestTabBarInsertIndex(420, ranges)).toBe(3);
+    expect(hitTestTabBarInsertIndex(20, [])).toBe(0);
+  });
+
+  test("getMultiViewDocIds flags only documents with multiple views or multiple tabs in a pane", () => {
+    const ids = makeIds();
+    const single = stateWithTabs([makeTab("t1", "d1", "notist")]);
+    expect(getMultiViewDocIds(single).size).toBe(0);
+
+    // Same doc in two panes with same view -> no disambiguation needed
+    const sameViewSplit = splitPaneWithDuplicateTab(
+      single,
+      "pane-1",
+      "t1",
+      "right",
+      ids,
+    )!.state;
+    expect(getMultiViewDocIds(sameViewSplit).size).toBe(0);
+
+    // Same doc in two panes with different views -> flagged
+    const diffViewSplit = splitPaneWithNewTab(
+      single,
+      "pane-1",
+      "right",
+      makeTab("t2", "d1", "plain-text"),
+      ids,
+    );
+    expect(getMultiViewDocIds(diffViewSplit).has("d1")).toBe(true);
+
+    // Same doc in same pane with two views -> flagged
+    const samePaneMulti = openNewTabInPane(
+      single,
+      "pane-1",
+      makeTab("t2", "d1", "notist-ir"),
+    ).state;
+    expect(getMultiViewDocIds(samePaneMulti).has("d1")).toBe(true);
   });
 });

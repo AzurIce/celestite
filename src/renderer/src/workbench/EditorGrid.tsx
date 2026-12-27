@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { Portal } from "@solidjs/web";
 import type { ActiveEditorSnapshot } from "@shared/orca";
 import type { WorkspaceState } from "../store/workspace";
 import { EditorHost } from "./EditorHost";
@@ -100,6 +101,25 @@ export function EditorGrid(props: EditorGridProps) {
     props.tabs.isDraggingAnything() &&
     props.tabs.isMultiPane() &&
     props.tabs.canDropOnRoot();
+
+  const viewDragGhost = createMemo(() => {
+    const payload = props.tabs.draggingView();
+    const pos = props.tabs.viewDragPos();
+    if (!payload || !pos) return null;
+    const maxX =
+      typeof window !== "undefined"
+        ? Math.max(8, window.innerWidth - 220)
+        : pos.x + 12;
+    const maxY =
+      typeof window !== "undefined"
+        ? Math.max(8, window.innerHeight - 36)
+        : pos.y + 12;
+    return {
+      payload,
+      x: Math.min(pos.x + 12, maxX),
+      y: Math.min(pos.y + 12, maxY),
+    };
+  });
 
   const activeRootDrop = (): RootDropPosition | null => {
     const target = props.tabs.dropTarget();
@@ -260,6 +280,7 @@ export function EditorGrid(props: EditorGridProps) {
                 "root-drop-edge": true,
                 [`is-${pos}`]: true,
               }}
+              data-root-drop-position={pos}
               onDragOver={(e) => {
                 if (!showRootDropZones()) return;
                 e.preventDefault();
@@ -295,6 +316,27 @@ export function EditorGrid(props: EditorGridProps) {
               [`is-${pos()}`]: true,
             }}
           />
+        )}
+      </Show>
+
+      <Show when={viewDragGhost()}>
+        {(ghost) => (
+          <Portal>
+            <div
+              class="view-drag-ghost"
+              style={{
+                transform: `translate3d(${ghost().x}px, ${ghost().y}px, 0)`,
+              }}
+            >
+              <span class="view-drag-ghost-doc">{ghost().payload.docName}</span>
+              <span class="view-drag-ghost-sep" aria-hidden="true">
+                ·
+              </span>
+              <span class="view-drag-ghost-view">
+                {ghost().payload.editorLabel}
+              </span>
+            </div>
+          </Portal>
         )}
       </Show>
     </div>

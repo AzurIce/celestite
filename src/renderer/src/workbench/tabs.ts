@@ -17,14 +17,17 @@ import {
   activateTabInPane,
   canDropTabOnPane,
   canDropTabOnRoot,
+  canDropViewOnPane,
   closeTabsInLayout,
   countDocTabRefs,
   createInitialEditorLayout,
   equalizeSplit,
   findPaneForTab,
   focusPane as focusPaneInLayout,
+  getMultiViewDocIds,
   moveTabInLayout,
   normalizeEditorLayout,
+  openNewTabInPane,
   resizeSplitPair,
   splitPaneWithDuplicateTab,
   splitPaneWithNewTab,
@@ -39,6 +42,7 @@ import {
   type LayoutNode,
   type TabDragPayload,
   type TabDropTarget,
+  type ViewDragPayload,
 } from "./editorLayout";
 import type {
   EditorLocationTarget,
@@ -113,6 +117,13 @@ export function createTabManager(
   const [draggingFileDocId, setDraggingFileDocId] = createSignal<string | null>(
     null,
   );
+  const [draggingView, setDraggingView] = createSignal<ViewDragPayload | null>(
+    null,
+  );
+  const [viewDragPos, setViewDragPos] = createSignal<{
+    x: number;
+    y: number;
+  } | null>(null);
   const [dropTarget, setDropTarget] = createSignal<TabDropTarget | null>(null);
 
   const saveHandlersByTab = new Map<string, () => void>();
@@ -212,8 +223,18 @@ export function createTabManager(
   });
 
   const isDraggingAnything = createMemo(
-    () => draggingTab() !== null || draggingFileDocId() !== null,
+    () =>
+      draggingTab() !== null ||
+      draggingFileDocId() !== null ||
+      draggingView() !== null,
   );
+
+  const multiViewDocIds = createMemo<ReadonlySet<string>>(() =>
+    getMultiViewDocIds(layoutState()),
+  );
+
+  const getProviderLabel = (editorId: string): string | undefined =>
+    resolver.getProvider(editorId)?.label;
 
   const getAvailableEditors = (doc: NoteDocument) =>
     resolver.getAvailableEditors(doc);
@@ -337,11 +358,16 @@ export function createTabManager(
     if (!targetPane) return;
 
     // Deduplicate within the target pane (allows opening the same file across different panes)
+    const activeInPane = targetPane.tabs.find(
+      (t) => t.id === targetPane.activeTabId,
+    );
     const existing = preferredEditorId
       ? (targetPane.tabs.find(
           (t) => t.target.docId === docId && t.editorId === preferredEditorId,
         ) ?? targetPane.tabs.find((t) => t.target.docId === docId))
-      : targetPane.tabs.find((t) => t.target.docId === docId);
+      : activeInPane?.target.docId === docId
+        ? activeInPane
+        : targetPane.tabs.find((t) => t.target.docId === docId);
 
     if (existing) {
       if (
@@ -821,6 +847,8 @@ export function createTabManager(
   // Drag & drop actions
   const startDragTab = (sourcePaneId: string, tabId: string) => {
     setDraggingFileDocId(null);
+    setDraggingView(null);
+    setViewDragPos(null);
     setDraggingTab({ sourcePaneId, tabId });
     setDropTarget(null);
   };
@@ -832,6 +860,8 @@ export function createTabManager(
 
   const startDragFile = (docId: string) => {
     setDraggingTab(null);
+    setDraggingView(null);
+    setViewDragPos(null);
     setDraggingFileDocId(docId);
     setDropTarget(null);
   };
@@ -841,9 +871,32 @@ export function createTabManager(
     setDropTarget(null);
   };
 
+  const startDragView = (
+    payload: ViewDragPayload,
+    pos?: { x: number; y: number },
+  ) => {
+    setDraggingTab(null);
+    setDraggingFileDocId(null);
+    setDraggingView(payload);
+    setViewDragPos(pos ?? null);
+    setDropTarget(null);
+  };
+
+  const updateViewDragPos = (pos: { x: number; y: number }) => {
+    setViewDragPos(pos);
+  };
+
+  const endDragView = () => {
+    setDraggingView(null);
+    setViewDragPos(null);
+    setDropTarget(null);
+  };
+
   const endAllDrags = () => {
     setDraggingTab(null);
     setDraggingFileDocId(null);
+    setDraggingView(null);
+    setViewDragPos(null);
     setDropTarget(null);
   };
 
@@ -860,6 +913,16 @@ export function createTabManager(
         position,
       );
     }
+    const draggedView = draggingView();
+    if (draggedView) {
+      return canDropViewOnPane(
+        layoutState(),
+        draggedView.docId,
+        draggedView.editorId,
+        targetPaneId,
+        position,
+      );
+    }
     if (draggingFileDocId()) {
       return Boolean(layoutState().panes[targetPaneId]);
     }
@@ -871,8 +934,11 @@ export function createTabManager(
     if (draggedTab) {
       return canDropTabOnRoot(layoutState(), draggedTab.sourcePaneId);
     }
+    if (draggingView()) {
+      return Object.keys(layoutState().panes).length > 1;
+    }
     if (draggingFileDocId()) {
-      return isMultiPane();
+      return Object.keys(layoutState().panes).length > 1;
     }
     return false;
   };
@@ -929,6 +995,48 @@ export function createTabManager(
         setLayoutState(nextState);
         if (!stillExists) {
           cleanupClosedTabResources([draggedTab.tabId]);
+        }
+      }
+      endAllDrags();
+      return;
+    }
+
+    const draggedView = draggingView();
+    if (draggedView) {
+      const doc = workspace.getDocument(draggedView.docId);
+      const provider = resolver.getProvider(draggedView.editorId);
+      if (doc && provider && resolver.canOpenWith(provider.id, doc)) {
+        ensureLoadedForProvider(doc.id, provider.id);
+        const newTab: TabInstance = {
+          id: idGen.nextTabId(),
+          editorId: provider.id,
+          target: { kind: "file", docId: doc.id },
+          preview: false,
+        };
+        if (
+          target.kind === "tabbar" ||
+          (target.kind === "pane" && target.position === "center")
+        ) {
+          const insertIndex =
+            target.kind === "tabbar" ? target.insertIndex : undefined;
+          setLayoutState(
+            (prev) =>
+              openNewTabInPane(prev, target.paneId, newTab, insertIndex).state,
+          );
+        } else if (target.kind === "pane") {
+          setLayoutState((prev) =>
+            splitPaneWithNewTab(
+              prev,
+              target.paneId,
+              target.position as Exclude<DropPosition, "center">,
+              newTab,
+              idGen,
+            ),
+          );
+        } else if (target.kind === "root") {
+          setLayoutState((prev) =>
+            splitRootWithNewTab(prev, target.position, newTab, idGen),
+          );
         }
       }
       endAllDrags();
@@ -1313,6 +1421,8 @@ export function createTabManager(
     setStatusItems,
     setTabStatusItems,
     getAvailableEditors,
+    getProviderLabel,
+    multiViewDocIds,
     findTabById,
     // Tab lifecycle
     activateTab,
@@ -1342,6 +1452,8 @@ export function createTabManager(
     resetSplitSizes,
     draggingTab,
     draggingFileDocId,
+    draggingView,
+    viewDragPos,
     isDraggingAnything,
     dropTarget,
     setDropTarget,
@@ -1349,6 +1461,9 @@ export function createTabManager(
     endDragTab,
     startDragFile,
     endDragFile,
+    startDragView,
+    updateViewDragPos,
+    endDragView,
     endAllDrags,
     canDropOnPane,
     canDropOnRoot,

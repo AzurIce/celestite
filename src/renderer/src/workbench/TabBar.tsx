@@ -266,6 +266,7 @@ export function TabBar(props: TabBarProps) {
         "is-top-edge": props.isTopEdge,
         "is-pane-active": isPaneActive(),
       }}
+      data-tabbar-pane-id={props.paneId}
       role="tablist"
       aria-label="Open tabs"
     >
@@ -288,124 +289,147 @@ export function TabBar(props: TabBarProps) {
             const dropAfter = () =>
               index() === paneTabs().length - 1 &&
               activeDropInsertIndex() === paneTabs().length;
+            const viewLabel = () => props.tabs.getProviderLabel(tab.editorId);
+            const showViewBadge = () =>
+              Boolean(
+                viewLabel() &&
+                props.tabs.multiViewDocIds().has(tab.target.docId),
+              );
 
             return (
               <Show when={doc()}>
-                {(d) => (
-                  <div
-                    role="tab"
-                    tabindex={isActive() ? 0 : -1}
-                    aria-selected={isActive() ? "true" : "false"}
-                    draggable="true"
-                    class={{
-                      "tab-item": true,
-                      "is-active": isActive(),
-                      "is-dirty": dirty(),
-                      "is-deleted": Boolean(d().deletedOnDisk),
-                      "is-preview": tab.preview,
-                      "is-dragging": isDragging(),
-                      "is-drop-before": dropBefore(),
-                      "is-drop-after": dropAfter(),
-                    }}
-                    title={
-                      d().deletedOnDisk
-                        ? `${getDocPath(d())} (deleted on disk)`
-                        : undefined
+                {(d) => {
+                  const tabTooltip = () => {
+                    const label = showViewBadge() ? viewLabel() : undefined;
+                    if (d().deletedOnDisk) {
+                      return label
+                        ? `${getDocPath(d())} · ${label} (deleted on disk)`
+                        : `${getDocPath(d())} (deleted on disk)`;
                     }
-                    onClick={() => props.tabs.activateTab(tab.id, props.paneId)}
-                    onDblClick={() => props.tabs.pinTab(tab.id)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      props.tabs.focusPane(props.paneId);
-                      setMenu({ x: e.clientX, y: e.clientY, tabId: tab.id });
-                    }}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) {
+                    return label ? `${getDocPath(d())} · ${label}` : undefined;
+                  };
+
+                  return (
+                    <div
+                      role="tab"
+                      tabindex={isActive() ? 0 : -1}
+                      aria-selected={isActive() ? "true" : "false"}
+                      draggable="true"
+                      data-editor-id={tab.editorId}
+                      class={{
+                        "tab-item": true,
+                        "is-active": isActive(),
+                        "is-dirty": dirty(),
+                        "is-deleted": Boolean(d().deletedOnDisk),
+                        "is-preview": tab.preview,
+                        "is-dragging": isDragging(),
+                        "is-drop-before": dropBefore(),
+                        "is-drop-after": dropAfter(),
+                        "has-view-badge": showViewBadge(),
+                      }}
+                      title={tabTooltip()}
+                      onClick={() =>
+                        props.tabs.activateTab(tab.id, props.paneId)
+                      }
+                      onDblClick={() => props.tabs.pinTab(tab.id)}
+                      onContextMenu={(e) => {
                         e.preventDefault();
-                        props.onRequestCloseTabs([tab.id], () =>
-                          props.tabs.closeTab(tab.id),
-                        );
-                      }
-                    }}
-                    onDragStart={(e) => {
-                      const targetEl = e.target as HTMLElement | null;
-                      if (targetEl?.closest(".tab-close")) {
-                        e.preventDefault();
-                        return;
-                      }
-                      e.stopPropagation();
-                      // Only set custom MIME — never text/plain so CodeMirror won't accept it as text drop
-                      e.dataTransfer?.setData(
-                        TAB_DRAG_MIME,
-                        JSON.stringify({
-                          sourcePaneId: props.paneId,
-                          tabId: tab.id,
-                        }),
-                      );
-                      if (e.dataTransfer) {
-                        e.dataTransfer.effectAllowed = "move";
-                      }
-                      props.tabs.startDragTab(props.paneId, tab.id);
-                    }}
-                    onDragOver={(e) => {
-                      if (!props.tabs.isDraggingAnything()) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                      updateEdgeScroll(e.clientX);
-                      const rect = (
-                        e.currentTarget as HTMLElement
-                      ).getBoundingClientRect();
-                      const isLeftHalf = e.clientX < rect.left + rect.width / 2;
-                      setTabBarDropTarget(isLeftHalf ? index() : index() + 1);
-                    }}
-                    onDrop={(e) => {
-                      if (!props.tabs.isDraggingAnything()) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      stopEdgeScroll();
-                      const rect = (
-                        e.currentTarget as HTMLElement
-                      ).getBoundingClientRect();
-                      const isLeftHalf = e.clientX < rect.left + rect.width / 2;
-                      props.tabs.commitDrop({
-                        kind: "tabbar",
-                        paneId: props.paneId,
-                        insertIndex: isLeftHalf ? index() : index() + 1,
-                      });
-                    }}
-                    onDragEnd={() => {
-                      stopEdgeScroll();
-                      props.tabs.endAllDrags();
-                    }}
-                  >
-                    <span class="tab-title">{d().name}</span>
-                    <span class="tab-slot">
-                      <Show when={dirty()}>
-                        <span class="tab-dirty-dot" />
-                      </Show>
-                      <button
-                        type="button"
-                        class="tab-close"
-                        draggable="false"
-                        title={withShortcutHint(
-                          "Close tab",
-                          props.workspace.settings().shortcuts.closeTab,
-                        )}
-                        aria-label={`Close ${d().name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
+                        e.stopPropagation();
+                        props.tabs.focusPane(props.paneId);
+                        setMenu({ x: e.clientX, y: e.clientY, tabId: tab.id });
+                      }}
+                      onMouseDown={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
                           props.onRequestCloseTabs([tab.id], () =>
                             props.tabs.closeTab(tab.id),
                           );
-                        }}
-                      >
-                        <CloseIcon />
-                      </button>
-                    </span>
-                  </div>
-                )}
+                        }
+                      }}
+                      onDragStart={(e) => {
+                        const targetEl = e.target as HTMLElement | null;
+                        if (targetEl?.closest(".tab-close")) {
+                          e.preventDefault();
+                          return;
+                        }
+                        e.stopPropagation();
+                        // Only set custom MIME — never text/plain so CodeMirror won't accept it as text drop
+                        e.dataTransfer?.setData(
+                          TAB_DRAG_MIME,
+                          JSON.stringify({
+                            sourcePaneId: props.paneId,
+                            tabId: tab.id,
+                          }),
+                        );
+                        if (e.dataTransfer) {
+                          e.dataTransfer.effectAllowed = "move";
+                        }
+                        props.tabs.startDragTab(props.paneId, tab.id);
+                      }}
+                      onDragOver={(e) => {
+                        if (!props.tabs.isDraggingAnything()) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                        updateEdgeScroll(e.clientX);
+                        const rect = (
+                          e.currentTarget as HTMLElement
+                        ).getBoundingClientRect();
+                        const isLeftHalf =
+                          e.clientX < rect.left + rect.width / 2;
+                        setTabBarDropTarget(isLeftHalf ? index() : index() + 1);
+                      }}
+                      onDrop={(e) => {
+                        if (!props.tabs.isDraggingAnything()) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        stopEdgeScroll();
+                        const rect = (
+                          e.currentTarget as HTMLElement
+                        ).getBoundingClientRect();
+                        const isLeftHalf =
+                          e.clientX < rect.left + rect.width / 2;
+                        props.tabs.commitDrop({
+                          kind: "tabbar",
+                          paneId: props.paneId,
+                          insertIndex: isLeftHalf ? index() : index() + 1,
+                        });
+                      }}
+                      onDragEnd={() => {
+                        stopEdgeScroll();
+                        props.tabs.endAllDrags();
+                      }}
+                    >
+                      <span class="tab-title">{d().name}</span>
+                      <Show when={showViewBadge()}>
+                        <span class="tab-view-badge">{viewLabel()}</span>
+                      </Show>
+                      <span class="tab-slot">
+                        <Show when={dirty()}>
+                          <span class="tab-dirty-dot" />
+                        </Show>
+                        <button
+                          type="button"
+                          class="tab-close"
+                          draggable="false"
+                          title={withShortcutHint(
+                            "Close tab",
+                            props.workspace.settings().shortcuts.closeTab,
+                          )}
+                          aria-label={`Close ${d().name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onRequestCloseTabs([tab.id], () =>
+                              props.tabs.closeTab(tab.id),
+                            );
+                          }}
+                        >
+                          <CloseIcon />
+                        </button>
+                      </span>
+                    </div>
+                  );
+                }}
               </Show>
             );
           }}
