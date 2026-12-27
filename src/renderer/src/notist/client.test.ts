@@ -125,6 +125,28 @@ describe("Notist component candidate resolution", () => {
     ).toBe(false);
   });
 
+  test("filters out package-spec IDs, URI schemes, and traversal paths from scriptCandidates", () => {
+    const candidates = buildNotistComponentCandidates(
+      {
+        tag: "notist-demo-helper",
+        modulePath: "path+/abs/dir/pkg#lib.not",
+        name: "Helper",
+        entryPath: null,
+        scriptCandidates: [
+          "path+/abs/dir/Helper.js",
+          "path+/abs/dir/Helper/index.js",
+          "git+https://example.com/pkg/Helper.js",
+          "pkg:demo/Helper.js",
+          "../outside/Helper.js",
+          "local/valid/Helper.js",
+        ],
+      },
+      "",
+    );
+
+    expect(candidates).toEqual(["local/valid/Helper.js"]);
+  });
+
   test("classifies Notist dependency paths accurately", () => {
     expect(isNotistDependencyPath("lib.not")).toBe(true);
     expect(isNotistDependencyPath("Notist.toml")).toBe(true);

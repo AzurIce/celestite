@@ -280,6 +280,64 @@ describe("Notist watch refresh triggers for workspace member manifests", () => {
       core.dispose();
     }
   });
+
+  test("watches [[component]] dist directories declared inside in-vault local path dependencies", async () => {
+    const rawRoot = await makeTempDir("celestite-notist-local-dep-dist-");
+    const root = await realpath(rawRoot);
+
+    await mkdir(join(root, "packages/demo-pkg/dist"), { recursive: true });
+    await writeFile(
+      join(root, "Notist.toml"),
+      `[package]\nname = "vault"\n\n[dependencies]\ndemo = { path = "packages/demo-pkg" }\n`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "packages/demo-pkg/Notist.toml"),
+      `[package]\nname = "demo-pkg"\n\n[[component]]\nname = "View"\npath = "dist/view.js"\n`,
+      "utf8",
+    );
+    const bundlePath = join(root, "packages/demo-pkg/dist/view.js");
+    await writeFile(
+      bundlePath,
+      "export const celestiteView = { id: 'v1' };\n",
+      "utf8",
+    );
+
+    const received: WorkspaceChangeEvent[] = [];
+    const core = new WorkspaceCore({
+      enableGit: false,
+      emitter: {
+        onWorkspaceChanged: (event) => {
+          received.push(event);
+        },
+      },
+    });
+
+    try {
+      const snapshot = await core.openWorkspace(root);
+      expect(snapshot).not.toBeNull();
+      await new Promise((r) => setTimeout(r, 120));
+
+      await writeFile(
+        bundlePath,
+        "export const celestiteView = { id: 'v2' };\n",
+        "utf8",
+      );
+
+      const observed = await waitForCondition(() =>
+        received.some((e) =>
+          e.changes.some(
+            (c) =>
+              c.path === "packages/demo-pkg/dist/view.js" &&
+              c.kind === "changed",
+          ),
+        ),
+      );
+      expect(observed).toBe(true);
+    } finally {
+      core.dispose();
+    }
+  });
 });
 
 describe("WorkspaceCore settings sanitization", () => {

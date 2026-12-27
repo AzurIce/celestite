@@ -125,6 +125,17 @@ export function extractNotistLivePreviewCaps(
   };
 }
 
+const INVALID_COMPONENT_CANDIDATE_PREFIX_RE =
+  /^(?:path\+|git\+|registry\+|pkg:|[a-z][a-z0-9+.-]*:)/i;
+
+function isSafeComponentCandidateRelPath(clean: string): boolean {
+  if (!clean) return false;
+  if (INVALID_COMPONENT_CANDIDATE_PREFIX_RE.test(clean)) return false;
+  if (clean.includes("\\") || clean.includes("\0")) return false;
+  const segments = clean.split("/");
+  return !segments.some((seg) => !seg || seg === "." || seg === "..");
+}
+
 export function buildNotistComponentCandidates(
   comp: RequiredComponent,
   componentsDir: string,
@@ -133,8 +144,8 @@ export function buildNotistComponentCandidates(
   const seen = new Set<string>();
   const push = (relPath: string | null | undefined) => {
     if (!relPath) return;
-    const clean = relPath.replace(/^\/+/, "");
-    if (!clean || seen.has(clean)) return;
+    const clean = relPath.trim().replace(/^\/+/, "");
+    if (!isSafeComponentCandidateRelPath(clean) || seen.has(clean)) return;
     seen.add(clean);
     candidates.push(clean);
   };

@@ -100,13 +100,23 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
   };
 
   onSettled(() => {
+    let depTimer: number | null = null;
     const unsubHotReload = notistClient.onHotReload(() => {
       setHotReloadTick((n) => n + 1);
+    });
+    const unsubDepChanged = notistClient.onDependencyChanged(() => {
+      if (depTimer !== null) window.clearTimeout(depTimer);
+      depTimer = window.setTimeout(() => {
+        depTimer = null;
+        setHotReloadTick((n) => n + 1);
+      }, 200);
     });
 
     return () => {
       mountSeq += 1;
+      if (depTimer !== null) window.clearTimeout(depTimer);
       unsubHotReload();
+      unsubDepChanged();
       disposeMountedView();
       props.ctx.setStatusItems([]);
     };
@@ -144,6 +154,8 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
   );
 
   // Update status bar items for the mounted dynamic view.
+  // StatusBar already renders the active provider's `label`, so show a concise
+  // package-view indicator (with hot-reload revision when reloaded) without duplication.
   createEffect(
     () => resolvedView(),
     (view) => {
@@ -155,8 +167,9 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
       props.ctx.setStatusItems([
         {
           id: "notist-pkg-view",
-          label: `${view.definition.title}${revSuffix}`,
+          label: `Package view${revSuffix}`,
           title: [
+            view.definition.title,
             view.definition.description,
             `Component: ${view.componentModulePath}`,
             `View ID: ${view.definition.id}`,

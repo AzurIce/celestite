@@ -661,10 +661,13 @@ export async function collectNotistWatchDirs(
     }
   };
 
+  const visitedManifestPackages = new Set<string>();
+
   const watchManifestPackage = async (
     pkgRealPath: string,
     manifestContent: string,
   ): Promise<ParsedNotistManifest> => {
+    visitedManifestPackages.add(pkgRealPath);
     const parsed = parseNotistManifest(manifestContent);
 
     for (const depPath of parsed.localDepPaths) {
@@ -676,6 +679,22 @@ export async function collectNotistWatchDirs(
       if (resolvedPkg.relDir) {
         addWatchRoot(resolvedPkg.relDir);
         if (!addWatchDir(resolvedPkg.relDir)) break;
+      }
+
+      if (!visitedManifestPackages.has(resolvedPkg.realPath)) {
+        let depManifest: string | null = null;
+        try {
+          depManifest = await readFile(
+            join(resolvedPkg.realPath, "Notist.toml"),
+            "utf8",
+          );
+        } catch {
+          depManifest = null;
+        }
+        if (depManifest) {
+          await watchManifestPackage(resolvedPkg.realPath, depManifest);
+          continue;
+        }
       }
 
       await watchLocalComponentDirs(resolvedPkg.realPath);
