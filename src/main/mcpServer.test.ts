@@ -167,7 +167,8 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
           notist: {
             editorDecor: true,
             evalWidgets: true,
-            renderDocument: true,
+            evalWidgetsIr: true,
+            evaluateDocument: true,
             readVirtualDocument: true,
             inspectDocument: inspectCapEnabled,
           },
@@ -227,12 +228,25 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
           if (method === "textDocument/hover") {
             return { contents: { kind: "markdown", value: "**hover doc**" } };
           }
-          if (method === "notist/renderDocument") {
+          if (method === "notist/evaluateDocument") {
             return {
+              irVersion: 1,
               title: "My Note",
-              headings: [{ level: 1, id: "intro", text: "Intro" }],
-              components: [],
-              html: "<h1>Intro</h1>",
+              ir: {
+                span: { start: 0, end: 7 },
+                kind: "document",
+                body: {
+                  span: { start: 0, end: 7 },
+                  kind: "heading",
+                  level: 1,
+                  title: {
+                    span: { start: 2, end: 7 },
+                    kind: "text",
+                    value: "Intro",
+                  },
+                },
+              },
+              manifest: { components: [] },
               error: null,
               missingImports: [],
               missingData: [],
@@ -560,16 +574,37 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
     const notifiedCards: OrcaNotistCardRecord[] = [];
     const renderRequests: Array<{ uri: string; text: string }> = [];
     let nextRenderResponse: Record<string, unknown> = {
-      html: '<p><notist-typst-93fe1f7d-math notist-content="inline" notist-text="psi"></notist-typst-93fe1f7d-math></p>',
-      title: null,
-      headings: [],
-      components: [
-        {
-          tag: "notist-typst-93fe1f7d-math",
-          modulePath: "git+https://example.com#typst/lib.not",
-          name: "math",
+      irVersion: 1,
+      ir: {
+        span: { start: 0, end: 5 },
+        kind: "document",
+        body: {
+          span: { start: 0, end: 5 },
+          kind: "paragraph",
+          content: {
+            span: { start: 0, end: 5 },
+            kind: "custom",
+            module: "git+https://example.com#typst/lib.not",
+            name: "math",
+            props: [
+              [
+                "text",
+                { kind: "data", value: { type: "string", value: "psi" } },
+              ],
+            ],
+          },
         },
-      ],
+      },
+      title: null,
+      manifest: {
+        components: [
+          {
+            tag: "notist-typst-93fe1f7d-math",
+            modulePath: "git+https://example.com#typst/lib.not",
+            name: "math",
+          },
+        ],
+      },
       error: null,
       diagnostics: [],
       missingImports: [],
@@ -584,7 +619,7 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
       capabilities: {
         experimental: {
           notist: {
-            renderDocument: true,
+            evaluateDocument: true,
           },
         },
       },
@@ -606,7 +641,7 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
         getServerConfigForPath: () => null,
         ensureStarted: async () => notistStatus,
         request: async (_serverId, method, params) => {
-          if (method === "notist/renderDocument") {
+          if (method === "notist/evaluateDocument") {
             const p = params as { uri: string; text: string };
             renderRequests.push({ uri: p.uri, text: p.text });
             return nextRenderResponse;
@@ -681,10 +716,10 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
 
     // 2. Compile error / diagnostics returns structured { ok: false, diagnostics, error } without persisting
     nextRenderResponse = {
-      html: null,
+      irVersion: 1,
+      ir: null,
       title: null,
-      headings: [],
-      components: [],
+      manifest: { components: [] },
       error: "expected string literal, found identifier",
       diagnostics: [
         { severity: 1, message: "expected string literal, found identifier" },

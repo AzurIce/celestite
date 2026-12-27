@@ -313,8 +313,8 @@ describe("Mobile reader document classification, search, outline, and link resol
   });
 });
 
-describe("HttpTransport auth 401, POST /api/notist/render, and offline cache signaling", () => {
-  test("notifies onAuthRequired on 401, calls POST /api/notist/render, and detects offline cache header", async () => {
+describe("HttpTransport auth 401, POST /api/notist/evaluate, and offline cache signaling", () => {
+  test("notifies onAuthRequired on 401, calls POST /api/notist/evaluate, and detects offline cache header", async () => {
     let authEvents = 0;
     const offlineEvents: boolean[] = [];
     const seenRequests: Array<{ url: string; method: string; body?: string }> =
@@ -331,13 +331,27 @@ describe("HttpTransport auth 401, POST /api/notist/render, and offline cache sig
           body: typeof init?.body === "string" ? init.body : undefined,
         });
 
-        if (url.endsWith("/api/notist/render")) {
+        if (url.endsWith("/api/notist/evaluate")) {
           return new Response(
             JSON.stringify({
-              html: '<h1 id="hi">Hi</h1>',
+              version: 1,
+              irVersion: 1,
+              ir: {
+                span: { start: 0, end: 4 },
+                kind: "document",
+                body: {
+                  span: { start: 0, end: 4 },
+                  kind: "heading",
+                  level: 1,
+                  title: {
+                    span: { start: 2, end: 4 },
+                    kind: "text",
+                    value: "Hi",
+                  },
+                },
+              },
               title: "Hi",
-              headings: [{ level: 1, id: "hi", text: "Hi" }],
-              components: [],
+              manifest: { components: [] },
               error: null,
               missingImports: [],
               missingData: [],
@@ -377,12 +391,12 @@ describe("HttpTransport auth 401, POST /api/notist/render, and offline cache sig
       offlineEvents.push(flag);
     });
 
-    const rendered = await transport.renderNotistDocument?.("docs/a.md");
-    expect(rendered?.html).toBe('<h1 id="hi">Hi</h1>');
-    expect(rendered?.headings).toHaveLength(1);
+    const evaluated = await transport.evaluateNotistDocument?.("docs/a.md");
+    expect(evaluated?.title).toBe("Hi");
+    expect(evaluated?.ir?.kind).toBe("document");
     expect(seenRequests[0]?.method).toBe("POST");
     expect(seenRequests[0]?.url).toBe(
-      "http://127.0.0.1:4711/api/notist/render",
+      "http://127.0.0.1:4711/api/notist/evaluate",
     );
 
     const text = await transport.readFile("offline.md");

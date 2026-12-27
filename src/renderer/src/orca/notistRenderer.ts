@@ -24,7 +24,7 @@ export {
 
 /**
  * Virtual document path at the Vault root used for transient
- * `notist/renderDocument` calls. Never written to disk, never `didOpen`ed,
+ * `notist/evaluateDocument` + `@notist/html-wasm` calls. Never written to disk, never `didOpen`ed,
  * and never pollutes Problems or the open-documents table while inheriting
  * `<vaultRoot>/Notist.toml` and Vault link conventions.
  */
@@ -208,7 +208,7 @@ export function getSharedOrcaNotistRenderCache(): OrcaNotistRenderCache {
 export const sanitizeNotistChatHtml = sanitizeNotistHtml;
 
 /**
- * Strictly evaluates a `notist/renderDocument` response so any compilation
+ * Strictly evaluates a `RenderDocumentResponse` so any compilation
  * error, missing import/data, error-level diagnostic, error placeholder HTML,
  * or blank output silently triggers fallback to the lightweight Markdown view.
  */

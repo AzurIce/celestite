@@ -84,8 +84,8 @@ export function EditorHost(props: EditorHostProps) {
     };
   });
 
-  // Lightweight discovery probe via `notist/inspectDocument` (with legacy
-  // `notist/renderDocument` fallback) so `@!View` and package-declared
+  // Lightweight discovery probe via `notist/evaluateDocument` (or
+  // `notist/inspectDocument` fallback) so `@!View` and package-declared
   // `celestiteView` buttons appear immediately on open.
   createEffect(
     () => {

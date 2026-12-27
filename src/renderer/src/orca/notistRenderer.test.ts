@@ -5,6 +5,7 @@ import type { MermaidThemeMode } from "../editors/cm/mermaidRenderer";
 import { getLspClient } from "../lsp/client";
 import { NotistClient } from "../notist/client";
 import type {
+  EvaluateDocumentResponse,
   RenderDocumentResponse,
   RequiredComponent,
 } from "../notist/types";
@@ -47,15 +48,15 @@ afterEach(() => {
   }
 });
 
-function createNotistTestEnv(options?: { renderDocumentCap?: boolean }) {
+function createNotistTestEnv(options?: { evaluateDocumentCap?: boolean }) {
   const registry = new Map<string, CustomElementConstructor>();
   const definedTags: string[] = [];
   const importedUrls: string[] = [];
   const lspRequests: Array<{ method: string; params: unknown }> = [];
   let workspaceListener: ((event?: WorkspaceChangeEvent) => void) | null = null;
-  let renderHandler: (
+  let evaluateHandler: (
     params: unknown,
-  ) => Promise<RenderDocumentResponse | null> = async () => null;
+  ) => Promise<EvaluateDocumentResponse | null> = async () => null;
 
   const fakeCustomElements = {
     get: (name: string) => registry.get(name),
@@ -79,7 +80,8 @@ function createNotistTestEnv(options?: { renderDocumentCap?: boolean }) {
           protocolVersion: 1,
           editorDecor: true,
           evalWidgets: true,
-          renderDocument: options?.renderDocumentCap ?? true,
+          evalWidgetsIr: true,
+          evaluateDocument: options?.evaluateDocumentCap ?? true,
           readPackageAsset: true,
           readVirtualDocument: true,
         },
@@ -99,8 +101,8 @@ function createNotistTestEnv(options?: { renderDocumentCap?: boolean }) {
       ensureStarted: async () => readyStatus,
       request: async (_serverId: string, method: string, params: unknown) => {
         lspRequests.push({ method, params });
-        if (method === "notist/renderDocument") {
-          return renderHandler(params);
+        if (method === "notist/evaluateDocument") {
+          return evaluateHandler(params);
         }
         return null;
       },
@@ -130,10 +132,10 @@ function createNotistTestEnv(options?: { renderDocumentCap?: boolean }) {
     importedUrls,
     lspRequests,
     initLsp: () => lsp.init(),
-    setRenderHandler: (
-      fn: (params: unknown) => Promise<RenderDocumentResponse | null>,
+    setEvaluateHandler: (
+      fn: (params: unknown) => Promise<EvaluateDocumentResponse | null>,
     ) => {
-      renderHandler = fn;
+      evaluateHandler = fn;
     },
     emitWorkspaceChanged: (event?: WorkspaceChangeEvent) => {
       workspaceListener?.(event);
@@ -165,11 +167,44 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
     const unsubHotReload = env.client.onHotReload(() => {});
 
     let currentHash = "hash-v1";
-    env.setRenderHandler(async () => ({
-      html: '<p>Formula <notist-typst-math notist-content="inline" notist-text="\\psi"></notist-typst-math></p>',
+    env.setEvaluateHandler(async () => ({
+      version: 1,
+      irVersion: 1,
+      ir: {
+        span: { start: 0, end: 14 },
+        kind: "document",
+        body: {
+          span: { start: 0, end: 14 },
+          kind: "paragraph",
+          content: {
+            span: { start: 0, end: 14 },
+            kind: "fragment",
+            children: [
+              { span: { start: 0, end: 8 }, kind: "text", value: "Formula " },
+              {
+                span: { start: 8, end: 14 },
+                kind: "custom",
+                module: mathComponent.modulePath,
+                name: mathComponent.name,
+                props: [
+                  [
+                    "text",
+                    { kind: "data", value: { type: "string", value: "\\psi" } },
+                  ],
+                ],
+              },
+            ],
+          },
+        },
+      },
       title: null,
-      headings: [],
-      components: [{ ...mathComponent, assetHash: currentHash }],
+      manifest: {
+        components: [{ ...mathComponent, assetHash: currentHash }],
+        componentTags: {
+          [`${mathComponent.modulePath}::${mathComponent.name}`]:
+            mathComponent.tag,
+        },
+      },
       error: null,
       missingImports: [],
       missingData: [],
@@ -177,7 +212,7 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
 
     const cache = new OrcaNotistRenderCache(50);
 
-    // 1. First render triggers transient notist/renderDocument and registers component
+    // 1. First render triggers transient notist/evaluateDocument and registers component
     const first = await renderChatMarkdownWithNotist({
       client: env.client,
       cache,
@@ -191,14 +226,10 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
       expect(first.html).toContain("<notist-typst-math");
     }
     expect(env.lspRequests).toHaveLength(1);
-    expect(env.lspRequests[0]!.method).toBe("notist/renderDocument");
+    expect(env.lspRequests[0]!.method).toBe("notist/evaluateDocument");
     expect(env.lspRequests[0]!.params).toEqual({
       uri: `file:///home/test/Vault/${ORCA_CHAT_VIRTUAL_REL_PATH}`,
       text: "Formula $\\psi$",
-      render: {
-        assetBaseUrl: "celestite-file://workspace/",
-        mathMode: "raw",
-      },
     });
     expect(env.definedTags).toEqual(["notist-typst-math"]);
 
@@ -302,13 +333,38 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
     };
 
     const seenUris: string[] = [];
-    env.setRenderHandler(async (params) => {
+    env.setEvaluateHandler(async (params) => {
       seenUris.push((params as { uri: string }).uri);
       return {
-        html: '<p><notist-typst-93fe1f7d-math notist-content="inline" notist-text="psi"></notist-typst-93fe1f7d-math></p>',
+        version: 1,
+        irVersion: 1,
+        ir: {
+          span: { start: 0, end: 5 },
+          kind: "document",
+          body: {
+            span: { start: 0, end: 5 },
+            kind: "paragraph",
+            content: {
+              span: { start: 0, end: 5 },
+              kind: "custom",
+              module: typstComp.modulePath,
+              name: typstComp.name,
+              props: [
+                [
+                  "text",
+                  { kind: "data", value: { type: "string", value: "psi" } },
+                ],
+              ],
+            },
+          },
+        },
         title: null,
-        headings: [],
-        components: [typstComp],
+        manifest: {
+          components: [typstComp],
+          componentTags: {
+            [`${typstComp.modulePath}::${typstComp.name}`]: typstComp.tag,
+          },
+        },
         error: null,
         missingImports: [],
         missingData: [],
@@ -351,10 +407,10 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
     const env = createNotistTestEnv();
     await env.initLsp();
 
-    let resolveLsp!: (val: RenderDocumentResponse) => void;
-    env.setRenderHandler(
+    let resolveLsp!: (val: EvaluateDocumentResponse) => void;
+    env.setEvaluateHandler(
       () =>
-        new Promise<RenderDocumentResponse>((resolve) => {
+        new Promise<EvaluateDocumentResponse>((resolve) => {
           resolveLsp = resolve;
         }),
     );
@@ -374,10 +430,23 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
     });
 
     resolveLsp({
-      html: "<p>shared message</p>",
+      version: 1,
+      irVersion: 1,
+      ir: {
+        span: { start: 0, end: 14 },
+        kind: "document",
+        body: {
+          span: { start: 0, end: 14 },
+          kind: "paragraph",
+          content: {
+            span: { start: 0, end: 14 },
+            kind: "text",
+            value: "shared message",
+          },
+        },
+      },
       title: null,
-      headings: [],
-      components: [],
+      manifest: { components: [] },
       error: null,
       missingImports: [],
       missingData: [],
@@ -408,8 +477,8 @@ describe("Notist chat rendering, component registration & hot-reload cache", () 
 });
 
 describe("Graceful fallback & HTML validation", () => {
-  test("silently falls back when vaultRoot is missing or LSP lacks renderDocument", async () => {
-    const env = createNotistTestEnv({ renderDocumentCap: false });
+  test("silently falls back when vaultRoot is missing or LSP lacks evaluateDocument", async () => {
+    const env = createNotistTestEnv({ evaluateDocumentCap: false });
     await env.initLsp();
     const cache = new OrcaNotistRenderCache();
 
@@ -439,7 +508,7 @@ describe("Graceful fallback & HTML validation", () => {
   test("silently falls back on timeout without poisoning cache", async () => {
     const env = createNotistTestEnv();
     await env.initLsp();
-    env.setRenderHandler(() => new Promise(() => {}));
+    env.setEvaluateHandler(() => new Promise(() => {}));
     const cache = new OrcaNotistRenderCache();
 
     const res = await renderChatMarkdownWithNotist({

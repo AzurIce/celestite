@@ -37,8 +37,6 @@ const MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024;
 const RENDERER_BRIDGE_TIMEOUT_MS = 3_000;
 const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
 export const DEFAULT_RENDER_CARD_REL_PATH = ".celestite-chat-card.md";
-const NOTIST_ERROR_MARKUP_RE =
-  /(?:class\s*=\s*["'][^"']*\bnotist-(?:widget-)?error\b|\bdata-notist-error\b|<notist-error\b)/i;
 
 export interface McpRegistryInstance {
   pid: number;
@@ -255,7 +253,7 @@ export const CELESTITE_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "celestite_render_card",
     description:
-      "Render an optional Vault-native Notist Markdown card in the Celestite sidebar (for Vault-specific .not components, Typst math, #expr interactive cards, or Vault-styled blocks). Keep regular chat replies in standard Markdown + LaTeX math; only call this tool when you want to display a Vault-native Notist card in Celestite. Compiles transiently via notist/renderDocument without writing to disk and returns structured diagnostics on error so you can fix the Notist source in the same turn.",
+      "Render an optional Vault-native Notist Markdown card in the Celestite sidebar (for Vault-specific .not components, Typst math, #expr interactive cards, or Vault-styled blocks). Keep regular chat replies in standard Markdown + LaTeX math; only call this tool when you want to display a Vault-native Notist card in Celestite. Compiles transiently via notist/evaluateDocument without writing to disk and returns structured diagnostics on error so you can fix the Notist source in the same turn.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1305,71 +1303,43 @@ export class CelestiteMcpServer {
     }
 
     if (mode === "render_summary") {
-      if (notistCaps.evaluateDocument) {
-        const res = (await this.lsp.request(
-          "notist",
-          "notist/evaluateDocument",
-          {
-            uri,
-            ...(transientText !== undefined ? { text: transientText } : {}),
-          },
-        )) as Record<string, unknown> | null;
-        const manifest =
-          res?.manifest && typeof res.manifest === "object"
-            ? (res.manifest as Record<string, unknown>)
-            : {};
-        const headings = res?.ir
-          ? extractHeadingsFromWireIr(res.ir, transientText)
-          : [];
-        return {
-          supported: true,
-          mode,
-          relPath: cleanRelPath,
-          title: res?.title ?? null,
-          headings,
-          components: Array.isArray(manifest.components)
-            ? manifest.components
-            : [],
-          error: res?.error ?? null,
-          missingImports: res?.missingImports ?? [],
-          missingData: res?.missingData ?? [],
-          missingAssets: Array.isArray(manifest.missingAssets)
-            ? manifest.missingAssets
-            : [],
-          irVersion: res?.irVersion ?? 1,
-          hasIr: Boolean(res?.ir),
-        };
-      }
-      if (!notistCaps.renderDocument) {
+      if (!notistCaps.evaluateDocument) {
         return {
           supported: false,
           mode,
           relPath: cleanRelPath,
           message:
-            "notist lsp does not advertise experimental.notist.evaluateDocument or renderDocument capability.",
+            "notist lsp does not advertise experimental.notist.evaluateDocument capability.",
         };
       }
-      const res = (await this.lsp.request("notist", "notist/renderDocument", {
+      const res = (await this.lsp.request("notist", "notist/evaluateDocument", {
         uri,
         ...(transientText !== undefined ? { text: transientText } : {}),
-        render: {
-          assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
-          mathMode: "raw",
-        },
       })) as Record<string, unknown> | null;
-      const html = typeof res?.html === "string" ? res.html : null;
+      const manifest =
+        res?.manifest && typeof res.manifest === "object"
+          ? (res.manifest as Record<string, unknown>)
+          : {};
+      const headings = res?.ir
+        ? extractHeadingsFromWireIr(res.ir, transientText)
+        : [];
       return {
         supported: true,
         mode,
         relPath: cleanRelPath,
         title: res?.title ?? null,
-        headings: res?.headings ?? [],
-        components: res?.components ?? [],
+        headings,
+        components: Array.isArray(manifest.components)
+          ? manifest.components
+          : [],
         error: res?.error ?? null,
         missingImports: res?.missingImports ?? [],
         missingData: res?.missingData ?? [],
-        missingAssets: res?.missingAssets ?? [],
-        htmlLength: html ? html.length : 0,
+        missingAssets: Array.isArray(manifest.missingAssets)
+          ? manifest.missingAssets
+          : [],
+        irVersion: res?.irVersion ?? 1,
+        hasIr: Boolean(res?.ir),
       };
     }
 
@@ -1504,31 +1474,21 @@ export class CelestiteMcpServer {
         status.capabilities?.experimental as
           { notist?: Record<string, unknown> } | undefined
       )?.notist ?? {};
-    const useEvaluate = Boolean(notistCaps.evaluateDocument);
-    if (!useEvaluate && !notistCaps.renderDocument) {
+    if (!notistCaps.evaluateDocument) {
       return {
         ok: false,
         diagnostics: [],
         error:
-          "notist lsp does not advertise experimental.notist.evaluateDocument or renderDocument capability.",
+          "notist lsp does not advertise experimental.notist.evaluateDocument capability.",
       };
     }
 
     let rawRes: unknown;
     try {
-      rawRes = useEvaluate
-        ? await this.lsp.request("notist", "notist/evaluateDocument", {
-            uri,
-            text: source,
-          })
-        : await this.lsp.request("notist", "notist/renderDocument", {
-            uri,
-            text: source,
-            render: {
-              assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
-              mathMode: "raw",
-            },
-          });
+      rawRes = await this.lsp.request("notist", "notist/evaluateDocument", {
+        uri,
+        text: source,
+      });
     } catch (err) {
       return {
         ok: false,
@@ -1545,9 +1505,7 @@ export class CelestiteMcpServer {
       return {
         ok: false,
         diagnostics: [],
-        error: useEvaluate
-          ? "notist/evaluateDocument returned an empty response"
-          : "notist/renderDocument returned an empty response",
+        error: "notist/evaluateDocument returned an empty response",
       };
     }
 
@@ -1619,35 +1577,16 @@ export class CelestiteMcpServer {
     }
 
     const errorDiags = diagnostics.filter((d) => d.severity === 1);
-    if (useEvaluate) {
-      if (errorDiags.length > 0 || !res.ir) {
-        const errorMsg =
-          renderError ??
-          errorDiags[0]?.message ??
-          "notist/evaluateDocument produced empty IR";
-        return {
-          ok: false,
-          diagnostics,
-          error: errorMsg,
-        };
-      }
-    } else {
-      const html = typeof res.html === "string" ? res.html : "";
-      const hasErrorMarkup = html ? NOTIST_ERROR_MARKUP_RE.test(html) : false;
-
-      if (errorDiags.length > 0 || !html.trim() || hasErrorMarkup) {
-        const errorMsg =
-          renderError ??
-          errorDiags[0]?.message ??
-          (hasErrorMarkup
-            ? "Notist rendered error placeholder markup"
-            : "notist/renderDocument produced empty HTML");
-        return {
-          ok: false,
-          diagnostics,
-          error: errorMsg,
-        };
-      }
+    if (errorDiags.length > 0 || !res.ir) {
+      const errorMsg =
+        renderError ??
+        errorDiags[0]?.message ??
+        "notist/evaluateDocument produced empty IR";
+      return {
+        ok: false,
+        diagnostics,
+        error: errorMsg,
+      };
     }
 
     const rawComponents = manifest?.components ?? res.components;

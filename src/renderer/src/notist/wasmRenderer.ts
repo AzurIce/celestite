@@ -37,7 +37,12 @@ export async function getNotistHtmlWasm(
     loadPromise = (async () => {
       const mod = await import("@notist/html-wasm");
       let input = explicitInput;
-      if (input === undefined && typeof window !== "undefined") {
+      const isBunRuntime = "Bun" in globalThis;
+      if (
+        input === undefined &&
+        typeof window !== "undefined" &&
+        !isBunRuntime
+      ) {
         input = getTransport().assets.notistHtmlWasmUrl();
       }
       await mod.initNotistHtml(input);

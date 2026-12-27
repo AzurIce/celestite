@@ -34,9 +34,9 @@ import {
   type NotistComponentModule,
 } from "./packageViews";
 import type {
+  EvaluateDocumentResponse,
   InspectDocumentResponse,
   PreviewWidgetsOutput,
-  RenderDocumentResponse,
   RequiredComponent,
 } from "./types";
 
@@ -463,6 +463,7 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
 
   function setupNotistViewEnv(
     moduleLoader: (url: string) => Promise<NotistComponentModule>,
+    opts?: { evaluateDocumentCap?: boolean },
   ) {
     const registry = new Map<string, CustomElementConstructor>();
     const importedUrls: string[] = [];
@@ -470,7 +471,7 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     let renderRequestCount = 0;
     let workspaceListener: ((event?: WorkspaceChangeEvent) => void) | null =
       null;
-    let renderResult: RenderDocumentResponse | null = null;
+    let evaluateResult: EvaluateDocumentResponse | null = null;
     let evalResult: PreviewWidgetsOutput | null = null;
     let inspectHandler:
       | ((
@@ -500,7 +501,8 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
             protocolVersion: 1,
             editorDecor: true,
             evalWidgets: true,
-            renderDocument: true,
+            evalWidgetsIr: true,
+            evaluateDocument: opts?.evaluateDocumentCap ?? true,
             inspectDocument: true,
             readPackageAsset: true,
             readVirtualDocument: true,
@@ -524,9 +526,9 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
           method: string,
           params?: unknown,
         ) => {
-          if (method === "notist/renderDocument") {
+          if (method === "notist/evaluateDocument") {
             renderRequestCount += 1;
-            return renderResult;
+            return evaluateResult;
           }
           if (method === "notist/evalWidgets") return evalResult;
           if (method === "notist/inspectDocument") {
@@ -566,8 +568,8 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       emitWorkspaceChanged: (event: WorkspaceChangeEvent) => {
         workspaceListener?.(event);
       },
-      setRenderResult: (res: RenderDocumentResponse | null) => {
-        renderResult = res;
+      setRenderResult: (res: EvaluateDocumentResponse | null) => {
+        evaluateResult = res;
       },
       setEvalResult: (res: PreviewWidgetsOutput | null) => {
         evalResult = res;
@@ -619,10 +621,15 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     };
 
     env.setRenderResult({
-      html: "<div>rendered</div>",
+      version: 1,
+      irVersion: 1,
+      ir: {
+        span: { start: 0, end: 7 },
+        kind: "document",
+        body: { span: { start: 0, end: 7 }, kind: "fragment", children: [] },
+      },
       title: null,
-      headings: [],
-      components: [pkgComp],
+      manifest: { components: [pkgComp] },
       error: null,
       missingImports: [],
       missingData: [],
@@ -754,10 +761,15 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
 
     // Discover component for notes/studio.md
     env.setRenderResult({
-      html: "<notist-kit-studio></notist-kit-studio>",
+      version: 1,
+      irVersion: 1,
+      ir: {
+        span: { start: 0, end: 10 },
+        kind: "document",
+        body: { span: { start: 0, end: 10 }, kind: "fragment", children: [] },
+      },
       title: null,
-      headings: [],
-      components: [comp],
+      manifest: { components: [comp] },
       error: null,
       missingImports: [],
       missingData: [],
@@ -871,56 +883,59 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     const workspaceMountV1 = () => ({ dispose() {} });
     const workspaceMountV2 = () => ({ dispose() {} });
 
-    const env = setupNotistViewEnv(async (url) => {
-      if (
-        url.includes(
-          "_notist/rev/1/_notist/pkgs/notist-timeline-abc/dist/timeline.js",
-        )
-      ) {
-        return {
-          default: {
-            description: "Timeline v2",
-            mount: timelineMountV2,
-          },
-        };
-      }
-      if (url.includes("_notist/pkgs/notist-timeline-abc/dist/timeline.js")) {
-        // Default export is directly a { mount(container, host) } view object
-        return {
-          default: {
-            description: "Timeline v1",
-            mount: timelineMountV1,
-          },
-        };
-      }
-      if (url.includes("_notist/rev/1/scripts/my-view.js")) {
-        return {
-          celestiteViews: [
-            { id: "other", title: "Other", mount: () => ({ dispose() {} }) },
-            {
-              id: "custom-board",
-              title: "Module Title",
-              description: "Workspace v2",
-              mount: workspaceMountV2,
+    const env = setupNotistViewEnv(
+      async (url) => {
+        if (
+          url.includes(
+            "_notist/rev/1/_notist/pkgs/notist-timeline-abc/dist/timeline.js",
+          )
+        ) {
+          return {
+            default: {
+              description: "Timeline v2",
+              mount: timelineMountV2,
             },
-          ],
-        };
-      }
-      if (url.includes("scripts/my-view.js")) {
-        return {
-          celestiteViews: [
-            { id: "other", title: "Other", mount: () => ({ dispose() {} }) },
-            {
-              id: "custom-board",
-              title: "Module Title",
-              description: "Workspace v1",
-              mount: workspaceMountV1,
+          };
+        }
+        if (url.includes("_notist/pkgs/notist-timeline-abc/dist/timeline.js")) {
+          // Default export is directly a { mount(container, host) } view object
+          return {
+            default: {
+              description: "Timeline v1",
+              mount: timelineMountV1,
             },
-          ],
-        };
-      }
-      throw new Error(`Unexpected module URL: ${url}`);
-    });
+          };
+        }
+        if (url.includes("_notist/rev/1/scripts/my-view.js")) {
+          return {
+            celestiteViews: [
+              { id: "other", title: "Other", mount: () => ({ dispose() {} }) },
+              {
+                id: "custom-board",
+                title: "Module Title",
+                description: "Workspace v2",
+                mount: workspaceMountV2,
+              },
+            ],
+          };
+        }
+        if (url.includes("scripts/my-view.js")) {
+          return {
+            celestiteViews: [
+              { id: "other", title: "Other", mount: () => ({ dispose() {} }) },
+              {
+                id: "custom-board",
+                title: "Module Title",
+                description: "Workspace v1",
+                mount: workspaceMountV1,
+              },
+            ],
+          };
+        }
+        throw new Error(`Unexpected module URL: ${url}`);
+      },
+      { evaluateDocumentCap: false },
+    );
     await env.initLsp();
 
     let timelineHash = "sha-timeline-v1";
@@ -1089,10 +1104,13 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       description: "via annotation",
       mount: () => ({ dispose() {} }),
     };
-    const env = setupNotistViewEnv(async () => ({
-      default: class LegacyEl {} as unknown as CustomElementConstructor,
-      celestiteView: viewFromAnnotation,
-    }));
+    const env = setupNotistViewEnv(
+      async () => ({
+        default: class LegacyEl {} as unknown as CustomElementConstructor,
+        celestiteView: viewFromAnnotation,
+      }),
+      { evaluateDocumentCap: false },
+    );
     await env.initLsp();
 
     // Simulate older `notist` without `dependencies`/`packageAssets` where `maxNodes: 0`

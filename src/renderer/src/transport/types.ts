@@ -8,8 +8,6 @@ import type { TransportConnectionState } from "../../../shared/remoteVault";
 import type {
   EvaluateDocumentOptions,
   EvaluateDocumentResponse,
-  RenderDocumentOptions,
-  RenderDocumentResponse,
   RenderedHeading,
 } from "../notist/types";
 
@@ -81,11 +79,6 @@ export interface CelestiteTransport extends CelestiteApi {
     relPath: string,
     options?: EvaluateDocumentOptions,
   ) => Promise<EvaluateDocumentResponse | null>;
-  /** Direct HTTP/remote Notist document rendering (`POST /api/notist/render`). */
-  renderNotistDocument?: (
-    relPath: string,
-    options?: RenderDocumentOptions,
-  ) => Promise<RenderDocumentResponse | null>;
   /** Direct HTTP/remote outline endpoint (`GET /api/outline?path=...`). */
   getOutline?: (relPath: string) => Promise<DocumentOutlineResponse>;
   /** Subscribe to 401 auth-required notifications from HTTP transport. */

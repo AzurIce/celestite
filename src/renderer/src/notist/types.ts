@@ -291,7 +291,6 @@ export interface NotistLspLivePreviewCaps {
   evalWidgets: boolean;
   evalWidgetsIr: boolean;
   evaluateDocument: boolean;
-  renderDocument: boolean;
   inspectDocument: boolean;
   readPackageAsset: boolean;
   readVirtualDocument: boolean;

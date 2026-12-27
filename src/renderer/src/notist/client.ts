@@ -189,174 +189,12 @@ function doesAssetPathMatchComponent(
   return false;
 }
 
-function rewriteCustomElementTagsFallback(
-  html: string,
-  normalizedMap: ReadonlyMap<string, string>,
-): string {
-  let out = "";
-  let i = 0;
-  const len = html.length;
-
-  while (i < len) {
-    const lt = html.indexOf("<", i);
-    if (lt === -1) {
-      out += html.slice(i);
-      break;
-    }
-    out += html.slice(i, lt);
-
-    // Preserve HTML comments verbatim
-    if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      if (end === -1) {
-        out += html.slice(lt);
-        break;
-      }
-      out += html.slice(lt, end + 3);
-      i = end + 3;
-      continue;
-    }
-
-    // Parse opening or closing tag token
-    let p = lt + 1;
-    const isClosing = html[p] === "/";
-    if (isClosing) p += 1;
-
-    const nameStart = p;
-    if (p < len && /[A-Za-z]/.test(html[p])) {
-      p += 1;
-      while (p < len && /[A-Za-z0-9-]/.test(html[p])) {
-        p += 1;
-      }
-    }
-
-    const tagName = html.slice(nameStart, p);
-    const nextCh = html[p];
-    if (
-      !tagName ||
-      (nextCh !== undefined &&
-        nextCh !== ">" &&
-        nextCh !== "/" &&
-        !/\s/.test(nextCh))
-    ) {
-      out += "<";
-      i = lt + 1;
-      continue;
-    }
-
-    // Scan to closing `>` respecting quoted attribute values
-    let q: '"' | "'" | null = null;
-    let gt = p;
-    while (gt < len) {
-      const ch = html[gt];
-      if (q) {
-        if (ch === q) q = null;
-      } else if (ch === '"' || ch === "'") {
-        q = ch;
-      } else if (ch === ">") {
-        break;
-      }
-      gt += 1;
-    }
-
-    if (gt >= len) {
-      out += html.slice(lt);
-      break;
-    }
-
-    const lowerTag = tagName.toLowerCase();
-    const replacement = normalizedMap.get(lowerTag);
-    if (replacement) {
-      out += `${isClosing ? "</" : "<"}${replacement}${html.slice(p, gt + 1)}`;
-    } else {
-      out += html.slice(lt, gt + 1);
-    }
-    i = gt + 1;
-
-    // Skip raw text content inside <script> or <style>
-    if (!isClosing && (lowerTag === "script" || lowerTag === "style")) {
-      const closeRe = new RegExp(`</${lowerTag}\\s*>`, "i");
-      const tail = html.slice(i);
-      const closeMatch = closeRe.exec(tail);
-      if (!closeMatch) {
-        out += tail;
-        break;
-      }
-      const closeEnd = i + closeMatch.index + closeMatch[0].length;
-      out += html.slice(i, closeEnd);
-      i = closeEnd;
-    }
-  }
-
-  return out;
-}
-
-/**
- * Safely rewrites custom element tag names in an HTML fragment using an inert
- * `<template>` DOM traversal (preserving all attributes, text nodes, comments,
- * Light DOM, and nested slots without touching prose text).
- */
-export function rewriteCustomElementTags(
-  html: string,
-  tagMap: ReadonlyMap<string, string>,
-): string {
-  if (!html || tagMap.size === 0) return html;
-
-  const normalizedMap = new Map<string, string>();
-  for (const [from, to] of tagMap) {
-    const f = from.toLowerCase();
-    const t = to.toLowerCase();
-    if (f && t && f !== t) {
-      normalizedMap.set(f, t);
-    }
-  }
-  if (normalizedMap.size === 0) return html;
-
-  if (
-    typeof document !== "undefined" &&
-    typeof document.createElement === "function"
-  ) {
-    const tpl = document.createElement("template");
-    tpl.innerHTML = html;
-    const ownerDoc = tpl.content.ownerDocument ?? document;
-
-    const rewriteContainer = (root: DocumentFragment | Element): void => {
-      const children = Array.from(root.childNodes);
-      for (const child of children) {
-        if (child.nodeType !== 1) continue;
-        const el = child as Element;
-
-        rewriteContainer(el);
-        if (el.tagName.toLowerCase() === "template" && "content" in el) {
-          rewriteContainer((el as HTMLTemplateElement).content);
-        }
-
-        const replacementTag = normalizedMap.get(el.tagName.toLowerCase());
-        if (replacementTag) {
-          const next = ownerDoc.createElement(replacementTag);
-          for (const attr of Array.from(el.attributes)) {
-            next.setAttribute(attr.name, attr.value);
-          }
-          while (el.firstChild) {
-            next.appendChild(el.firstChild);
-          }
-          el.replaceWith(next);
-        }
-      }
-    };
-
-    rewriteContainer(tpl.content);
-    return tpl.innerHTML;
-  }
-
-  return rewriteCustomElementTagsFallback(html, normalizedMap);
-}
-
 /**
  * Thin live-preview & protocol adapter over the external `notist lsp` server.
- * Delegates `notist/editorDecor`, `notist/evalWidgets`, `notist/renderDocument`,
- * `notist/readPackageAsset`, and `notist/readVirtualDocument` over JSON-RPC stdio
- * and registers required Web Components on demand in the renderer.
+ * Delegates `notist/editorDecor`, `notist/evalWidgets`, `notist/evaluateDocument`,
+ * `notist/readPackageAsset`, and `notist/readVirtualDocument` over JSON-RPC stdio,
+ * renders HTML client-side via `@notist/html-wasm`, and registers required Web
+ * Components on demand in the renderer.
  */
 export class NotistClient {
   private readonly componentStates = new Map<string, InternalComponentState>();
@@ -947,19 +785,6 @@ export class NotistClient {
         }
       }
 
-      if (this.supportsRenderDocument()) {
-        if (forceReload) {
-          for (const comp of this.getMergedDocumentComponents(norm)) {
-            const st = this.componentStates.get(comp.tag);
-            if (st) st.dirty = true;
-          }
-        }
-        await this.renderDocument(
-          rootPath,
-          norm,
-          content !== undefined ? { text: content } : {},
-        );
-      }
       return this.getDocumentPackageViews(norm);
     })().finally(() => {
       if (this.inflightProbes.get(norm)?.promise === promise) {
@@ -999,17 +824,7 @@ export class NotistClient {
   }
 
   supportsRenderDocument(): boolean {
-    if (this.supportsEvaluateDocument()) {
-      return true;
-    }
-    const transport = getTransport();
-    if (
-      transport.capabilities.notistRender &&
-      typeof transport.renderNotistDocument === "function"
-    ) {
-      return true;
-    }
-    return Boolean(this.getLivePreviewCaps()?.renderDocument);
+    return this.supportsEvaluateDocument();
   }
 
   supportsInspectDocument(): boolean {
@@ -1017,11 +832,7 @@ export class NotistClient {
   }
 
   supportsViewDiscovery(): boolean {
-    return (
-      this.supportsEvaluateDocument() ||
-      this.supportsInspectDocument() ||
-      this.supportsRenderDocument()
-    );
+    return this.supportsEvaluateDocument() || this.supportsInspectDocument();
   }
 
   supportsVirtualDocuments(): boolean {
@@ -1128,105 +939,63 @@ export class NotistClient {
         await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
       }
 
-      if (caps.evalWidgetsIr) {
-        const res = (await getTransport().lsp.request(
-          NOTIST_SERVER_ID,
-          "notist/evalWidgets",
-          {
-            uri,
-            ...(content !== undefined ? { text: content } : {}),
-            format: "ir",
-          },
-        )) as PreviewWidgetsOutput | null;
-        // `notist/evalWidgets` narrows the LSP's per-document package asset
-        // allowlist (`doc_authorized_assets`) to widget-only assets; drop any
-        // cached full-document evaluation for this path so the next
-        // `evaluateDocument()` call re-authorizes document-level package assets
-        // (transitions, layout SVGs, declared views, etc.).
-        this.invalidateEvalCacheForPath(relPath);
-        if (!res) return null;
-
-        const components = res.manifest?.components ?? res.components ?? [];
-        const tagMap =
-          components.length > 0
-            ? await this.ensureComponentsRegistered(components)
-            : new Map<string, string>();
-        this.recordDocumentComponents(relPath, components, "widgets");
-
-        const assetBaseUrl = getWorkspaceAssetBaseUrl();
-        const renderedWidgets = await Promise.all(
-          res.widgets.map(async (w) => {
-            if (!w.ir) {
-              if (w.html && tagMap.size > 0) {
-                return {
-                  ...w,
-                  html: rewriteCustomElementTags(w.html, tagMap),
-                };
-              }
-              return w;
-            }
-            try {
-              const html = await renderEvaluatedWidgetWithWasm({
-                ir: w.ir,
-                manifest: res.manifest,
-                docPath: relPath,
-                assetBaseUrl,
-                mathMode: "raw",
-                preset: "preview",
-                tagMap,
-              });
-              return { ...w, html };
-            } catch (err) {
-              return {
-                ...w,
-                html: null,
-                error:
-                  w.error ?? (err instanceof Error ? err.message : String(err)),
-              };
-            }
-          }),
-        );
-
-        return {
-          ...res,
-          components,
-          widgets: renderedWidgets,
-        };
-      }
-
       const res = (await getTransport().lsp.request(
         NOTIST_SERVER_ID,
         "notist/evalWidgets",
         {
           uri,
           ...(content !== undefined ? { text: content } : {}),
-          render: {
-            assetBaseUrl: getWorkspaceAssetBaseUrl(),
-            mathMode: "raw",
-          },
+          format: "ir",
         },
       )) as PreviewWidgetsOutput | null;
+      // `notist/evalWidgets` narrows the LSP's per-document package asset
+      // allowlist (`doc_authorized_assets`) to widget-only assets; drop any
+      // cached full-document evaluation for this path so the next
+      // `evaluateDocument()` call re-authorizes document-level package assets
+      // (transitions, layout SVGs, declared views, etc.).
+      this.invalidateEvalCacheForPath(relPath);
       if (!res) return null;
 
-      const components = res.components ?? [];
-      if (components.length > 0) {
-        const tagMap = await this.ensureComponentsRegistered(components);
-        this.recordDocumentComponents(relPath, components, "widgets");
-        if (tagMap.size > 0) {
-          return {
-            ...res,
-            widgets: res.widgets.map((w) =>
-              w.html
-                ? { ...w, html: rewriteCustomElementTags(w.html, tagMap) }
-                : w,
-            ),
-          };
-        }
-      } else {
-        this.recordDocumentComponents(relPath, [], "widgets");
-      }
+      const components = res.manifest?.components ?? res.components ?? [];
+      const tagMap =
+        components.length > 0
+          ? await this.ensureComponentsRegistered(components)
+          : new Map<string, string>();
+      this.recordDocumentComponents(relPath, components, "widgets");
 
-      return res;
+      const assetBaseUrl = getWorkspaceAssetBaseUrl();
+      const renderedWidgets = await Promise.all(
+        res.widgets.map(async (w) => {
+          if (!w.ir) {
+            return w;
+          }
+          try {
+            const html = await renderEvaluatedWidgetWithWasm({
+              ir: w.ir,
+              manifest: res.manifest,
+              docPath: relPath,
+              assetBaseUrl,
+              mathMode: "raw",
+              preset: "preview",
+              tagMap,
+            });
+            return { ...w, html };
+          } catch (err) {
+            return {
+              ...w,
+              html: null,
+              error:
+                w.error ?? (err instanceof Error ? err.message : String(err)),
+            };
+          }
+        }),
+      );
+
+      return {
+        ...res,
+        components,
+        widgets: renderedWidgets,
+      };
     } catch {
       return null;
     }
@@ -1428,94 +1197,14 @@ export class NotistClient {
   }
 
   /**
-   * Registers any required Web Components for a `RenderDocumentResponse` and
-   * rewrites custom element tags in `res.html` when versioned hot-reload tags
-   * are active.
-   */
-  async prepareRenderedDocument(
-    res: RenderDocumentResponse | null,
-    relPath?: string,
-  ): Promise<RenderDocumentResponse | null> {
-    if (!res) return null;
-    const components = res.components ?? [];
-    if (components.length > 0) {
-      const tagMap = await this.ensureComponentsRegistered(components);
-      this.recordDocumentComponents(relPath, components, "render");
-      if (tagMap.size > 0 && res.html) {
-        return {
-          ...res,
-          html: rewriteCustomElementTags(res.html, tagMap),
-        };
-      }
-    } else {
-      this.recordDocumentComponents(relPath, [], "render");
-    }
-    return res;
-  }
-
-  /**
-   * Renders a full Notist document, preferring `evaluateDocument` + `@notist/html-wasm`
-   * when supported and falling back to legacy `notist/renderDocument` (or HTTP
-   * `/api/notist/render`) for older `notist` servers.
+   * Renders a full Notist document via `notist/evaluateDocument` + `@notist/html-wasm`.
    */
   async renderDocument(
     rootPath: string,
     relPath: string,
     options: RenderDocumentOptions = {},
   ): Promise<RenderDocumentResponse | null> {
-    if (!rootPath || !relPath || typeof window === "undefined") return null;
-
-    if (this.supportsEvaluateDocument()) {
-      const evaluated = await this.renderEvaluatedDocument(
-        rootPath,
-        relPath,
-        options,
-      );
-      if (evaluated) {
-        return evaluated;
-      }
-    }
-
-    const transport = getTransport();
-    const status = getLspClient().getStatus(NOTIST_SERVER_ID);
-    const caps = extractNotistLivePreviewCaps(status);
-
-    // Legacy fallback: HTTP /api/notist/render or LSP notist/renderDocument
-    if (
-      transport.renderNotistDocument &&
-      (!transport.capabilities.lspFull || !caps?.renderDocument)
-    ) {
-      try {
-        const res = await transport.renderNotistDocument(relPath, options);
-        return await this.prepareRenderedDocument(res, relPath);
-      } catch {
-        return null;
-      }
-    }
-    if (!caps?.renderDocument) return null;
-
-    const uri = relPathToFileUri(rootPath, relPath);
-    try {
-      if (options.text === undefined) {
-        await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
-      }
-      const res = (await transport.lsp.request(
-        NOTIST_SERVER_ID,
-        "notist/renderDocument",
-        {
-          uri,
-          ...(options.text !== undefined ? { text: options.text } : {}),
-          render: {
-            assetBaseUrl: getWorkspaceAssetBaseUrl(),
-            mathMode: options.mathMode ?? "raw",
-          },
-          ...(options.sourceMap ? { sourceMap: true } : {}),
-        },
-      )) as RenderDocumentResponse | null;
-      return await this.prepareRenderedDocument(res, relPath);
-    } catch {
-      return null;
-    }
+    return this.renderEvaluatedDocument(rootPath, relPath, options);
   }
 
   /**

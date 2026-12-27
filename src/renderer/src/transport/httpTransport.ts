@@ -66,8 +66,6 @@ import type {
 import type {
   EvaluateDocumentOptions,
   EvaluateDocumentResponse,
-  RenderDocumentOptions,
-  RenderDocumentResponse,
 } from "../notist/types";
 import { createHttpAssetUrlResolver } from "./assets";
 import type {
@@ -742,26 +740,6 @@ export function createHttpWsTransport(
             }),
           },
         );
-      } catch (err) {
-        if (isAuthStatusError(err)) throw err;
-        return null;
-      }
-    },
-    renderNotistDocument: async (
-      relPath: string,
-      renderOpts: RenderDocumentOptions = {},
-    ): Promise<RenderDocumentResponse | null> => {
-      try {
-        return await requestJson<RenderDocumentResponse>("/api/notist/render", {
-          method: "POST",
-          body: JSON.stringify({
-            relPath,
-            ...(renderOpts.text !== undefined ? { text: renderOpts.text } : {}),
-            assetBaseUrl: assets.notistAssetBaseUrl(),
-            mathMode: renderOpts.mathMode ?? "raw",
-            ...(renderOpts.sourceMap ? { sourceMap: true } : {}),
-          }),
-        });
       } catch (err) {
         if (isAuthStatusError(err)) throw err;
         return null;

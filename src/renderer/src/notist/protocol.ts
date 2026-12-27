@@ -113,7 +113,6 @@ export function extractNotistLivePreviewCaps(
   const evalWidgets = Boolean(rec.evalWidgets);
   const evalWidgetsIr = Boolean(rec.evalWidgetsIr);
   const evaluateDocument = Boolean(rec.evaluateDocument);
-  const renderDocument = Boolean(rec.renderDocument);
   const inspectDocument = Boolean(rec.inspectDocument);
   const readPackageAsset = Boolean(rec.readPackageAsset);
   const readVirtualDocument = Boolean(rec.readVirtualDocument);
@@ -122,7 +121,6 @@ export function extractNotistLivePreviewCaps(
     !evalWidgets &&
     !evalWidgetsIr &&
     !evaluateDocument &&
-    !renderDocument &&
     !inspectDocument &&
     !readPackageAsset &&
     !readVirtualDocument
@@ -136,7 +134,6 @@ export function extractNotistLivePreviewCaps(
     evalWidgets,
     evalWidgetsIr,
     evaluateDocument,
-    renderDocument,
     inspectDocument,
     readPackageAsset,
     readVirtualDocument,

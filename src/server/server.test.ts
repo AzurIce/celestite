@@ -1070,7 +1070,7 @@ describe("Headless server — --enable-orca flag, auth, 403 disabled state, atta
 });
 
 describe("Headless server — workspace/didChangeWatchedFiles invalidation for notist LSP", () => {
-  test("invalidates notist/renderDocument cache on external disk edits for both watched root files and unwatched subdirectories", async () => {
+  test("invalidates notist/evaluateDocument cache on external disk edits for both watched root files and unwatched subdirectories", async () => {
     const vault = await createTempVault();
     await writeFile(join(vault, "README.md"), "# Original Root\n\n$a + b$\n");
     await writeFile(
@@ -1110,8 +1110,9 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
         "        capabilities: {",
         "          experimental: {",
         "            notist: {",
-        "              renderDocument: true,",
+        "              evaluateDocument: true,",
         "              evalWidgets: true,",
+        "              evalWidgetsIr: true,",
         "              editorDecor: true,",
         "            },",
         "          },",
@@ -1133,7 +1134,7 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
         "    }",
         "    return;",
         "  }",
-        '  if (msg.method === "notist/renderDocument") {',
+        '  if (msg.method === "notist/evaluateDocument") {',
         '    const uri = String(msg.params?.uri ?? "");',
         '    const text = typeof msg.params?.text === "string" ? msg.params.text : undefined;',
         "    let content = text;",
@@ -1147,9 +1148,22 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
         '      jsonrpc: "2.0",',
         "      id: msg.id,",
         "      result: {",
-        '        html: `<article data-notifies="${watchedNotifyCount}">${content}</article>`,',
-        "        headings: [],",
-        "        components: [],",
+        "        irVersion: 1,",
+        "        title: content,",
+        "        ir: {",
+        "          span: { start: 0, end: content.length },",
+        '          kind: "document",',
+        "          body: {",
+        "            span: { start: 0, end: content.length },",
+        '            kind: "paragraph",',
+        '            content: { span: { start: 0, end: content.length }, kind: "text", value: content },',
+        "          },",
+        "        },",
+        "        manifest: { components: [] },",
+        "        error: null,",
+        "        missingImports: [],",
+        "        missingData: [],",
+        "        notifies: watchedNotifyCount,",
         "      },",
         "    });",
         "    return;",
@@ -1201,19 +1215,19 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
     });
     activeServers.push(srv);
 
-    const renderDoc = async (relPath: string): Promise<{ html: string }> => {
-      const res = await fetch(`${srv.baseUrl}/api/notist/render`, {
+    const evaluateDoc = async (relPath: string): Promise<{ title: string }> => {
+      const res = await fetch(`${srv.baseUrl}/api/notist/evaluate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ relPath }),
       });
       expect(res.status).toBe(200);
-      return (await res.json()) as { html: string };
+      return (await res.json()) as { title: string };
     };
 
     // 1. Prime cache for watched root file README.md
-    const rootV1 = await renderDoc("README.md");
-    expect(rootV1.html).toContain("Original Root");
+    const rootV1 = await evaluateDoc("README.md");
+    expect(rootV1.title).toContain("Original Root");
 
     // External edit on disk inserts 230+ CJK chars in front of README.md
     const cjkPrefix =
@@ -1224,18 +1238,18 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
     );
 
     // Wait for WorkspaceWatcher debounce to forward workspace/didChangeWatchedFiles
-    let rootHtml = "";
+    let rootTitle = "";
     for (let i = 0; i < 15; i++) {
       await new Promise((r) => setTimeout(r, 80));
-      rootHtml = (await renderDoc("README.md")).html;
-      if (rootHtml.includes("Updated Root")) break;
+      rootTitle = (await evaluateDoc("README.md")).title;
+      if (rootTitle.includes("Updated Root")) break;
     }
-    expect(rootHtml).toContain("Updated Root");
-    expect(rootHtml).not.toContain("Original Root");
+    expect(rootTitle).toContain("Updated Root");
+    expect(rootTitle).not.toContain("Original Root");
 
     // 2. Prime cache for unwatched subdirectory file docs/nested.md
-    const nestedV1 = await renderDoc("docs/nested.md");
-    expect(nestedV1.html).toContain("Original Nested");
+    const nestedV1 = await evaluateDoc("docs/nested.md");
+    expect(nestedV1.title).toContain("Original Nested");
 
     // Modify docs/nested.md externally while `docs/` is NOT watched
     await new Promise((r) => setTimeout(r, 25));
@@ -1244,10 +1258,10 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
       `${cjkPrefix}\n\n# Updated Nested\n\n$x + y$\n`,
     );
 
-    // Next /api/notist/render detects changed (mtimeMs, size) and sends
-    // workspace/didChangeWatchedFiles before notist/renderDocument!
-    const nestedV2 = await renderDoc("docs/nested.md");
-    expect(nestedV2.html).toContain("Updated Nested");
-    expect(nestedV2.html).not.toContain("Original Nested");
+    // Next /api/notist/evaluate detects changed (mtimeMs, size) and sends
+    // workspace/didChangeWatchedFiles before notist/evaluateDocument!
+    const nestedV2 = await evaluateDoc("docs/nested.md");
+    expect(nestedV2.title).toContain("Updated Nested");
+    expect(nestedV2.title).not.toContain("Original Nested");
   });
 });

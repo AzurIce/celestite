@@ -551,7 +551,6 @@ function summarizeCapabilities(caps?: LspServerCapabilities): string {
     if (notistExp.evalWidgets) parts.push("notist/evalWidgets");
     if (notistExp.evalWidgetsIr) parts.push("notist/evalWidgets(ir)");
     if (notistExp.evaluateDocument) parts.push("notist/evaluateDocument");
-    if (notistExp.renderDocument) parts.push("notist/renderDocument");
     if (notistExp.readPackageAsset) parts.push("notist/readPackageAsset");
     if (notistExp.readVirtualDocument) parts.push("notist/readVirtualDocument");
     if (notistExp.inspectDocument) parts.push("notist/inspectDocument");
@@ -667,17 +666,6 @@ function summarizeRpcResult(method: string, result: unknown): string {
       ? rec.manifest.components.length
       : 0;
     return rec.ir ? `wire IR, ${c} components` : "empty";
-  }
-  if (method === "notist/renderDocument") {
-    const rec = result as {
-      html?: string | null;
-      components?: unknown[];
-      error?: string | null;
-    };
-    if (rec.error && !rec.html) return "error";
-    const c = Array.isArray(rec.components) ? rec.components.length : 0;
-    const bytes = typeof rec.html === "string" ? rec.html.length : 0;
-    return `${bytes} chars, ${c} components`;
   }
   if (method === "notist/readPackageAsset") {
     const rec = result as { mimeType?: string; content?: string };

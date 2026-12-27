@@ -39,7 +39,7 @@ const EXPECTED_NOTIST_CAPABILITIES: readonly {
   key:
     | "editorDecor"
     | "evalWidgets"
-    | "renderDocument"
+    | "evaluateDocument"
     | "inspectDocument"
     | "readPackageAsset"
     | "readVirtualDocument";
@@ -58,10 +58,10 @@ const EXPECTED_NOTIST_CAPABILITIES: readonly {
       "Live evaluation & rendering of #... Notist widgets (diagrams, math, components)",
   },
   {
-    key: "renderDocument",
-    label: "notist/renderDocument",
+    key: "evaluateDocument",
+    label: "notist/evaluateDocument",
     purpose:
-      "Full-document HTML preview, headings, and component asset planning",
+      "Full-document lossless Wire IR evaluation, headings, and component asset planning",
   },
   {
     key: "inspectDocument",

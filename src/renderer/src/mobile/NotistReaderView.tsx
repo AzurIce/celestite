@@ -103,7 +103,7 @@ export function NotistReaderView(props: NotistReaderViewProps) {
         const transport = getTransport();
         let fallbackReason: string | undefined;
 
-        // 1. Primary path: Notist evaluateDocument + @notist/html-wasm (with legacy renderDocument fallback)
+        // 1. Primary path: Notist evaluateDocument + @notist/html-wasm
         try {
           let sourceForMap = props.sourceText ?? undefined;
           if (
@@ -114,30 +114,15 @@ export function NotistReaderView(props: NotistReaderViewProps) {
               .readFile(relPath)
               .catch(() => undefined);
           }
-          let res = null;
-          if (notistClient.supportsEvaluateDocument()) {
-            res = await notistClient.renderEvaluatedDocument(
-              vaultRoot,
-              relPath,
-              {
-                source: sourceForMap,
-                mathMode: "raw",
-                sourceMap: true,
-              },
-            );
-          } else if (transport.renderNotistDocument) {
-            const raw = await transport.renderNotistDocument(relPath, {
-              mathMode: "raw",
-              sourceMap: true,
-            });
-            res = await notistClient.prepareRenderedDocument(raw, relPath);
-          } else {
-            res = await notistClient.renderDocument(vaultRoot, relPath, {
+          const res = await notistClient.renderEvaluatedDocument(
+            vaultRoot,
+            relPath,
+            {
               source: sourceForMap,
               mathMode: "raw",
               sourceMap: true,
-            });
-          }
+            },
+          );
 
           if (seq !== reqSeq) return;
 

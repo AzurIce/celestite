@@ -1418,61 +1418,6 @@ export async function startCelestiteServer(
         return;
       }
 
-      if (pathname === "/api/notist/render" && method === "POST") {
-        const body = await readJsonBody(req);
-        const relPath =
-          typeof body.relPath === "string" ? body.relPath.trim() : "";
-        if (!relPath) {
-          sendJson(res, 400, { error: "Missing relPath" });
-          return;
-        }
-        const absPath = await workspace.resolveWorkspaceFile(relPath);
-        const status = await lspManager.ensureStarted("notist");
-        if (status.state !== "ready") {
-          sendJson(res, 503, {
-            error: status.message || "Notist LSP is not available",
-          });
-          return;
-        }
-        const text = typeof body.text === "string" ? body.text : undefined;
-        if (text === undefined) {
-          await syncDiskFingerprintForPath(absPath);
-        }
-        const uri = pathToFileURL(absPath).href;
-        const trimmedAssetBase =
-          typeof body.assetBaseUrl === "string" ? body.assetBaseUrl.trim() : "";
-        const rawAssetBase =
-          trimmedAssetBase.startsWith("/") ||
-          trimmedAssetBase.startsWith("http://") ||
-          trimmedAssetBase.startsWith("https://")
-            ? trimmedAssetBase
-            : "/api/files/";
-        const mathMode =
-          typeof body.mathMode === "string" ? body.mathMode : "raw";
-        const sourceMap = Boolean(body.sourceMap);
-
-        const rendered = await lspManager.request(
-          "notist",
-          "notist/renderDocument",
-          {
-            uri,
-            ...(text !== undefined ? { text } : {}),
-            render: {
-              assetBaseUrl: rawAssetBase,
-              mathMode,
-            },
-            ...(sourceMap ? { sourceMap: true } : {}),
-          },
-        );
-        const scrubbed = scrubHostPathsFromPayload(
-          rendered,
-          rootRealPath,
-          "relPath",
-        );
-        sendJson(res, 200, scrubbed);
-        return;
-      }
-
       if (pathname === "/api/outline" && method === "GET") {
         const relPath = url.searchParams.get("path")?.trim() ?? "";
         if (!relPath) {
@@ -1515,29 +1460,8 @@ export async function startCelestiteServer(
                 return;
               }
             } catch {
-              // Fall through to legacy renderDocument / documentSymbol
+              // Fall through to documentSymbol
             }
-          }
-          try {
-            const rendered = (await lspManager.request(
-              "notist",
-              "notist/renderDocument",
-              {
-                uri,
-                render: { assetBaseUrl: "/api/files/", mathMode: "raw" },
-              },
-            )) as { headings?: unknown[] } | null;
-            const headings = Array.isArray(rendered?.headings)
-              ? scrubHostPathsFromPayload(
-                  rendered.headings,
-                  rootRealPath,
-                  "relPath",
-                )
-              : [];
-            sendJson(res, 200, { relPath, headings, symbols: [] });
-            return;
-          } catch {
-            // Fall through to documentSymbol
           }
         }
         try {
