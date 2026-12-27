@@ -719,6 +719,96 @@ function normalizeAstInline(
   };
 }
 
+function normalizeAstAttr(
+  attr: unknown,
+  id: string,
+  index: SourceOffsetIndex,
+  fallbackIndex: number,
+): IrTreeNode {
+  if (!isRecord(attr)) {
+    return {
+      id,
+      label: "Attr",
+      detail: formatCompactScalar(attr) || `attr[${fallbackIndex}]`,
+      tone: "attr",
+      range: null,
+      children: [],
+    };
+  }
+
+  let detail: string | undefined;
+  let span = extractByteSpan(attr.span, index);
+
+  if (typeof attr.name === "string" && attr.name) {
+    detail = attr.name;
+  } else if (Array.isArray(attr.path)) {
+    const joined = attr.path
+      .filter((seg): seg is string => typeof seg === "string" && seg.length > 0)
+      .join("::");
+    if (joined) detail = joined;
+  } else if (attr.expr !== undefined) {
+    const summarized = summarizeAstExpr(attr.expr);
+    if (summarized) detail = summarized;
+    if (!span && isRecord(attr.expr)) {
+      span = extractByteSpan(attr.expr.span, index);
+    }
+  } else {
+    const keys = Object.keys(attr);
+    if (keys.length === 1) {
+      const variant = keys[0]!;
+      const payload = attr[variant];
+      if (Array.isArray(payload)) {
+        if (!span) {
+          span = extractByteSpan(payload[payload.length - 1], index);
+        }
+        const first = payload[0];
+        if (variant === "Id" && typeof first === "string") {
+          detail = `#${first}`;
+        } else if (variant === "Class" && typeof first === "string") {
+          detail = `.${first}`;
+        } else if (variant === "Tag" && typeof first === "string") {
+          detail = `@${first}`;
+        } else if (typeof first === "string" && first) {
+          detail = first;
+        } else if (first !== undefined) {
+          detail = `${variant}(${summarizeAstExpr(first)})`;
+        } else {
+          detail = variant;
+        }
+      } else if (isRecord(payload)) {
+        if (!span) {
+          span = extractByteSpan(payload.span, index);
+        }
+        if (typeof payload.name === "string" && payload.name) {
+          detail = payload.name;
+        } else if (payload.expr !== undefined) {
+          detail = summarizeAstExpr(payload.expr);
+        } else {
+          detail = variant;
+        }
+      } else if (typeof payload === "string" && payload) {
+        detail = payload;
+      } else {
+        detail = variant;
+      }
+    }
+  }
+
+  return {
+    id,
+    label: "Attr",
+    detail: detail ?? `attr[${fallbackIndex}]`,
+    tone: "attr",
+    range: span,
+    children: [],
+  };
+}
+
+function formatAstAttrInlineTag(attrNode: IrTreeNode): string {
+  const raw = attrNode.detail ?? "Attr";
+  return /^[#.@]/.test(raw) ? raw : `@${raw}`;
+}
+
 function normalizeAstBlock(
   raw: unknown,
   path: string,
@@ -745,6 +835,53 @@ function normalizeAstBlock(
       const ordered = Boolean(payload.ordered);
       const start = typeof payload.start === "number" ? payload.start : 1;
       const children: IrTreeNode[] = payload.items.map((itemRaw, idx) => {
+        // New Notist AST: first-class `ListItemPiece { attrs, blocks, span }`
+        if (isRecord(itemRaw) && Array.isArray(itemRaw.blocks)) {
+          const itemSpan = extractByteSpan(itemRaw.span, index);
+          const rawAttrs = Array.isArray(itemRaw.attrs) ? itemRaw.attrs : [];
+          const attrNodes = rawAttrs.map((attr, aIdx) =>
+            normalizeAstAttr(
+              attr,
+              `${path}/item-${idx}/attr-${aIdx}`,
+              index,
+              aIdx,
+            ),
+          );
+          const blockNodes = itemRaw.blocks.map((blk, bIdx) =>
+            normalizeAstBlock(blk, `${path}/item-${idx}/${bIdx}`, index),
+          );
+          const itemChildren = [...attrNodes, ...blockNodes];
+          const itemDetailParts: string[] = [];
+          if (attrNodes.length > 0) {
+            itemDetailParts.push(
+              attrNodes.map(formatAstAttrInlineTag).join(" "),
+            );
+          }
+          itemDetailParts.push(
+            `${blockNodes.length} block${blockNodes.length === 1 ? "" : "s"}`,
+          );
+          return {
+            id: `${path}/item-${idx}`,
+            label: "ListItem",
+            tags: [`#${idx}`],
+            detail: itemDetailParts.join(" · "),
+            tone: "block" as const,
+            range:
+              itemSpan ??
+              unionRanges(
+                itemChildren.map((c) => c.range),
+                index,
+              ),
+            meta: {
+              index: idx,
+              blockCount: blockNodes.length,
+              ...(attrNodes.length > 0 ? { attrCount: attrNodes.length } : {}),
+            },
+            children: itemChildren,
+          };
+        }
+
+        // Legacy Notist AST: bare `BlockPiece[]`
         const itemBlocks = Array.isArray(itemRaw)
           ? itemRaw.map((blk, bIdx) =>
               normalizeAstBlock(blk, `${path}/item-${idx}/${bIdx}`, index),
@@ -907,19 +1044,9 @@ export function buildAstTree(
   const out: IrTreeNode[] = [];
 
   if (Array.isArray(astJson.attrs) && astJson.attrs.length > 0) {
-    const attrNodes = astJson.attrs.map((attr, idx) => {
-      const rec = isRecord(attr) ? attr : {};
-      const name = typeof rec.name === "string" ? rec.name : `attr[${idx}]`;
-      const span = extractByteSpan(rec.span, index);
-      return {
-        id: `ast/attr/${idx}`,
-        label: "Attr",
-        detail: name,
-        tone: "attr" as const,
-        range: span,
-        children: [],
-      };
-    });
+    const attrNodes = astJson.attrs.map((attr, idx) =>
+      normalizeAstAttr(attr, `ast/attr/${idx}`, index, idx),
+    );
     out.push(...attrNodes);
   }
 
@@ -973,24 +1100,45 @@ function unwrapFragmentItems(
   path: string,
   symbols: Record<string, string>,
   index: SourceOffsetIndex,
-): { children: IrTreeNode[]; range: IrSourceRange | null } | null {
+): {
+  children: IrTreeNode[];
+  attrNodes: IrTreeNode[];
+  range: IrSourceRange | null;
+} | null {
   if (!isRecord(raw)) return null;
   const frag = raw.BlockFragment ?? raw.InlineFragment;
   if (!Array.isArray(frag)) return null;
   const items = Array.isArray(frag[0]) ? frag[0] : [];
+  const rawAttrs = Array.isArray(frag[1]) ? frag[1] : [];
   const span = extractByteSpan(frag[2], index);
+  const attrNodes = rawAttrs.map((attr, idx) => ({
+    ...normalizeLoweredExpr(attr, `${path}/attr-${idx}`, symbols, index),
+    tone: "attr" as const,
+  }));
   const children = items.map((item, idx) =>
     normalizeLoweredExpr(item, `${path}/${idx}`, symbols, index),
   );
   return {
     children,
+    attrNodes,
     range:
       span ??
       unionRanges(
-        children.map((c) => c.range),
+        [...attrNodes.map((a) => a.range), ...children.map((c) => c.range)],
         index,
       ),
   };
+}
+
+function summarizeLoweredAttrNode(node: IrTreeNode): string {
+  if (node.detail) {
+    if (node.detail.startsWith("fn=")) {
+      const fnName = node.detail.slice(3).split(" ")[0] ?? "";
+      if (fnName) return `@${formatEvaluatedFunctionName(fnName)}`;
+    }
+    return node.detail;
+  }
+  return node.label;
 }
 
 function normalizeLoweredExpr(
@@ -1010,10 +1158,16 @@ function normalizeLoweredExpr(
     };
   }
 
-  // Call: [callee, args, body, span]
+  // Call: [callee, args, body, span] (or [callee, args, body, attrs, span])
   if (Array.isArray(raw.Call)) {
-    const [callee, argsRaw, bodyRaw, spanRaw] = raw.Call;
+    const [callee, argsRaw, bodyRaw] = raw.Call;
     const args = Array.isArray(argsRaw) ? argsRaw : [];
+    const spanRaw =
+      raw.Call.length >= 5
+        ? extractByteSpan(raw.Call[4], index)
+          ? raw.Call[4]
+          : raw.Call[3]
+        : raw.Call[3];
     const callRange = extractByteSpan(spanRaw, index);
 
     if (isRecord(callee) && Array.isArray(callee.Builtin)) {
@@ -1024,7 +1178,7 @@ function normalizeLoweredExpr(
         ? "inline"
         : "block";
 
-      // Specialized clean rendering for `List(ordered, start, [BlockFragment...])`
+      // Specialized clean rendering for `List(ordered, start, [ListItem | BlockFragment...])`
       if (builtinName === "List") {
         const ordered =
           isRecord(args[0]) && typeof args[0].Bool === "boolean"
@@ -1034,8 +1188,16 @@ function normalizeLoweredExpr(
           isRecord(args[1]) && typeof args[1].Int === "number"
             ? args[1].Int
             : 1;
-        const listItems =
+        let listItems: unknown[] =
           isRecord(args[2]) && Array.isArray(args[2].List) ? args[2].List : [];
+        if (
+          listItems.length === 0 &&
+          isRecord(bodyRaw) &&
+          Array.isArray(bodyRaw.BlockFragment) &&
+          Array.isArray(bodyRaw.BlockFragment[0])
+        ) {
+          listItems = bodyRaw.BlockFragment[0];
+        }
         const children: IrTreeNode[] = listItems.map((itemRaw, idx) => {
           const unwrapped = unwrapFragmentItems(
             itemRaw,
@@ -1044,13 +1206,26 @@ function normalizeLoweredExpr(
             index,
           );
           if (unwrapped) {
+            const itemChildren = [
+              ...unwrapped.attrNodes,
+              ...unwrapped.children,
+            ];
+            const detailParts: string[] = [];
+            if (unwrapped.attrNodes.length > 0) {
+              detailParts.push(
+                unwrapped.attrNodes.map(summarizeLoweredAttrNode).join(" "),
+              );
+            }
+            detailParts.push(
+              `${unwrapped.children.length} block${unwrapped.children.length === 1 ? "" : "s"}`,
+            );
             return {
               id: `${path}/item-${idx}`,
               label: `Item[${idx}]`,
-              detail: `${unwrapped.children.length} block${unwrapped.children.length === 1 ? "" : "s"}`,
+              detail: detailParts.join(" · "),
               tone: "meta" as const,
               range: unwrapped.range,
-              children: unwrapped.children,
+              children: itemChildren,
             };
           }
           return normalizeLoweredExpr(
@@ -1069,6 +1244,95 @@ function normalizeLoweredExpr(
           tone: "block",
           range,
           meta: { builtin: "List", ordered, start },
+          children,
+        };
+      }
+
+      // Specialized clean rendering for `Builtin::ListItem`
+      if (builtinName === "ListItem") {
+        let bodyUnwrapped = unwrapFragmentItems(
+          bodyRaw,
+          `${path}/body`,
+          symbols,
+          index,
+        );
+        let usedFragArgIdx = -1;
+        if (!bodyUnwrapped && bodyRaw == null) {
+          for (let i = 0; i < args.length; i++) {
+            const candidate = unwrapFragmentItems(
+              args[i],
+              `${path}/arg-${i}`,
+              symbols,
+              index,
+            );
+            if (candidate) {
+              bodyUnwrapped = candidate;
+              usedFragArgIdx = i;
+              break;
+            }
+          }
+        }
+
+        const attrNodes: IrTreeNode[] = [...(bodyUnwrapped?.attrNodes ?? [])];
+        const argDetails: string[] = [];
+
+        for (let i = 0; i < args.length; i++) {
+          if (i === usedFragArgIdx) continue;
+          const arg = args[i];
+          if (isRecord(arg) && Array.isArray(arg.List)) {
+            if (arg.List.length > 0) {
+              for (let aIdx = 0; aIdx < arg.List.length; aIdx++) {
+                const attrNode = normalizeLoweredExpr(
+                  arg.List[aIdx],
+                  `${path}/attr-arg-${i}-${aIdx}`,
+                  symbols,
+                  index,
+                );
+                attrNodes.push({ ...attrNode, tone: "attr" });
+              }
+            }
+            continue;
+          }
+          const scalar = formatCompactScalar(arg);
+          if (scalar && !scalar.startsWith("[") && !scalar.startsWith("{")) {
+            argDetails.push(scalar);
+          }
+        }
+
+        const blockChildren: IrTreeNode[] = bodyUnwrapped
+          ? bodyUnwrapped.children
+          : bodyRaw != null
+            ? [normalizeLoweredExpr(bodyRaw, `${path}/body`, symbols, index)]
+            : [];
+        const children = [...attrNodes, ...blockChildren];
+        const detailParts: string[] = [];
+        if (attrNodes.length > 0) {
+          detailParts.push(attrNodes.map(summarizeLoweredAttrNode).join(" "));
+        }
+        if (argDetails.length > 0) {
+          detailParts.push(argDetails.join(", "));
+        }
+        detailParts.push(
+          `${blockChildren.length} block${blockChildren.length === 1 ? "" : "s"}`,
+        );
+
+        return {
+          id: path,
+          label: "ListItem",
+          detail: detailParts.join(" · "),
+          tone: "block",
+          range:
+            range ??
+            bodyUnwrapped?.range ??
+            unionRanges(
+              children.map((c) => c.range),
+              index,
+            ),
+          meta: {
+            builtin: "ListItem",
+            blockCount: blockChildren.length,
+            ...(attrNodes.length > 0 ? { attrCount: attrNodes.length } : {}),
+          },
           children,
         };
       }
@@ -1107,7 +1371,9 @@ function normalizeLoweredExpr(
           detail: `h${args[0].Int}`,
           tone: "block",
           range,
-          children: bodyUnwrapped?.children ?? [],
+          children: bodyUnwrapped
+            ? [...bodyUnwrapped.attrNodes, ...bodyUnwrapped.children]
+            : [],
         };
       }
 
@@ -1118,7 +1384,7 @@ function normalizeLoweredExpr(
         index,
       );
       const children: IrTreeNode[] = bodyUnwrapped
-        ? bodyUnwrapped.children
+        ? [...bodyUnwrapped.attrNodes, ...bodyUnwrapped.children]
         : bodyRaw != null
           ? [normalizeLoweredExpr(bodyRaw, `${path}/body`, symbols, index)]
           : [];
@@ -1156,7 +1422,7 @@ function normalizeLoweredExpr(
         index,
       );
       const children: IrTreeNode[] = bodyUnwrapped
-        ? bodyUnwrapped.children
+        ? [...bodyUnwrapped.attrNodes, ...bodyUnwrapped.children]
         : bodyRaw != null
           ? [normalizeLoweredExpr(bodyRaw, `${path}/body`, symbols, index)]
           : [];
@@ -1189,7 +1455,11 @@ function normalizeLoweredExpr(
       detail: calleeStr || undefined,
       tone: "call",
       range: callRange,
-      children: bodyUnwrapped?.children ?? [],
+      children: bodyUnwrapped
+        ? [...bodyUnwrapped.attrNodes, ...bodyUnwrapped.children]
+        : bodyRaw != null
+          ? [normalizeLoweredExpr(bodyRaw, `${path}/body`, symbols, index)]
+          : [],
     };
   }
 
@@ -1202,7 +1472,7 @@ function normalizeLoweredExpr(
       label: isBlock ? "BlockFragment" : "InlineFragment",
       tone: isBlock ? "block" : "inline",
       range: unwrapped.range,
-      children: unwrapped.children,
+      children: [...unwrapped.attrNodes, ...unwrapped.children],
     };
   }
 
@@ -1274,6 +1544,59 @@ export function buildLoweredTree(
   return { nodes, symbols };
 }
 
+function formatEvaluatedAnnotation(ann: unknown): string {
+  if (typeof ann === "string") {
+    const trimmed = ann.trim();
+    if (!trimmed) return "";
+    return trimmed.startsWith("@")
+      ? trimmed
+      : `@${formatEvaluatedFunctionName(trimmed)}`;
+  }
+  if (!isRecord(ann)) return formatCompactScalar(ann);
+  const rawType =
+    typeof ann.$type === "string"
+      ? ann.$type
+      : typeof ann.type === "string"
+        ? ann.type
+        : typeof ann.name === "string"
+          ? ann.name
+          : "";
+  const typeLabel = rawType
+    ? `@${formatEvaluatedFunctionName(rawType)}`
+    : "@ann";
+  const fieldsSummary = isRecord(ann.fields)
+    ? summarizeEvaluatedProps(ann.fields)
+    : isRecord(ann.args)
+      ? summarizeEvaluatedProps(ann.args)
+      : "";
+  return fieldsSummary ? `${typeLabel}(${fieldsSummary})` : typeLabel;
+}
+
+function summarizeEvaluatedAnnotations(annotations: unknown): string {
+  if (Array.isArray(annotations)) {
+    return annotations
+      .map(formatEvaluatedAnnotation)
+      .filter((s) => s.length > 0)
+      .join(" ");
+  }
+  if (isRecord(annotations)) {
+    const parts: string[] = [];
+    for (const [k, v] of Object.entries(annotations)) {
+      const label = `@${formatEvaluatedFunctionName(k)}`;
+      if (isRecord(v)) {
+        const fields = summarizeEvaluatedProps(v);
+        parts.push(fields ? `${label}(${fields})` : label);
+      } else if (v === null || v === undefined || v === true) {
+        parts.push(label);
+      } else {
+        parts.push(`${label}(${formatCompactScalar(v)})`);
+      }
+    }
+    return parts.join(" ");
+  }
+  return "";
+}
+
 function summarizeEvaluatedAttrs(attrs: unknown): string {
   if (!isRecord(attrs)) return "";
   const parts: string[] = [];
@@ -1296,8 +1619,16 @@ function summarizeEvaluatedAttrs(attrs: unknown): string {
         .join(" "),
     );
   }
+  if (attrs.annotations !== undefined) {
+    const annSummary = summarizeEvaluatedAnnotations(attrs.annotations);
+    if (annSummary) {
+      parts.push(annSummary);
+    }
+  }
   for (const [k, v] of Object.entries(attrs)) {
-    if (k === "id" || k === "classes" || k === "tags") continue;
+    if (k === "id" || k === "classes" || k === "tags" || k === "annotations") {
+      continue;
+    }
     if (v === null || v === undefined || v === "") continue;
     if (Array.isArray(v) && v.length === 0) continue;
     if (isRecord(v) && Object.keys(v).length === 0) continue;
@@ -1336,7 +1667,7 @@ function normalizeEvaluatedNode(
 
   const ctor = typeof raw.ctor === "string" ? raw.ctor : "node";
   const level = typeof raw.level === "string" ? raw.level : "";
-  const range = extractByteSpan(raw.span, index);
+  const rawRange = extractByteSpan(raw.span, index);
   const fnFull = typeof raw.function === "string" ? raw.function : "";
   const modFull = typeof raw.module === "string" ? raw.module : "";
 
@@ -1346,6 +1677,9 @@ function normalizeEvaluatedNode(
     if (raw.ordered && typeof raw.start === "number" && raw.start !== 1) {
       detailParts.push(`start=${raw.start}`);
     }
+  }
+  if (typeof raw.checked === "boolean") {
+    detailParts.push(raw.checked ? "[x]" : "[ ]");
   }
   if (typeof raw.depth === "number") {
     detailParts.push(`h${raw.depth}`);
@@ -1372,11 +1706,15 @@ function normalizeEvaluatedNode(
   if (attrsSummary) {
     detailParts.push(attrsSummary);
   }
+  const annotationsSummary = summarizeEvaluatedAnnotations(raw.annotations);
+  if (annotationsSummary && !attrsSummary.includes(annotationsSummary)) {
+    detailParts.push(annotationsSummary);
+  }
 
   const tone: IrBadgeTone =
     fnFull || modFull
       ? "call"
-      : level === "block"
+      : level === "block" || ctor === "list_item"
         ? "block"
         : level === "inline"
           ? "inline"
@@ -1387,12 +1725,26 @@ function normalizeEvaluatedNode(
   if (fnFull) meta.function = fnFull;
   if (modFull) meta.module = modFull;
   if (typeof raw.ordered === "boolean") meta.ordered = raw.ordered;
+  if (typeof raw.checked === "boolean") meta.checked = raw.checked;
+  if (Array.isArray(raw.annotations) && raw.annotations.length > 0) {
+    meta.annotationCount = raw.annotations.length;
+  }
 
-  const children = Array.isArray(raw.children)
-    ? raw.children.map((c, idx) =>
-        normalizeEvaluatedNode(c, `${path}/${idx}`, index),
-      )
-    : [];
+  const rawChildren = Array.isArray(raw.children)
+    ? raw.children
+    : Array.isArray(raw.blocks)
+      ? raw.blocks
+      : [];
+  const children = rawChildren.map((c, idx) =>
+    normalizeEvaluatedNode(c, `${path}/${idx}`, index),
+  );
+
+  const range =
+    rawRange ??
+    unionRanges(
+      children.map((c) => c.range),
+      index,
+    );
 
   return {
     id: path,

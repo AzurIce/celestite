@@ -1,13 +1,29 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  EditorSelection,
   EditorState,
+  Text,
   type Extension,
   type TransactionSpec,
 } from "@codemirror/state";
-import type { EditorView, ViewPlugin } from "@codemirror/view";
+import type {
+  Decoration,
+  DecorationSet,
+  EditorView,
+  ViewPlugin,
+} from "@codemirror/view";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { NotistClient } from "../../notist/client";
-import type { EditorDocument, PreviewWidgetsOutput } from "../../notist/types";
-import { createNotistLivePreviewExtension } from "./notistPreview";
+import type {
+  EditorDecor,
+  EditorDocument,
+  PreviewWidgetsOutput,
+} from "../../notist/types";
+import {
+  buildNotistDecorSet,
+  createNotistLivePreviewExtension,
+} from "./notistPreview";
 
 interface RecordedCall {
   rootPath: string;
@@ -408,5 +424,300 @@ describe("notistPreview live text & offset alignment", () => {
 
     expect(appliedSlotIds).toEqual(["math-v2"]);
     pluginInstance.destroy();
+  });
+});
+
+interface CollectedAttrDeco {
+  from: number;
+  to: number;
+  className?: string;
+  attributes?: Record<string, string>;
+  isReplace: boolean;
+}
+
+function collectNotistDecorations(set: DecorationSet): CollectedAttrDeco[] {
+  const out: CollectedAttrDeco[] = [];
+  const cursor = set.iter();
+  while (cursor.value) {
+    const deco = cursor.value as Decoration & {
+      spec?: {
+        class?: string;
+        attributes?: Record<string, string>;
+      };
+      point?: boolean;
+    };
+    out.push({
+      from: cursor.from,
+      to: cursor.to,
+      className: deco.spec?.class,
+      attributes: deco.spec?.attributes,
+      isReplace: Boolean(deco.point),
+    });
+    cursor.next();
+  }
+  return out;
+}
+
+describe("notistPreview indented leading @Attr alignment", () => {
+  test("applies --list-depth to multi-line indented @Attr blocks without double-counting attached list-item spans", () => {
+    const doc = Text.of([
+      "@Time {",
+      '  at: "+0.1s",',
+      "}",
+      "- Top item",
+      "  - Child item",
+      "    @Time {",
+      '      at: "+0.6s",',
+      "    }",
+      "    - Grandchild item",
+      '    @Stack { mode: "inline" }',
+      "    - Second grandchild",
+    ]);
+    const l = (n: number) => doc.line(n);
+
+    // Mirror Notist LSP where `list-item.span` may begin at its leading `@Attr`
+    // while `marker` sits on the `- ` line itself.
+    const decors: EditorDecor[] = [
+      {
+        kind: { type: "notist-attr", is_doc: false },
+        span: { from: l(1).from, to: l(3).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(4).from, to: l(4).from + 1 },
+          checkbox: null,
+        },
+        span: { from: l(1).from, to: l(11).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(5).from + 2, to: l(5).from + 3 },
+          checkbox: null,
+        },
+        span: { from: l(5).from + 2, to: l(11).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: { type: "notist-attr", is_doc: false },
+        span: { from: l(6).from + 4, to: l(8).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(9).from + 4, to: l(9).from + 5 },
+          checkbox: null,
+        },
+        span: { from: l(6).from + 4, to: l(9).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: { type: "notist-attr", is_doc: false },
+        span: { from: l(10).from + 4, to: l(10).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(11).from + 4, to: l(11).from + 5 },
+          checkbox: null,
+        },
+        span: { from: l(10).from + 4, to: l(11).to },
+        markers: [],
+        content: null,
+      },
+    ];
+
+    const idleState = EditorState.create({
+      doc,
+      extensions: [EditorState.tabSize.of(2)],
+    });
+    const idleDecos = collectNotistDecorations(
+      buildNotistDecorSet(idleState, decors, false),
+    );
+
+    // Top-level multi-line @Time (lines 1..3): depth 0 -> no --list-depth override
+    for (const ln of [1, 2, 3]) {
+      const attrLine = idleDecos.find(
+        (d) =>
+          d.from === l(ln).from &&
+          d.className?.includes("cm-notist-attr-block"),
+      );
+      expect(attrLine).toBeDefined();
+      expect(attrLine?.attributes).toBeUndefined();
+    }
+
+    // Depth-2 multi-line @Time (lines 6..8): matches grandchild depth 2 (NOT 0, NOT 3)
+    for (const ln of [6, 7, 8]) {
+      const attrLine = idleDecos.find(
+        (d) =>
+          d.from === l(ln).from &&
+          d.className?.includes("cm-notist-attr-block"),
+      );
+      expect(attrLine).toBeDefined();
+      expect(attrLine?.attributes).toEqual({ style: "--list-depth: 2" });
+      // Multi-line attr block must remain excluded from `.cm-list-cont-line`
+      expect(
+        idleDecos.some(
+          (d) => d.from === l(ln).from && d.className === "cm-list-cont-line",
+        ),
+      ).toBe(false);
+    }
+    expect(idleDecos.find((d) => d.from === l(6).from)?.className).toContain(
+      "cm-notist-attr-block-start",
+    );
+    expect(idleDecos.find((d) => d.from === l(8).from)?.className).toContain(
+      "cm-notist-attr-block-end",
+    );
+
+    // Depth-2 single-line indented @Stack (line 10): keeps cont-line + badge + hidden spaces when idle
+    expect(
+      idleDecos.find(
+        (d) => d.from === l(10).from && d.className === "cm-list-cont-line",
+      )?.attributes,
+    ).toEqual({ style: "--list-cont-depth: 2" });
+    expect(
+      idleDecos.some(
+        (d) => d.isReplace && d.from === l(10).from && d.to === l(10).from + 4,
+      ),
+    ).toBe(true);
+    expect(
+      idleDecos.some(
+        (d) =>
+          d.from === l(10).from + 4 &&
+          d.to === l(10).to &&
+          d.className === "cm-notist-attr-badge",
+      ),
+    ).toBe(true);
+
+    // Active single-line indented @Stack (line 10): reveals spaces with zero-shift active compensation
+    const activeState = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(l(10).from + 6),
+      extensions: [EditorState.tabSize.of(2)],
+    });
+    const activeDecos = collectNotistDecorations(
+      buildNotistDecorSet(activeState, decors, true),
+    );
+    expect(
+      activeDecos.some(
+        (d) => d.isReplace && d.from === l(10).from && d.to === l(10).from + 4,
+      ),
+    ).toBe(false);
+    expect(
+      activeDecos.find(
+        (d) =>
+          d.from === l(10).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 4" });
+    expect(
+      activeDecos.some(
+        (d) =>
+          d.from === l(10).from + 4 &&
+          d.to === l(10).to &&
+          d.className === "cm-notist-attr-inline",
+      ),
+    ).toBe(true);
+
+    // Theme rule keeps `.cm-notist-attr-block` aligned with `--list-depth` like `.cm-notist-widget-source`
+    const src = readFileSync(
+      resolve(import.meta.dir, "notistPreview.ts"),
+      "utf8",
+    );
+    const attrBlockRuleStart = src.indexOf('".cm-notist-attr-block": {');
+    const attrBlockRuleSlice = src.slice(
+      attrBlockRuleStart,
+      attrBlockRuleStart + 420,
+    );
+    expect(attrBlockRuleSlice).toContain(
+      'marginLeft: "calc(var(--list-depth, 0) * var(--list-step, 1.5em))"',
+    );
+  });
+
+  test("keeps @!DocAttr blocks at depth 0 and aligns depth-1 multi-line @Attr even when child span starts at marker", () => {
+    const doc = Text.of([
+      "@!View {",
+      '  title: "Timeline",',
+      "}",
+      "- Parent",
+      "  @Time {",
+      '    at: "+0.6s",',
+      "  }",
+      "  - Child",
+    ]);
+    const l = (n: number) => doc.line(n);
+
+    const decors: EditorDecor[] = [
+      {
+        kind: { type: "notist-attr", is_doc: true },
+        span: { from: l(1).from, to: l(3).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(4).from, to: l(4).from + 1 },
+          checkbox: null,
+        },
+        span: { from: l(4).from, to: l(8).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: { type: "notist-attr", is_doc: false },
+        span: { from: l(5).from + 2, to: l(7).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(8).from + 2, to: l(8).from + 3 },
+          checkbox: null,
+        },
+        span: { from: l(8).from + 2, to: l(8).to },
+        markers: [],
+        content: null,
+      },
+    ];
+
+    const state = EditorState.create({ doc });
+    const decos = collectNotistDecorations(
+      buildNotistDecorSet(state, decors, false),
+    );
+
+    expect(
+      decos.find(
+        (d) =>
+          d.from === l(1).from && d.className?.includes("cm-notist-attr-doc"),
+      )?.attributes,
+    ).toBeUndefined();
+
+    for (const ln of [5, 6, 7]) {
+      expect(
+        decos.find(
+          (d) =>
+            d.from === l(ln).from &&
+            d.className?.includes("cm-notist-attr-block"),
+        )?.attributes,
+      ).toEqual({ style: "--list-depth: 1" });
+    }
   });
 });

@@ -39,6 +39,7 @@ import {
   measureIndentColumns,
   measureVisualSpaces,
   sharedListLayoutTheme,
+  type NotistListItemSpan,
 } from "./listLayout";
 import {
   findMarkdownComments,
@@ -979,6 +980,42 @@ const focusField = StateField.define<boolean>({
   },
 });
 
+/**
+ * Computes the visual list nesting depth for a `notist-attr` block at `[from, to]`.
+ * Only counts enclosing `list-item` ancestors whose marker strictly precedes `from`,
+ * so a leading `@Attr` attached immediately above a list item (even when that item's
+ * LSP span includes the leading `@Attr`) inherits the item's own depth rather than
+ * double-counting itself.
+ */
+function computeNotistAttrListDepth(
+  doc: Text,
+  listItems: readonly NotistListItemSpan[],
+  from: number,
+  to: number,
+): number {
+  if (listItems.length === 0) return 0;
+  let effectiveTo = to;
+  while (effectiveTo > from) {
+    const ch = doc.sliceString(effectiveTo - 1, effectiveTo);
+    if (ch === "\n" || ch === "\r") {
+      effectiveTo -= 1;
+    } else {
+      break;
+    }
+  }
+  let depth = 0;
+  for (const item of listItems) {
+    if (
+      item.markerFrom < from &&
+      item.spanFrom <= from &&
+      effectiveTo <= item.spanTo
+    ) {
+      depth += 1;
+    }
+  }
+  return depth;
+}
+
 export function buildNotistDecorSet(
   state: EditorState,
   decors: readonly EditorDecor[],
@@ -1353,13 +1390,20 @@ export function buildNotistDecorSet(
           (from === doc.line(startLine).from && to >= doc.line(endLine).to);
 
         if (isBlockAttr) {
+          const attrListDepth = d.kind.is_doc
+            ? 0
+            : computeNotistAttrListDepth(doc, listItems, from, to);
+          const depthAttr =
+            attrListDepth > 0
+              ? { style: `--list-depth: ${attrListDepth}` }
+              : undefined;
           for (let ln = startLine; ln <= endLine; ln++) {
             const lineObj = doc.line(ln);
             const classes = ["cm-notist-attr-block"];
             if (d.kind.is_doc) classes.push("cm-notist-attr-doc");
             if (ln === startLine) classes.push("cm-notist-attr-block-start");
             if (ln === endLine) classes.push("cm-notist-attr-block-end");
-            addLine(lineObj.from, classes.join(" "));
+            addLine(lineObj.from, classes.join(" "), depthAttr);
           }
         } else {
           const active = isRangeTouched(state, focused, from, to);
@@ -1743,6 +1787,7 @@ const notistLivePreviewTheme = EditorView.theme({
     lineHeight: "1.6",
     color: "var(--text-secondary)",
     borderLeft: "2px solid var(--border-strong)",
+    marginLeft: "calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
     paddingLeft: "12px !important",
     paddingRight: "14px !important",
   },

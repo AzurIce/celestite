@@ -9,6 +9,7 @@ import {
 } from "@codemirror/state";
 import { keymap, type Command, type EditorView } from "@codemirror/view";
 import { measureIndentColumns, stripIndentColumns } from "./listLayout";
+import { findMarkdownComments } from "./markdownComments";
 
 export type ListItemType = "unordered" | "ordered" | "task";
 
@@ -21,6 +22,16 @@ export interface AnalyzedListLine {
   inFrontmatter: boolean;
   inFencedCode: boolean;
   inMathBlock: boolean;
+  inComment: boolean;
+  /** True when this line belongs to a standalone `@Attr` block attached immediately above a list item */
+  isLeadingAttr: boolean;
+  /** 1-based line number of the owning list item when `isLeadingAttr` is true, else `null` */
+  attrTargetLine: number | null;
+  /**
+   * 1-based first line owned by this item (includes immediately-preceding
+   * same-indent `@Attr` lines for `kind === "item"`; equals `lineNumber` otherwise).
+   */
+  startLine: number;
 
   indentLen: number;
   indentCols: number;
@@ -51,6 +62,13 @@ interface StackEntry {
   contentCol: number;
 }
 
+interface CandidateAttrBlock {
+  startLine: number;
+  endLine: number;
+  indentCols: number;
+  parentLine: number | null;
+}
+
 const FRONTMATTER_OPEN_RE = /^---[ \t]*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)[ \t]*$/;
 const THEMATIC_BREAK_RE =
@@ -61,6 +79,167 @@ const TASK_CHECKBOX_RE = /^\[([ xX])\](?:([ \t]+)|$)/;
 const OPEN_FENCE_RE = /^(`{3,}|~{3,})(.*)$/;
 const CLOSE_FENCE_RE = /^(`{3,}|~{3,})[ \t]*$/;
 const MATH_FENCE_RE = /^\$\$[ \t]*$/;
+const ATTR_HEAD_RE =
+  /^@([A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*)/;
+
+function findCommentBlockLines(doc: Text): Set<number> {
+  const commentLines = new Set<number>();
+  const comments = findMarkdownComments(doc);
+  for (const c of comments) {
+    const startLn = doc.lineAt(c.from).number;
+    const endPos = c.to > c.from ? c.to - 1 : c.from;
+    const endLn = doc.lineAt(endPos).number;
+    for (let ln = startLn; ln <= endLn; ln++) {
+      const line = doc.line(ln);
+      const { length: indentLen } = measureIndentColumns(line.text);
+      const contentStart = line.from + indentLen;
+      const contentEnd = line.from + line.text.trimEnd().length;
+      if (
+        c.isBlock ||
+        (contentStart >= c.from && contentEnd <= c.to) ||
+        (ln > startLn && ln < endLn)
+      ) {
+        commentLines.add(ln);
+      }
+    }
+  }
+  return commentLines;
+}
+
+/**
+ * Scans a standalone Notist `@Attr` block starting on `startLine` at `attrIndentCols`
+ * (supports bare `@Stack`, single-line `@Time { ... }` / `@Cue(...)`, stacked inline
+ * `@Stack @Time`, and multi-line `@Time {\n  ...\n}` / `@Cue(\n  ...\n)`).
+ * Returns the inclusive 1-based closing line number, or `null` if the line is not a
+ * valid closed standalone attribute block.
+ */
+function scanStandaloneAttrBlock(
+  doc: Text,
+  startLine: number,
+  attrIndentCols: number,
+  commentLines: ReadonlySet<number>,
+): number | null {
+  let curLn = startLine;
+  let curText = doc.line(curLn).text;
+  let pos = measureIndentColumns(curText).length;
+
+  const skipSpaces = () => {
+    while (
+      pos < curText.length &&
+      (curText[pos] === " " || curText[pos] === "\t")
+    ) {
+      pos += 1;
+    }
+  };
+
+  while (true) {
+    const headMatch = ATTR_HEAD_RE.exec(curText.slice(pos));
+    if (!headMatch) return null;
+    pos += headMatch[0].length;
+    skipSpaces();
+
+    if (pos >= curText.length) {
+      return curLn;
+    }
+
+    // Optional balanced `(...)` and/or `{...}` argument/body groups.
+    const scanBalancedGroup = (openCh: "(" | "{"): boolean => {
+      const closeFor = (ch: string): string =>
+        ch === "{" ? "}" : ch === "(" ? ")" : "]";
+      const delimStack: string[] = [closeFor(openCh)];
+      pos += 1;
+      let inDoubleQuote = false;
+
+      while (delimStack.length > 0) {
+        if (pos >= curText.length) {
+          curLn += 1;
+          if (curLn > doc.lines) return false;
+          if (commentLines.has(curLn)) return false;
+          curText = doc.line(curLn).text;
+          const nextIndent = measureIndentColumns(curText);
+          const nextRest = curText.slice(nextIndent.length);
+          if (nextRest.length > 0) {
+            if (nextIndent.cols < attrIndentCols) return false;
+            if (OPEN_FENCE_RE.test(nextRest) || MATH_FENCE_RE.test(nextRest)) {
+              return false;
+            }
+          }
+          pos = 0;
+          continue;
+        }
+
+        const ch = curText[pos]!;
+        if (inDoubleQuote) {
+          if (ch === "\\") {
+            pos += 2;
+            continue;
+          }
+          if (ch === '"') {
+            inDoubleQuote = false;
+          }
+          pos += 1;
+          continue;
+        }
+
+        if (ch === '"') {
+          inDoubleQuote = true;
+          pos += 1;
+          continue;
+        }
+
+        if (ch === "/" && curText[pos + 1] === "/") {
+          pos = curText.length;
+          continue;
+        }
+
+        if (ch === "{" || ch === "(" || ch === "[") {
+          delimStack.push(closeFor(ch));
+          pos += 1;
+          continue;
+        }
+
+        if (ch === "}" || ch === ")" || ch === "]") {
+          if (delimStack[delimStack.length - 1] !== ch) return false;
+          delimStack.pop();
+          pos += 1;
+          continue;
+        }
+
+        pos += 1;
+      }
+
+      return true;
+    };
+
+    if (curText[pos] === "(") {
+      if (!scanBalancedGroup("(")) return null;
+      skipSpaces();
+      if (pos < curText.length && curText[pos] === "{") {
+        if (!scanBalancedGroup("{")) return null;
+        skipSpaces();
+      }
+    } else if (curText[pos] === "{") {
+      if (!scanBalancedGroup("{")) return null;
+      skipSpaces();
+    } else if (curText[pos] === "@") {
+      // Bare attr followed by another `@Attr` on the same line (e.g. `@Stack @Time`)
+      continue;
+    } else {
+      // Trailing prose (e.g. `@alice please check this`) is NOT a standalone `@Attr`
+      return null;
+    }
+
+    if (pos >= curText.length) {
+      return curLn;
+    }
+
+    if (curText[pos] === "@") {
+      continue;
+    }
+
+    return null;
+  }
+}
 
 function measureSpacesAfter(
   str: string,
@@ -96,13 +275,16 @@ function findFrontmatterEndLine(doc: Text): number {
 
 /**
  * Pure synchronous CommonMark-aware list analyzer over a CM6 `Text` document.
- * Detects YAML frontmatter, fenced code blocks, math blocks, unordered/ordered/task
- * items, continuation lines, and exact subtree `endLine` ranges without LSP delay.
+ * Detects YAML frontmatter, fenced code blocks, math blocks, comment blocks,
+ * unordered/ordered/task items, immediately-preceding same-indent `@Attr` lines,
+ * continuation lines, and exact subtree `startLine`..`endLine` ranges without LSP delay.
  */
 export function analyzeListLines(doc: Text): AnalyzedListLine[] {
   const result: AnalyzedListLine[] = new Array(doc.lines);
   const stack: StackEntry[] = [];
   const frontmatterEnd = findFrontmatterEndLine(doc);
+  const commentLines = findCommentBlockLines(doc);
+  const candidateAttrs = new Map<number, CandidateAttrBlock>();
 
   let openFence: {
     char: string;
@@ -137,6 +319,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
         inFrontmatter: true,
         inFencedCode: false,
         inMathBlock: false,
+        inComment: false,
+        isLeadingAttr: false,
+        attrTargetLine: null,
+        startLine: ln,
         indentLen,
         indentCols,
         depth: 0,
@@ -207,6 +393,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
         inFrontmatter: false,
         inFencedCode: true,
         inMathBlock: false,
+        inComment: false,
+        isLeadingAttr: false,
+        attrTargetLine: null,
+        startLine: ln,
         indentLen,
         indentCols,
         depth: enclosingDepth,
@@ -253,6 +443,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
         inFrontmatter: false,
         inFencedCode: false,
         inMathBlock: true,
+        inComment: false,
+        isLeadingAttr: false,
+        attrTargetLine: null,
+        startLine: ln,
         indentLen,
         indentCols,
         depth: enclosingDepth,
@@ -279,6 +473,62 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
       continue;
     }
 
+    if (commentLines.has(ln)) {
+      if (rest.length > 0) {
+        while (
+          stack.length > 0 &&
+          stack[stack.length - 1]!.contentCol > indentCols
+        ) {
+          stack.pop();
+        }
+      }
+      const enclosingDepth = stack.length;
+      const top = enclosingDepth > 0 ? stack[enclosingDepth - 1]! : null;
+      const baseIndent = top ? top.contentCol : 0;
+      if (rest.length > 0) {
+        markStackEndLine(ln);
+      }
+      result[ln - 1] = {
+        lineNumber: ln,
+        from: line.from,
+        to: line.to,
+        text,
+        kind:
+          rest.length === 0
+            ? "blank"
+            : enclosingDepth > 0
+              ? "continuation"
+              : "plain",
+        inFrontmatter: false,
+        inFencedCode: false,
+        inMathBlock: false,
+        inComment: true,
+        isLeadingAttr: false,
+        attrTargetLine: null,
+        startLine: ln,
+        indentLen,
+        indentCols,
+        depth: enclosingDepth,
+        enclosingDepth,
+        baseIndent,
+        contentCol: baseIndent,
+        parentLine: top ? top.lineNumber : null,
+        endLine: ln,
+        listType: null,
+        bullet: null,
+        orderNumber: null,
+        orderDelimiter: null,
+        taskChecked: null,
+        markerFrom: line.from + indentLen,
+        markerEnd: line.from + indentLen,
+        afterMarkerWs: line.from + indentLen,
+        taskFrom: line.from + indentLen,
+        contentFrom: line.from + indentLen,
+        isEmpty: rest.length === 0,
+      };
+      continue;
+    }
+
     if (rest.length === 0) {
       const enclosingDepth = stack.length;
       const top = enclosingDepth > 0 ? stack[enclosingDepth - 1]! : null;
@@ -292,6 +542,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
         inFrontmatter: false,
         inFencedCode: false,
         inMathBlock: false,
+        inComment: false,
+        isLeadingAttr: false,
+        attrTargetLine: null,
+        startLine: ln,
         indentLen,
         indentCols,
         depth: enclosingDepth,
@@ -351,6 +605,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
             inFrontmatter: false,
             inFencedCode: true,
             inMathBlock: false,
+            inComment: false,
+            isLeadingAttr: false,
+            attrTargetLine: null,
+            startLine: ln,
             indentLen,
             indentCols,
             depth: enclosingDepth,
@@ -389,6 +647,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
           inFrontmatter: false,
           inFencedCode: false,
           inMathBlock: true,
+          inComment: false,
+          isLeadingAttr: false,
+          attrTargetLine: null,
+          startLine: ln,
           indentLen,
           indentCols,
           depth: enclosingDepth,
@@ -409,6 +671,68 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
           contentFrom: line.from + indentLen,
           isEmpty: false,
         };
+        continue;
+      }
+    }
+
+    if (rest.startsWith("@")) {
+      const attrEndLine = scanStandaloneAttrBlock(
+        doc,
+        ln,
+        indentCols,
+        commentLines,
+      );
+      if (attrEndLine !== null) {
+        candidateAttrs.set(attrEndLine, {
+          startLine: ln,
+          endLine: attrEndLine,
+          indentCols,
+          parentLine,
+        });
+        for (let k = ln; k <= attrEndLine; k++) {
+          const kLine = doc.line(k);
+          const kText = kLine.text;
+          const { cols: kIndentCols, length: kIndentLen } =
+            measureIndentColumns(kText);
+          const kRest = kText.slice(kIndentLen);
+          if (kRest.length > 0) {
+            markStackEndLine(k);
+          }
+          result[k - 1] = {
+            lineNumber: k,
+            from: kLine.from,
+            to: kLine.to,
+            text: kText,
+            kind: enclosingDepth > 0 ? "continuation" : "plain",
+            inFrontmatter: false,
+            inFencedCode: false,
+            inMathBlock: false,
+            inComment: false,
+            isLeadingAttr: false,
+            attrTargetLine: null,
+            startLine: k,
+            indentLen: kIndentLen,
+            indentCols: kIndentCols,
+            depth: enclosingDepth,
+            enclosingDepth,
+            baseIndent,
+            contentCol: baseIndent,
+            parentLine,
+            endLine: k,
+            listType: null,
+            bullet: null,
+            orderNumber: null,
+            orderDelimiter: null,
+            taskChecked: null,
+            markerFrom: kLine.from + kIndentLen,
+            markerEnd: kLine.from + kIndentLen,
+            afterMarkerWs: kLine.from + kIndentLen,
+            taskFrom: kLine.from + kIndentLen,
+            contentFrom: kLine.from + kIndentLen,
+            isEmpty: kRest.length === 0,
+          };
+        }
+        ln = attrEndLine;
         continue;
       }
     }
@@ -480,6 +804,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
           inFrontmatter: false,
           inFencedCode: false,
           inMathBlock: false,
+          inComment: false,
+          isLeadingAttr: false,
+          attrTargetLine: null,
+          startLine: ln,
           indentLen,
           indentCols,
           depth: enclosingDepth,
@@ -520,6 +848,10 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
       inFrontmatter: false,
       inFencedCode: false,
       inMathBlock: false,
+      inComment: false,
+      isLeadingAttr: false,
+      attrTargetLine: null,
+      startLine: ln,
       indentLen,
       indentCols,
       depth: enclosingDepth,
@@ -540,6 +872,33 @@ export function analyzeListLines(doc: Text): AnalyzedListLine[] {
       contentFrom: line.from + indentLen,
       isEmpty: false,
     };
+  }
+
+  // Attach contiguous same-indent standalone `@Attr` blocks immediately above
+  // each list item so indent/outdent/move/renumber operations keep them linked.
+  if (candidateAttrs.size > 0) {
+    for (let ln = 1; ln <= doc.lines; ln++) {
+      const item = result[ln - 1]!;
+      if (item.kind !== "item") continue;
+      let cursor = ln - 1;
+      while (cursor >= 1) {
+        const block = candidateAttrs.get(cursor);
+        if (
+          !block ||
+          block.indentCols !== item.indentCols ||
+          block.parentLine !== item.parentLine
+        ) {
+          break;
+        }
+        for (let k = block.startLine; k <= block.endLine; k++) {
+          const attrLine = result[k - 1]!;
+          attrLine.isLeadingAttr = true;
+          attrLine.attrTargetLine = ln;
+        }
+        item.startLine = block.startLine;
+        cursor = block.startLine - 1;
+      }
+    }
   }
 
   return result;
@@ -567,6 +926,13 @@ function getSiblingGroup(
   for (let ln = startScan; ln <= endScan; ln++) {
     const cur = lines[ln - 1]!;
     if (cur.kind === "blank") continue;
+    if (
+      cur.isLeadingAttr &&
+      cur.attrTargetLine !== null &&
+      lines[cur.attrTargetLine - 1]!.parentLine === parentLine
+    ) {
+      continue;
+    }
     if (cur.kind === "item" && cur.parentLine === parentLine) {
       group.push(ln);
       if (ln === itemLine) {
@@ -638,6 +1004,13 @@ function parentEndsWithOrderedRun(
   for (let ln = parentLine + 1; ln <= parent.endLine; ln++) {
     const cur = lines[ln - 1]!;
     if (cur.kind === "blank") continue;
+    if (
+      cur.isLeadingAttr &&
+      cur.attrTargetLine !== null &&
+      lines[cur.attrTargetLine - 1]!.parentLine === parentLine
+    ) {
+      continue;
+    }
     if (cur.kind === "item" && cur.parentLine === parentLine) {
       lastDirectChild = cur;
       ln = cur.endLine;
@@ -887,7 +1260,12 @@ export const indentListItems: Command = (view: EditorView): boolean => {
   let hasItem = false;
   for (let ln = startLine; ln <= endLine; ln++) {
     const info = lines[ln - 1]!;
-    if (info.inFrontmatter || info.inFencedCode || info.kind === "plain") {
+    if (
+      info.inFrontmatter ||
+      info.inFencedCode ||
+      info.inComment ||
+      (info.kind === "plain" && !info.isLeadingAttr)
+    ) {
       return false;
     }
     if (info.kind === "item") {
@@ -902,6 +1280,7 @@ export const indentListItems: Command = (view: EditorView): boolean => {
   // Map each root to its nearest preceding non-selected sibling.
   const rootSet = new Set(roots);
   const rootPlans: Array<{
+    startLine: number;
     rootLine: number;
     endLine: number;
     prevSiblingLine: number;
@@ -934,6 +1313,7 @@ export const indentListItems: Command = (view: EditorView): boolean => {
     }
 
     rootPlans.push({
+      startLine: item.startLine,
       rootLine,
       endLine: item.endLine,
       prevSiblingLine,
@@ -980,7 +1360,7 @@ export const indentListItems: Command = (view: EditorView): boolean => {
   const directShiftByLine = new Map<number, number>();
 
   for (const plan of rootPlans) {
-    for (let ln = plan.rootLine; ln <= plan.endLine; ln++) {
+    for (let ln = plan.startLine; ln <= plan.endLine; ln++) {
       const text = nextLines[ln - 1]!;
       if (text.length === 0) continue;
       nextLines[ln - 1] = shiftLineText(text, plan.deltaCols);
@@ -1050,7 +1430,12 @@ export const outdentListItems: Command = (view: EditorView): boolean => {
   let hasItem = false;
   for (let ln = startLine; ln <= endLine; ln++) {
     const info = lines[ln - 1]!;
-    if (info.inFrontmatter || info.inFencedCode || info.kind === "plain") {
+    if (
+      info.inFrontmatter ||
+      info.inFencedCode ||
+      info.inComment ||
+      (info.kind === "plain" && !info.isLeadingAttr)
+    ) {
       return false;
     }
     if (info.kind === "item") {
@@ -1077,6 +1462,7 @@ function performOutdentOnRoots(
   const rootSet = new Set(roots);
 
   const plans: Array<{
+    startLine: number;
     rootLine: number;
     endLine: number;
     parentLine: number | null;
@@ -1092,6 +1478,7 @@ function performOutdentOnRoots(
     const deltaCols = targetCol - item.indentCols;
     if (deltaCols >= 0) continue;
     plans.push({
+      startLine: item.startLine,
       rootLine,
       endLine: item.endLine,
       parentLine: item.parentLine,
@@ -1162,7 +1549,7 @@ function performOutdentOnRoots(
   const directShiftByLine = new Map<number, number>();
 
   for (const plan of plans) {
-    for (let ln = plan.rootLine; ln <= plan.endLine; ln++) {
+    for (let ln = plan.startLine; ln <= plan.endLine; ln++) {
       const text = nextLines[ln - 1]!;
       if (text.length === 0) continue;
       nextLines[ln - 1] = shiftLineText(text, plan.deltaCols);
@@ -1255,7 +1642,12 @@ export const enterListItem: Command = (view: EditorView): boolean => {
 
   const lines = analyzeListLines(doc);
   const info = lines[startLineObj.number - 1]!;
-  if (info.inFrontmatter || info.inFencedCode || info.kind !== "item") {
+  if (
+    info.inFrontmatter ||
+    info.inFencedCode ||
+    info.inComment ||
+    info.kind !== "item"
+  ) {
     return false;
   }
 
@@ -1319,6 +1711,11 @@ export const enterListItem: Command = (view: EditorView): boolean => {
         nextLines[info.lineNumber - 1] = `${indentStr}${info.bullet ?? "-"} `;
       }
 
+      for (let ln = info.startLine; ln < info.lineNumber; ln++) {
+        const t = nextLines[ln - 1]!;
+        if (t.length === 0) continue;
+        nextLines[ln - 1] = shiftLineText(t, deltaCols);
+      }
       for (let ln = info.lineNumber + 1; ln <= info.endLine; ln++) {
         const t = nextLines[ln - 1]!;
         if (t.length === 0) continue;
@@ -1523,7 +1920,7 @@ export const shiftEnterListItem: Command = (view: EditorView): boolean => {
 
   const lines = analyzeListLines(doc);
   const info = lines[startLineObj.number - 1]!;
-  if (info.inFrontmatter || info.inFencedCode) return false;
+  if (info.inFrontmatter || info.inFencedCode || info.inComment) return false;
 
   if (info.kind === "item") {
     const indent = " ".repeat(info.contentCol);
@@ -1593,7 +1990,12 @@ export const backspaceListItem: Command = (view: EditorView): boolean => {
   const lines = analyzeListLines(doc);
   const info = lines[lineObj.number - 1]!;
 
-  if (info.inFrontmatter || info.inFencedCode || info.kind !== "item") {
+  if (
+    info.inFrontmatter ||
+    info.inFencedCode ||
+    info.inComment ||
+    info.kind !== "item"
+  ) {
     return false;
   }
   if (sel.head !== info.contentFrom) {
@@ -1692,7 +2094,12 @@ function moveListItem(view: EditorView, direction: -1 | 1): boolean {
 
   const lines = analyzeListLines(doc);
   const info = lines[startLineObj.number - 1]!;
-  if (info.inFrontmatter || info.inFencedCode || info.kind !== "item") {
+  if (
+    info.inFrontmatter ||
+    info.inFencedCode ||
+    info.inComment ||
+    info.kind !== "item"
+  ) {
     return false;
   }
 
@@ -1715,10 +2122,12 @@ function moveListItem(view: EditorView, direction: -1 | 1): boolean {
   const firstItem = lines[firstItemLine - 1]!;
   const secondItem = lines[secondItemLine - 1]!;
 
-  const blockAStart = firstItem.lineNumber;
+  const blockAStart = firstItem.startLine;
   const blockAEnd = firstItem.endLine;
-  const blockBStart = secondItem.lineNumber;
+  const blockBStart = secondItem.startLine;
   const blockBEnd = secondItem.endLine;
+  const firstAttrCount = firstItem.lineNumber - firstItem.startLine;
+  const secondAttrCount = secondItem.lineNumber - secondItem.startLine;
 
   // Record original ordered run start numbers before swapping
   const preferredStarts = new Map<number, number>();
@@ -1743,8 +2152,9 @@ function moveListItem(view: EditorView, direction: -1 | 1): boolean {
   const swapped = [...blockB, ...sep, ...blockA];
   rawLines.splice(blockAStart - 1, blockBEnd - blockAStart + 1, ...swapped);
 
-  const newFirstLine = blockAStart;
-  const newSecondLine = blockAStart + blockB.length + sep.length;
+  const newFirstLine = blockAStart + secondAttrCount;
+  const newSecondLine =
+    blockAStart + blockB.length + sep.length + firstAttrCount;
   const movedItemNewLine = direction === -1 ? newFirstLine : newSecondLine;
 
   const renumberSeeds = new Set<number>([newFirstLine, newSecondLine]);

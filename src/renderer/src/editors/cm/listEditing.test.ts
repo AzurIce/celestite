@@ -835,3 +835,269 @@ describe("Safety guards & editor integration", () => {
     expect(mdSrc).toContain("listEditing()");
   });
 });
+
+describe("Leading @Attr linkage (Scheme A: @Attr\\n- item)", () => {
+  test("analyzeListLines attaches same-indent single, stacked, and multi-line @Attr blocks while ignoring code/math/comment/doc attrs and mismatched indents", () => {
+    const doc = Text.of([
+      "@!View {",
+      '  title: "Timeline"',
+      "}",
+      "@Stack",
+      '@Time { at: "+0.6s" }',
+      "- First",
+      "  @DeepOnlyForFirst",
+      "- Second",
+      "  @Stack",
+      "  @Time {",
+      '    at: "+1.2s",',
+      "  }",
+      "  - Child of second",
+      "```md",
+      "@CodeAttr",
+      "- fake code item",
+      "```",
+      "$$",
+      "@MathAttr",
+      "$$",
+      "- After math",
+      "%%",
+      "@CommentAttr",
+      "- fake comment item",
+      "%%",
+      "- After comment",
+    ]);
+
+    const lines = analyzeListLines(doc);
+
+    // @!View doc attr (lines 1..3) is NOT attached to `- First`
+    expect(lines[0]!.isLeadingAttr).toBe(false);
+    expect(lines[2]!.isLeadingAttr).toBe(false);
+
+    // Lines 4..5 (@Stack + @Time) attach to line 6 (`- First`)
+    expect(lines[3]).toMatchObject({ isLeadingAttr: true, attrTargetLine: 6 });
+    expect(lines[4]).toMatchObject({ isLeadingAttr: true, attrTargetLine: 6 });
+    expect(lines[5]).toMatchObject({
+      kind: "item",
+      startLine: 4,
+      endLine: 7,
+    });
+
+    // Line 7 (`  @DeepOnlyForFirst`, indent 2) does NOT attach to line 8 (`- Second`, indent 0)
+    expect(lines[6]).toMatchObject({
+      isLeadingAttr: false,
+      attrTargetLine: null,
+      parentLine: 6,
+    });
+    expect(lines[7]).toMatchObject({
+      kind: "item",
+      startLine: 8,
+      endLine: 13,
+    });
+
+    // Lines 9..12 (stacked + multi-line @Time) attach to line 13 (`  - Child of second`)
+    for (const idx of [8, 9, 10, 11]) {
+      expect(lines[idx]).toMatchObject({
+        isLeadingAttr: true,
+        attrTargetLine: 13,
+      });
+    }
+    expect(lines[12]).toMatchObject({
+      kind: "item",
+      parentLine: 8,
+      startLine: 9,
+      endLine: 13,
+    });
+
+    // Code block, math block, and comment block attrs are ignored
+    expect(lines[14]).toMatchObject({
+      inFencedCode: true,
+      isLeadingAttr: false,
+    });
+    expect(lines[15]).toMatchObject({ inFencedCode: true, kind: "plain" });
+    expect(lines[18]).toMatchObject({
+      inMathBlock: true,
+      isLeadingAttr: false,
+    });
+    expect(lines[20]).toMatchObject({ kind: "item", startLine: 21 });
+    expect(lines[22]).toMatchObject({ inComment: true, isLeadingAttr: false });
+    expect(lines[23]).toMatchObject({ inComment: true, kind: "plain" });
+    expect(lines[25]).toMatchObject({ kind: "item", startLine: 26 });
+  });
+
+  test("Tab / Shift-Tab shifts single-line, stacked, and multi-line leading @Attr blocks together with the item", () => {
+    const initial = [
+      "- Parent",
+      "@Stack",
+      "@Time {",
+      '  at: "+0.6s",',
+      "}",
+      "- Target",
+      "  - Grandchild",
+    ].join("\n");
+
+    const h = createHarness(initial, { line: 6, col: 4 });
+    expect(h.run(indentListItems)).toBe(true);
+
+    const indented = [
+      "- Parent",
+      "  @Stack",
+      "  @Time {",
+      '    at: "+0.6s",',
+      "  }",
+      "  - Target",
+      "    - Grandchild",
+    ].join("\n");
+    expect(h.text()).toBe(indented);
+    expect(h.cursor()).toMatchObject({ line: 6, col: 6 });
+
+    // Shift-Tab brings all leading @Attr lines and subtree back cleanly
+    expect(h.run(outdentListItems)).toBe(true);
+    expect(h.text()).toBe(initial);
+    expect(h.cursor()).toMatchObject({ line: 6, col: 4 });
+
+    // Multi-line selection covering @Attr + item also works seamlessly
+    const hSel = createHarness(initial, {
+      anchor: { line: 2, col: 0 },
+      head: { line: 6, col: 8 },
+    });
+    expect(hSel.run(indentListItems)).toBe(true);
+    expect(hSel.text()).toBe(indented);
+    expect(hSel.undo()).toBe(true);
+    expect(hSel.text()).toBe(initial);
+  });
+
+  test("does NOT drag differently-indented @Attr lines on Tab / Shift-Tab", () => {
+    // 1. Deeper-indented @Attr belongs to previous item's body, not next item
+    const initialDeeper = ["- Item 1", "  @InnerAttr", "- Item 2"].join("\n");
+    const h1 = createHarness(initialDeeper, { line: 3, col: 3 });
+    expect(h1.run(indentListItems)).toBe(true);
+    expect(h1.text()).toBe(
+      ["- Item 1", "  @InnerAttr", "  - Item 2"].join("\n"),
+    );
+
+    // 2. Shallower-indented @Attr above a more-indented item must NOT be shifted when outdenting the item
+    //    (here `  @ChildLevelAttr` at col 2 closes `  - Child 1`, so `    - Item` belongs to `- Parent` at col 0)
+    const initialOuter = [
+      "- Parent",
+      "  - Child 1",
+      "  @ChildLevelAttr",
+      "    - Item",
+    ].join("\n");
+    const h2 = createHarness(initialOuter, { line: 4, col: 6 });
+    expect(h2.run(outdentListItems)).toBe(true);
+    expect(h2.text()).toBe(
+      ["- Parent", "  - Child 1", "  @ChildLevelAttr", "- Item"].join("\n"),
+    );
+
+    // 3. Top-level @Attr at col 0 must NOT attach to a 2-space-indented list item
+    const initialCol0 = ["@TopAttr", "  - Indented"].join("\n");
+    const h3 = createHarness(initialCol0, { line: 2, col: 4 });
+    expect(h3.run(outdentListItems)).toBe(true);
+    expect(h3.text()).toBe(["@TopAttr", "- Indented"].join("\n"));
+  });
+
+  test("ordered list Enter & Tab/Shift-Tab keep sibling group intact across @Attr lines and renumber continuously", () => {
+    const initial = [
+      "1. a",
+      "@Time",
+      "2. b",
+      "@Stack",
+      "@Time {",
+      '  at: "+1.2s",',
+      "}",
+      "3. c",
+    ].join("\n");
+
+    // Enter after `1. a` inserts `2. ` and renumbers `2. b` -> `3. b`, `3. c` -> `4. c`
+    const hEnter = createHarness(initial, { line: 1, col: 4 });
+    expect(hEnter.run(enterListItem)).toBe(true);
+    expect(hEnter.text()).toBe(
+      [
+        "1. a",
+        "2. ",
+        "@Time",
+        "3. b",
+        "@Stack",
+        "@Time {",
+        '  at: "+1.2s",',
+        "}",
+        "4. c",
+      ].join("\n"),
+    );
+    expect(hEnter.cursor()).toMatchObject({ line: 2, col: 3 });
+    expect(hEnter.undo()).toBe(true);
+    expect(hEnter.text()).toBe(initial);
+
+    // Tab on `2. b` indents `@Time` + `2. b` -> `   @Time\n   1. b` and renumbers `3. c` -> `2. c`
+    const hTab = createHarness(initial, { line: 3, col: 3 });
+    expect(hTab.run(indentListItems)).toBe(true);
+    expect(hTab.text()).toBe(
+      [
+        "1. a",
+        "   @Time",
+        "   1. b",
+        "@Stack",
+        "@Time {",
+        '  at: "+1.2s",',
+        "}",
+        "2. c",
+      ].join("\n"),
+    );
+
+    // Shift-Tab restores exact original numbering and indentation
+    expect(hTab.run(outdentListItems)).toBe(true);
+    expect(hTab.text()).toBe(initial);
+  });
+
+  test("Alt+ArrowUp / Alt+ArrowDown moves leading @Attr blocks together with their list items and renumbers cleanly", () => {
+    const initial = [
+      "@Stack",
+      "1. First",
+      "   - Sub 1",
+      "",
+      "@Time {",
+      '  at: "+0.6s",',
+      "}",
+      "2. Second",
+      "   - Sub 2",
+    ].join("\n");
+
+    const h = createHarness(initial, { line: 8, col: 5 }); // `2. Se|cond`
+    expect(h.run(moveListItemUp)).toBe(true);
+    expect(h.text()).toBe(
+      [
+        "@Time {",
+        '  at: "+0.6s",',
+        "}",
+        "1. Second",
+        "   - Sub 2",
+        "",
+        "@Stack",
+        "2. First",
+        "   - Sub 1",
+      ].join("\n"),
+    );
+    expect(h.cursor()).toMatchObject({ line: 4, col: 5 });
+
+    expect(h.run(moveListItemDown)).toBe(true);
+    expect(h.text()).toBe(initial);
+    expect(h.cursor()).toMatchObject({ line: 8, col: 5 });
+  });
+
+  test("nested empty item Enter outdent and Backspace outdent keep leading @Attr aligned", () => {
+    const hEnter = createHarness("- Parent\n  @Time\n  - ", {
+      line: 3,
+      col: 4,
+    });
+    expect(hEnter.run(enterListItem)).toBe(true);
+    expect(hEnter.text()).toBe("- Parent\n@Time\n- ");
+
+    const hBs = createHarness("1. Parent\n   @Time\n   1. Child\n2. Next", {
+      line: 3,
+      col: 6,
+    });
+    expect(hBs.run(backspaceListItem)).toBe(true);
+    expect(hBs.text()).toBe("1. Parent\n@Time\n2. Child\n3. Next");
+    expect(hBs.cursor()).toMatchObject({ line: 3, col: 3 });
+  });
+});

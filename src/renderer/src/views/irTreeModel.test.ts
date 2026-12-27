@@ -236,6 +236,268 @@ describe("buildLoweredTree & buildAstTree", () => {
       "components.quality_utility_curve()",
     );
   });
+
+  test("normalizes new AST ListItemPiece ({ attrs, blocks, span }) alongside legacy BlockPiece[][]", () => {
+    const docText = [
+      "@Stack",
+      '@Time { at: "+0.6s" }',
+      "- 第一项",
+      "- 第二项",
+    ].join("\n");
+    const docIdx = createSourceOffsetIndex(docText);
+    const spanOf = (sub: string) => {
+      const pos = docText.indexOf(sub);
+      return {
+        start: encoder.encode(docText.slice(0, pos)).length,
+        end: encoder.encode(docText.slice(0, pos + sub.length)).length,
+      };
+    };
+
+    const stackSpan = spanOf("@Stack");
+    const timeSpan = spanOf('@Time { at: "+0.6s" }');
+    const item0Span = spanOf('@Stack\n@Time { at: "+0.6s" }\n- 第一项');
+    const item1Span = spanOf("- 第二项");
+    const para0Span = spanOf("第一项");
+    const para1Span = spanOf("第二项");
+
+    const astJson = {
+      attrs: [],
+      declarations: [],
+      blocks: [
+        {
+          List: {
+            ordered: false,
+            start: 1,
+            span: { start: 0, end: docIdx.totalUtf8 },
+            items: [
+              {
+                attrs: [
+                  { name: "Stack", span: stackSpan },
+                  { name: "Time", span: timeSpan },
+                ],
+                blocks: [
+                  {
+                    Paragraph: {
+                      inlines: [{ Text: ["第一项", para0Span] }],
+                      span: para0Span,
+                    },
+                  },
+                ],
+                span: item0Span,
+              },
+              {
+                attrs: [],
+                blocks: [
+                  {
+                    Paragraph: {
+                      inlines: [{ Text: ["第二项", para1Span] }],
+                      span: para1Span,
+                    },
+                  },
+                ],
+                span: item1Span,
+              },
+              {
+                attrs: [],
+                blocks: [],
+                span: item1Span,
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const nodes = buildAstTree(astJson, docIdx);
+    expect(nodes).toHaveLength(1);
+    const listNode = nodes[0]!;
+    expect(listNode.label).toBe("List");
+    expect(listNode.children).toHaveLength(3);
+
+    const li0 = listNode.children[0]!;
+    expect(li0.label).toBe("ListItem");
+    expect(li0.tone).toBe("block");
+    expect(li0.tags).toEqual(["#0"]);
+    expect(li0.detail).toBe("@Stack @Time · 1 block");
+    expect(li0.range?.startLine).toBe(1);
+    expect(li0.range?.displayEndLine).toBe(3);
+    expect(li0.meta).toEqual({ index: 0, blockCount: 1, attrCount: 2 });
+    expect(li0.children).toHaveLength(3);
+    expect(li0.children[0]).toMatchObject({
+      label: "Attr",
+      detail: "Stack",
+      tone: "attr",
+    });
+    expect(li0.children[0]?.range?.startLine).toBe(1);
+    expect(li0.children[1]).toMatchObject({
+      label: "Attr",
+      detail: "Time",
+      tone: "attr",
+    });
+    expect(li0.children[1]?.range?.startLine).toBe(2);
+    expect(li0.children[2]?.label).toBe("Paragraph");
+
+    const li1 = listNode.children[1]!;
+    expect(li1.label).toBe("ListItem");
+    expect(li1.tags).toEqual(["#1"]);
+    expect(li1.detail).toBe("1 block");
+    expect(li1.range?.startLine).toBe(4);
+    expect(li1.children).toHaveLength(1);
+
+    const li2Empty = listNode.children[2]!;
+    expect(li2Empty.label).toBe("ListItem");
+    expect(li2Empty.detail).toBe("0 blocks");
+    expect(li2Empty.children).toEqual([]);
+  });
+
+  test("normalizes lowered Builtin::ListItem with attrs, fragment attrs, and wrapper attr calls", () => {
+    const docText = ['@Time { at: "+0.6s" }', "- First", "- Second"].join("\n");
+    const docIdx = createSourceOffsetIndex(docText);
+    const spanOf = (sub: string) => {
+      const pos = docText.indexOf(sub);
+      return {
+        start: encoder.encode(docText.slice(0, pos)).length,
+        end: encoder.encode(docText.slice(0, pos + sub.length)).length,
+      };
+    };
+
+    const fullSpan = { start: 0, end: docIdx.totalUtf8 };
+    const timeSpan = spanOf('@Time { at: "+0.6s" }');
+    const item0Span = spanOf('@Time { at: "+0.6s" }\n- First');
+    const item1Span = spanOf("- Second");
+    const firstSpan = spanOf("First");
+    const secondSpan = spanOf("Second");
+
+    const loweredJson = {
+      attrs: [],
+      symbols: {
+        "7": "timeline::Time",
+        "8": "layout::Stack",
+      },
+      blocks: [
+        {
+          Call: [
+            { Builtin: ["List", fullSpan] },
+            [
+              { Bool: false },
+              { Int: 1 },
+              {
+                List: [
+                  {
+                    Call: [
+                      { Builtin: ["ListItem", item0Span] },
+                      [],
+                      {
+                        BlockFragment: [
+                          [
+                            {
+                              Call: [
+                                { Builtin: ["Para", firstSpan] },
+                                [],
+                                {
+                                  InlineFragment: [
+                                    [
+                                      {
+                                        Call: [
+                                          { Builtin: ["Text", firstSpan] },
+                                          [{ String: "First" }],
+                                          null,
+                                          firstSpan,
+                                        ],
+                                      },
+                                    ],
+                                    [],
+                                    firstSpan,
+                                  ],
+                                },
+                                firstSpan,
+                              ],
+                            },
+                          ],
+                          [
+                            {
+                              Call: [
+                                { Function: 7 },
+                                [{ String: "+0.6s" }],
+                                null,
+                                timeSpan,
+                              ],
+                            },
+                          ],
+                          item0Span,
+                        ],
+                      },
+                      item0Span,
+                    ],
+                  },
+                  {
+                    Call: [
+                      { Function: 8 },
+                      [],
+                      {
+                        Call: [
+                          { Builtin: ["ListItem", item1Span] },
+                          [],
+                          {
+                            BlockFragment: [
+                              [
+                                {
+                                  Call: [
+                                    { Builtin: ["Para", secondSpan] },
+                                    [],
+                                    null,
+                                    secondSpan,
+                                  ],
+                                },
+                              ],
+                              [],
+                              item1Span,
+                            ],
+                          },
+                          item1Span,
+                        ],
+                      },
+                      item1Span,
+                    ],
+                  },
+                ],
+              },
+            ],
+            null,
+            fullSpan,
+          ],
+        },
+      ],
+    };
+
+    const res = buildLoweredTree(loweredJson, docIdx);
+    const listNode = res.nodes[0]!;
+    expect(listNode.label).toBe("List");
+    expect(listNode.children).toHaveLength(2);
+
+    const item0 = listNode.children[0]!;
+    expect(item0.label).toBe("ListItem");
+    expect(item0.tone).toBe("block");
+    expect(item0.detail).toBe("@timeline::Time · 1 block");
+    expect(item0.meta).toEqual({
+      builtin: "ListItem",
+      blockCount: 1,
+      attrCount: 1,
+    });
+    expect(item0.range?.startLine).toBe(1);
+    expect(item0.range?.displayEndLine).toBe(2);
+    expect(item0.children).toHaveLength(2);
+    expect(item0.children[0]?.tone).toBe("attr");
+    expect(item0.children[0]?.detail).toContain("fn=timeline::Time");
+    expect(item0.children[1]?.label).toBe("Para");
+
+    const wrappedItem1 = listNode.children[1]!;
+    expect(wrappedItem1.label).toBe("Call");
+    expect(wrappedItem1.detail).toBe("fn=layout::Stack");
+    expect(wrappedItem1.children[0]?.label).toBe("ListItem");
+    expect(wrappedItem1.children[0]?.detail).toBe("1 block");
+    expect(wrappedItem1.children[0]?.range?.startLine).toBe(3);
+  });
 });
 
 describe("buildEvaluatedTree & deepest cursor match", () => {
@@ -329,6 +591,101 @@ describe("buildEvaluatedTree & deepest cursor match", () => {
     expect(validateQuerySelector("list").valid).toBe(false);
     expect(validateQuerySelector("unknown:list").valid).toBe(false);
     expect(validateQuerySelector("ctor:").valid).toBe(false);
+  });
+
+  test("normalizes evaluated list_item nodes with attrs, annotations, and span", () => {
+    const text = [
+      "@Stack",
+      '@Time { at: "+0.6s", duration: "2.0s" }',
+      "- **第一项**",
+    ].join("\n");
+    const index = createSourceOffsetIndex(text);
+    const total = index.totalUtf8;
+    const paraStart = encoder.encode(
+      '@Stack\n@Time { at: "+0.6s", duration: "2.0s" }\n- ',
+    ).length;
+
+    const evaluatedJson = {
+      attrs: {},
+      blocks: [
+        {
+          ctor: "list",
+          level: "block",
+          ordered: false,
+          attrs: {},
+          span: { start: 0, end: total },
+          children: [
+            {
+              ctor: "list_item",
+              level: "block",
+              span: { start: 0, end: total },
+              attrs: {
+                id: "step-1",
+                classes: ["featured"],
+                tags: ["intro"],
+              },
+              annotations: [
+                {
+                  $type: "path+__Notist/layout#lib.not::Stack",
+                  fields: {},
+                },
+                {
+                  $type: "path+__Notist/timeline#lib.not::Time",
+                  fields: { at: "+0.6s", duration: "2.0s" },
+                },
+              ],
+              children: [
+                {
+                  ctor: "paragraph",
+                  level: "block",
+                  attrs: {},
+                  span: { start: paraStart, end: total },
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const res = buildEvaluatedTree(evaluatedJson, index);
+    expect(res.nodes).toHaveLength(1);
+    const listItem = res.nodes[0]!.children[0]!;
+    expect(listItem.label).toBe("list_item");
+    expect(listItem.tone).toBe("block");
+    expect(listItem.detail).toContain("#step-1");
+    expect(listItem.detail).toContain(".featured");
+    expect(listItem.detail).toContain("@intro");
+    expect(listItem.detail).toContain("@layout::Stack");
+    expect(listItem.detail).toContain(
+      '@timeline::Time(at="+0.6s", duration="2.0s")',
+    );
+    expect(listItem.meta?.annotationCount).toBe(2);
+    expect(listItem.range?.startLine).toBe(1);
+    expect(listItem.range?.displayEndLine).toBe(3);
+    expect(listItem.children[0]?.label).toBe("paragraph");
+    expect(listItem.children[0]?.range?.startLine).toBe(3);
+
+    // Also verifies annotations nested inside `attrs.annotations` do not render as opaque `[1]`
+    const nestedAnnRes = buildEvaluatedTree(
+      {
+        blocks: [
+          {
+            ctor: "list_item",
+            span: { start: 0, end: total },
+            attrs: {
+              annotations: [{ $type: "Time", fields: { at: "+0.6s" } }],
+            },
+            children: [],
+          },
+        ],
+      },
+      index,
+    );
+    const nestedLi = nestedAnnRes.nodes[0]!;
+    expect(nestedLi.tone).toBe("block");
+    expect(nestedLi.detail).toBe('@Time(at="+0.6s")');
   });
 
   test("formats module-qualified function names concisely", () => {
