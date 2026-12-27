@@ -193,3 +193,15 @@ export interface NotistLspLivePreviewCaps {
   readPackageAsset: boolean;
   readVirtualDocument: boolean;
 }
+
+export type {
+  CelestiteCursorInfo,
+  CelestiteThemeMode,
+  CelestiteViewDefinition,
+  CelestiteViewHost,
+  CelestiteViewInstance,
+  DiscoveredPackageView,
+  NotistComponentModule,
+  ResolvedSourceSpan,
+  SourceSpan,
+} from "./packageViews";

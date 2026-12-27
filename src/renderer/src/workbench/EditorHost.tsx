@@ -1,8 +1,18 @@
 import { SlidesControl } from "./SlidesControl";
-import { createMemo, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { ActiveEditorSnapshot } from "@shared/orca";
+import { SplitRightIcon } from "../components/Icons";
+import { getNotistClient } from "../notist/client";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import { hasRemoteVaultSupport, transportCapabilities } from "../transport";
+import { isNotistInspectablePath } from "../views/irTreeModel";
 import { PaneDropShield } from "./PaneDropShield";
 import { withShortcutHint } from "./shortcuts";
 import type { TabManager } from "./tabs";
@@ -12,6 +22,8 @@ import type {
   TabInstance,
 } from "./types";
 import { createViewDragController } from "./viewDrag";
+
+const PACKAGE_VIEW_CONTENT_PROBE_DEBOUNCE_MS = 600;
 
 interface EditorHostProps {
   paneId: string;
@@ -31,6 +43,9 @@ export function EditorHost(props: EditorHostProps) {
   const viewDrag = createViewDragController(props.tabs);
   onSettled(() => () => viewDrag.dispose());
 
+  const notistClient = getNotistClient();
+  const [packageProbeTick, setPackageProbeTick] = createSignal(0);
+
   const activeMount = createMemo<ActiveEditorMount | null>(
     () => {
       const tab = props.tabs.getPaneActiveTab(props.paneId);
@@ -45,6 +60,57 @@ export function EditorHost(props: EditorHostProps) {
   );
 
   const activeDoc = createMemo(() => props.tabs.getPaneActiveDoc(props.paneId));
+
+  // Keep package-declared view discovery synchronized with Notist hot reloads
+  // and debounced document edits.
+  onSettled(() => {
+    let contentTimer: number | null = null;
+    const unsubHotReload = notistClient.onHotReload(() => {
+      setPackageProbeTick((n) => n + 1);
+    });
+    const unsubDocChanged = props.workspace.onDocContentChanged((ev) => {
+      const doc = activeDoc();
+      if (!doc || doc.id !== ev.docId || doc.virtualUri) return;
+      if (!isNotistInspectablePath(doc.name)) return;
+      if (contentTimer !== null) window.clearTimeout(contentTimer);
+      contentTimer = window.setTimeout(() => {
+        contentTimer = null;
+        setPackageProbeTick((n) => n + 1);
+      }, PACKAGE_VIEW_CONTENT_PROBE_DEBOUNCE_MS);
+    });
+
+    return () => {
+      if (contentTimer !== null) window.clearTimeout(contentTimer);
+      unsubHotReload();
+      unsubDocChanged();
+    };
+  });
+
+  // Lightweight discovery probe via `notist/renderDocument` so package-declared
+  // `celestiteView` buttons appear immediately on open even before CM6 Live
+  // Preview scrolls to or mounts the component.
+  createEffect(
+    () => {
+      const doc = activeDoc();
+      return {
+        rootPath: props.workspace.rootPath(),
+        docId: doc?.id ?? null,
+        relPath: doc && !doc.virtualUri ? getDocPath(doc) : "",
+        loaded: Boolean(doc?.loaded),
+        inspectable: Boolean(
+          doc && !doc.virtualUri && isNotistInspectablePath(doc.name),
+        ),
+        canRender: notistClient.supportsRenderDocument(),
+        tick: packageProbeTick(),
+      };
+    },
+    ({ rootPath, relPath, loaded, inspectable, canRender }) => {
+      if (!rootPath || !relPath || !inspectable || !canRender) return;
+      const doc = activeDoc();
+      const text = loaded && doc?.loaded ? doc.content : undefined;
+      void notistClient.discoverDocumentViews(rootPath, relPath, text);
+    },
+  );
 
   const pathSegments = createMemo(() => {
     const doc = activeDoc();
@@ -195,6 +261,9 @@ export function EditorHost(props: EditorHostProps) {
             clearPendingLocation: (seq) => {
               props.tabs.clearPendingLocation(seq);
             },
+            switchEditor: (editorId) => {
+              props.tabs.switchTabEditor(mount.tab.id, editorId);
+            },
           };
 
           return (
@@ -256,7 +325,61 @@ export function EditorHost(props: EditorHostProps) {
                             dragged?.editorId === editor.id
                           );
                         };
-                        return (
+                        const viewTitle = () => {
+                          const base = editor.description
+                            ? `${editor.label} — ${editor.description}`
+                            : `Switch to ${editor.label}`;
+                          if (editor.supportsSplitView) {
+                            return `${base} (drag to open in new tab or split, or Ctrl/Cmd+Click to open to the right)`;
+                          }
+                          return withShortcutHint(
+                            `${base} (drag to open in new tab or split)`,
+                            props.workspace.settings().shortcuts
+                              .switchEditorView,
+                          );
+                        };
+                        const openSplitRight = () => {
+                          const doc = activeDoc();
+                          if (!doc) return;
+                          if (props.tabs.activePaneId() !== props.paneId) {
+                            props.tabs.focusPane(props.paneId);
+                          }
+                          props.tabs.openSplitEditor(
+                            doc.id,
+                            editor.id,
+                            "right",
+                          );
+                        };
+                        const beginViewDrag = (e: PointerEvent) => {
+                          if (
+                            editor.supportsSplitView &&
+                            (e.metaKey || e.ctrlKey)
+                          ) {
+                            return;
+                          }
+                          const doc = props.workspace.getDocument(
+                            mount.tab.target.docId,
+                          );
+                          if (!doc) return;
+                          const switcherEl = (
+                            e.currentTarget as HTMLElement
+                          ).closest(
+                            ".editor-view-switcher",
+                          ) as HTMLElement | null;
+                          viewDrag.begin(
+                            e,
+                            {
+                              sourcePaneId: props.paneId,
+                              sourceTabId: mount.tab.id,
+                              docId: doc.id,
+                              editorId: editor.id,
+                              editorLabel: editor.label,
+                              docName: doc.name,
+                            },
+                            switcherEl,
+                          );
+                        };
+                        const renderViewButton = () => (
                           <button
                             type="button"
                             role="tab"
@@ -268,44 +391,54 @@ export function EditorHost(props: EditorHostProps) {
                               "is-active": isActive(),
                               "is-dragging": isDragging(),
                             }}
-                            title={withShortcutHint(
-                              `Switch to ${editor.label} (drag to open in new tab or split)`,
-                              props.workspace.settings().shortcuts
-                                .switchEditorView,
-                            )}
+                            title={viewTitle()}
                             onDragStart={(e) => e.preventDefault()}
-                            onPointerDown={(e) => {
-                              const doc = props.workspace.getDocument(
-                                mount.tab.target.docId,
-                              );
-                              if (!doc) return;
-                              const switcherEl = (
-                                e.currentTarget as HTMLElement
-                              ).closest(
-                                ".editor-view-switcher",
-                              ) as HTMLElement | null;
-                              viewDrag.begin(
-                                e,
-                                {
-                                  sourcePaneId: props.paneId,
-                                  sourceTabId: mount.tab.id,
-                                  docId: doc.id,
-                                  editorId: editor.id,
-                                  editorLabel: editor.label,
-                                  docName: doc.name,
-                                },
-                                switcherEl,
-                              );
-                            }}
-                            onClick={() =>
+                            onPointerDown={beginViewDrag}
+                            onClick={(e) => {
+                              if (
+                                editor.supportsSplitView &&
+                                (e.metaKey || e.ctrlKey)
+                              ) {
+                                openSplitRight();
+                                return;
+                              }
                               props.tabs.switchTabEditor(
                                 mount.tab.id,
                                 editor.id,
-                              )
-                            }
+                              );
+                            }}
                           >
                             {editor.label}
                           </button>
+                        );
+                        return (
+                          <Show
+                            when={editor.supportsSplitView}
+                            fallback={renderViewButton()}
+                          >
+                            <span
+                              class={{
+                                "editor-view-btn-group": true,
+                                "is-active": isActive(),
+                              }}
+                            >
+                              {renderViewButton()}
+                              <Show when={!isActive()}>
+                                <button
+                                  type="button"
+                                  class="editor-view-split-btn"
+                                  title={`Open ${editor.label} to the right`}
+                                  aria-label={`Open ${editor.label} to the right`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openSplitRight();
+                                  }}
+                                >
+                                  <SplitRightIcon size={11} />
+                                </button>
+                              </Show>
+                            </span>
+                          </Show>
                         );
                       }}
                     </For>

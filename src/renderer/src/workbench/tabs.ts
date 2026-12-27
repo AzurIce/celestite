@@ -435,6 +435,15 @@ export function createTabManager(
     }
   };
 
+  const isTextEditorTab = (editorId: string): boolean => {
+    const provider = resolver.getProvider(editorId);
+    return Boolean(
+      provider &&
+      provider.isTextEditor !== false &&
+      provider.loadsText !== false,
+    );
+  };
+
   const openLocation = (
     relPath: string,
     line: number,
@@ -459,7 +468,7 @@ export function createTabManager(
           if (
             active &&
             active.target.docId === doc.id &&
-            active.editorId !== "notist-ir"
+            isTextEditorTab(active.editorId)
           ) {
             targetPaneId = pId;
             matchedExistingTab = active;
@@ -469,7 +478,7 @@ export function createTabManager(
         if (!matchedExistingTab) {
           for (const [pId, pane] of Object.entries(state.panes)) {
             const tab = pane.tabs.find(
-              (t) => t.target.docId === doc.id && t.editorId !== "notist-ir",
+              (t) => t.target.docId === doc.id && isTextEditorTab(t.editorId),
             );
             if (tab) {
               targetPaneId = pId;
@@ -488,7 +497,9 @@ export function createTabManager(
           (t) => t.id === currentPane.activeTabId,
         );
         const preferredEditorId =
-          opts.preferTextEditorPane && currentActive?.editorId === "notist-ir"
+          opts.preferTextEditorPane &&
+          currentActive &&
+          !isTextEditorTab(currentActive.editorId)
             ? resolver.resolveDefault(doc)?.id
             : undefined;
         openFile(doc.id, {

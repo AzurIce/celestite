@@ -175,6 +175,12 @@ export const MEDIA_MIME_TYPES: Record<string, string> = {
   ".ogg": "video/ogg",
   ".mov": "video/quicktime",
   ".mkv": "video/x-matroska",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".aac": "audio/aac",
+  ".opus": "audio/opus",
   ".pdf": "application/pdf",
   ".eml": "message/rfc822",
   ".docx":

@@ -116,6 +116,8 @@ export interface EditorContext {
   getViewState: <T>() => T | undefined;
   /** Persist ephemeral view state for this tab across pane moves/splits. */
   setViewState: <T>(state: T) => void;
+  /** Switch the current tab to another available editor provider. */
+  switchEditor?: (editorId: string) => void;
 }
 
 /**
@@ -132,11 +134,28 @@ export interface EditorProviderDefinition {
   role: EditorRole;
   /** Whether the tab host should load UTF-8 file text into memory (default: true). */
   loadsText?: boolean;
+  /** Whether this editor is a text/code editor suitable as a source navigation target (default: true when loadsText !== false). */
+  isTextEditor?: boolean;
+  /** Optional tooltip description shown in the editor view switcher. */
+  description?: string;
+  /** Whether the view switcher offers a one-click right-split action for this view. */
+  supportsSplitView?: boolean;
   /** File extensions without leading dot (e.g. ["md", "markdown"]). */
   extensions?: readonly string[];
   /** Optional custom predicate when extension matching is not sufficient. */
   canOpen?: (doc: NoteDocument) => boolean;
   render: (ctx: EditorContext) => JSX.Element;
+}
+
+/**
+ * Source of dynamic editor providers discovered at runtime (e.g. Notist
+ * package-declared `celestiteView` providers).
+ */
+export interface DynamicEditorProviderSource {
+  getProvidersForDoc: (
+    doc: NoteDocument,
+  ) => readonly EditorProviderDefinition[];
+  getProviderById: (editorId: string) => EditorProviderDefinition | undefined;
 }
 
 /**

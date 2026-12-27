@@ -14,7 +14,13 @@ import type {
   WorkspaceChangeEvent,
   WorkspaceSessionState,
 } from "../shared/ipc";
-import { isNotistWatchTriggerPath, WorkspaceCore } from "./workspaceCore";
+import {
+  getMimeType,
+  handleWorkspaceAssetRequest,
+  isNotistWatchTriggerPath,
+  MEDIA_MIME_TYPES,
+  WorkspaceCore,
+} from "./workspaceCore";
 
 const tempDirs: string[] = [];
 
@@ -304,6 +310,124 @@ describe("WorkspaceCore settings sanitization", () => {
         await readFile(join(root, ".celestite", "settings.json"), "utf8"),
       ) as { minimap: string };
       expect(persisted.minimap).toBe("always");
+    } finally {
+      core.dispose();
+    }
+  });
+});
+
+describe("Audio MIME types and HTTP 206 Range asset streaming", () => {
+  test("maps common audio extensions to standard audio MIME types", () => {
+    const expected: Record<string, string> = {
+      ".wav": "audio/wav",
+      ".mp3": "audio/mpeg",
+      ".m4a": "audio/mp4",
+      ".flac": "audio/flac",
+      ".aac": "audio/aac",
+      ".opus": "audio/opus",
+    };
+
+    for (const [ext, mime] of Object.entries(expected)) {
+      expect(MEDIA_MIME_TYPES[ext]).toBe(mime);
+      expect(getMimeType(`/vault/audio/sample${ext}`)).toBe(mime);
+      expect(getMimeType(`/vault/audio/SAMPLE${ext.toUpperCase()}`)).toBe(mime);
+    }
+  });
+
+  test("serves audio assets with exact Content-Type and 206 Partial Content byte ranges", async () => {
+    const rawRoot = await makeTempDir("celestite-audio-range-");
+    const root = await realpath(rawRoot);
+    await mkdir(join(root, "audio"), { recursive: true });
+
+    const wavBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+      0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00,
+    ]);
+    const mp3Bytes = new Uint8Array([
+      0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb,
+    ]);
+    await writeFile(join(root, "audio", "clip.wav"), wavBytes);
+    await writeFile(join(root, "audio", "track.mp3"), mp3Bytes);
+
+    const core = new WorkspaceCore({ enableGit: false });
+    try {
+      const snap = await core.openWorkspace(root);
+      expect(snap).not.toBeNull();
+
+      // HEAD request returns 200 with Content-Type and Accept-Ranges
+      const headRes = await handleWorkspaceAssetRequest(
+        core,
+        "audio/clip.wav",
+        "HEAD",
+        null,
+      );
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get("Content-Type")).toBe("audio/wav");
+      expect(headRes.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(headRes.headers.get("Content-Length")).toBe(
+        String(wavBytes.length),
+      );
+
+      // Explicit byte range returns 206 with exact slice
+      const rangeRes = await handleWorkspaceAssetRequest(
+        core,
+        "audio/clip.wav",
+        "GET",
+        "bytes=0-7",
+      );
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get("Content-Type")).toBe("audio/wav");
+      expect(rangeRes.headers.get("Content-Range")).toBe(
+        `bytes 0-7/${wavBytes.length}`,
+      );
+      expect(rangeRes.headers.get("Content-Length")).toBe("8");
+      expect(new Uint8Array(await rangeRes.arrayBuffer())).toEqual(
+        wavBytes.slice(0, 8),
+      );
+
+      // Open-ended byte range on .mp3 returns 206 with audio/mpeg
+      const mp3RangeRes = await handleWorkspaceAssetRequest(
+        core,
+        "audio/track.mp3",
+        "GET",
+        "bytes=4-",
+      );
+      expect(mp3RangeRes.status).toBe(206);
+      expect(mp3RangeRes.headers.get("Content-Type")).toBe("audio/mpeg");
+      expect(mp3RangeRes.headers.get("Content-Range")).toBe(
+        `bytes 4-${mp3Bytes.length - 1}/${mp3Bytes.length}`,
+      );
+      expect(new Uint8Array(await mp3RangeRes.arrayBuffer())).toEqual(
+        mp3Bytes.slice(4),
+      );
+
+      // Suffix range bytes=-4
+      const suffixRes = await handleWorkspaceAssetRequest(
+        core,
+        "audio/clip.wav",
+        "GET",
+        "bytes=-4",
+      );
+      expect(suffixRes.status).toBe(206);
+      expect(suffixRes.headers.get("Content-Type")).toBe("audio/wav");
+      expect(suffixRes.headers.get("Content-Range")).toBe(
+        `bytes ${wavBytes.length - 4}-${wavBytes.length - 1}/${wavBytes.length}`,
+      );
+      expect(new Uint8Array(await suffixRes.arrayBuffer())).toEqual(
+        wavBytes.slice(-4),
+      );
+
+      // Out-of-bounds range returns 416
+      const invalidRangeRes = await handleWorkspaceAssetRequest(
+        core,
+        "audio/clip.wav",
+        "GET",
+        "bytes=999-1024",
+      );
+      expect(invalidRangeRes.status).toBe(416);
+      expect(invalidRangeRes.headers.get("Content-Range")).toBe(
+        `bytes */${wavBytes.length}`,
+      );
     } finally {
       core.dispose();
     }

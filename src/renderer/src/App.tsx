@@ -10,7 +10,7 @@ import type {
 } from "@shared/ipc";
 import { extractRemoteHostLabel } from "@shared/remoteVault";
 import { getVaultDisplayName } from "@shared/vaultRail";
-import { EDITOR_PROVIDERS } from "./editors";
+import { DYNAMIC_EDITOR_PROVIDER_SOURCES, EDITOR_PROVIDERS } from "./editors";
 import { getLspClient } from "./lsp/client";
 import { getNotistClient } from "./notist/client";
 import { getAssetHotReload } from "./store/assetHotReload";
@@ -65,7 +65,9 @@ interface PendingUnsavedGuard {
 export default function App() {
   const caps = () => transportCapabilities();
   const workspace = createWorkspaceState();
-  const resolver = createEditorResolver(EDITOR_PROVIDERS);
+  const resolver = createEditorResolver(EDITOR_PROVIDERS, {
+    dynamicSources: DYNAMIC_EDITOR_PROVIDER_SOURCES,
+  });
   const tabs = createTabManager(resolver, workspace);
   workspace.setOpenDocIdsProvider(() => tabs.getOpenDocIds());
   const layout = createWorkbenchLayout(

@@ -1,8 +1,17 @@
+import { createSignal } from "solid-js";
 import type { WorkspaceChangeEvent } from "../../../shared/ipc";
 import { buildWorkspaceFileUrl } from "../editors/media";
 import { getLspClient, relPathToFileUri } from "../lsp/client";
 import { isNotistVirtualUri } from "../lsp/virtualUri";
 import { getTransport } from "../transport";
+import {
+  buildPackageViewEditorId,
+  buildPackageViewKey,
+  extractCelestiteViewsFromModule,
+  type CelestiteViewDefinition,
+  type DiscoveredPackageView,
+  type NotistComponentModule,
+} from "./packageViews";
 import {
   buildNotistComponentCandidates,
   buildNotistRevisionRelPath,
@@ -44,18 +53,20 @@ export interface ComponentRuntimeState {
 interface InternalComponentState extends ComponentRuntimeState {
   comp: RequiredComponent;
   loaded: boolean;
+  views: CelestiteViewDefinition[];
+}
+
+interface DocumentComponentRecord {
+  fromRender: RequiredComponent[];
+  fromWidgets: RequiredComponent[];
 }
 
 export interface NotistClientOptions {
-  importModule?: (
-    url: string,
-  ) => Promise<{ default?: CustomElementConstructor }>;
+  importModule?: (url: string) => Promise<NotistComponentModule>;
 }
 
 const defaultImportModule = (url: string) =>
-  import(/* @vite-ignore */ url) as Promise<{
-    default?: CustomElementConstructor;
-  }>;
+  import(/* @vite-ignore */ url) as Promise<NotistComponentModule>;
 
 function extractPackageInnerPath(pkgPath: string): string | null {
   const clean = normalizeNotistRelPath(pkgPath);
@@ -284,18 +295,106 @@ export function rewriteCustomElementTags(
 export class NotistClient {
   private readonly componentStates = new Map<string, InternalComponentState>();
   private readonly loadingComponents = new Map<string, Promise<void>>();
+  private readonly docComponents = new Map<string, DocumentComponentRecord>();
+  private readonly inflightProbes = new Map<
+    string,
+    { key: string; promise: Promise<DiscoveredPackageView[]> }
+  >();
   private readonly importModule: (
     url: string,
-  ) => Promise<{ default?: CustomElementConstructor }>;
+  ) => Promise<NotistComponentModule>;
+  private readonly hasCustomImporter: boolean;
+  private readonly getPackageViewsVersion: () => number;
+  private readonly setPackageViewsVersion: (
+    updater: (prev: number) => number,
+  ) => number;
   private workspaceEpoch = 0;
   private hotReloadVersion = 0;
   private componentsDir = "";
   private unsubscribeFs: (() => void) | null = null;
   private readonly changeListeners = new Set<() => void>();
   private readonly hotReloadListeners = new Set<() => void>();
+  private readonly packageViewListeners = new Set<() => void>();
 
   constructor(options: NotistClientOptions = {}) {
     this.importModule = options.importModule ?? defaultImportModule;
+    this.hasCustomImporter = Boolean(options.importModule);
+    const [version, setVersion] = createSignal(0);
+    this.getPackageViewsVersion = version;
+    this.setPackageViewsVersion = setVersion;
+  }
+
+  private bumpPackageViewsVersion(): void {
+    this.setPackageViewsVersion((v) => v + 1);
+    for (const listener of this.packageViewListeners) {
+      listener();
+    }
+  }
+
+  private getMergedDocumentComponents(relPath: string): RequiredComponent[] {
+    const norm = normalizeNotistRelPath(relPath);
+    if (!norm) return [];
+    const rec = this.docComponents.get(norm);
+    if (!rec) return [];
+    const merged: RequiredComponent[] = [];
+    const seenTags = new Set<string>();
+    for (const comp of rec.fromRender) {
+      if (!comp.tag || seenTags.has(comp.tag)) continue;
+      seenTags.add(comp.tag);
+      merged.push(comp);
+    }
+    for (const comp of rec.fromWidgets) {
+      if (!comp.tag || seenTags.has(comp.tag)) continue;
+      seenTags.add(comp.tag);
+      merged.push(comp);
+    }
+    return merged;
+  }
+
+  private static componentsSignature(
+    comps: readonly RequiredComponent[],
+  ): string {
+    return comps
+      .map((c) => `${c.tag}\0${c.modulePath}\0${c.name}\0${c.entryPath ?? ""}`)
+      .join("\n");
+  }
+
+  private recordDocumentComponents(
+    relPath: string | undefined,
+    components: readonly RequiredComponent[],
+    source: "render" | "widgets",
+  ): void {
+    if (!relPath) return;
+    const norm = normalizeNotistRelPath(relPath);
+    if (!norm) return;
+    const prevMerged = this.getMergedDocumentComponents(norm);
+    const prevSig = NotistClient.componentsSignature(prevMerged);
+
+    const existing = this.docComponents.get(norm) ?? {
+      fromRender: [],
+      fromWidgets: [],
+    };
+    const nextList = components.filter((c) => Boolean(c?.tag));
+    if (source === "render") {
+      existing.fromRender = nextList;
+      // Full document render is authoritative; clear stale widget-only entries.
+      existing.fromWidgets = [];
+    } else {
+      existing.fromWidgets = nextList;
+    }
+
+    if (existing.fromRender.length === 0 && existing.fromWidgets.length === 0) {
+      this.docComponents.delete(norm);
+    } else {
+      this.docComponents.set(norm, existing);
+    }
+
+    const nextSig = NotistClient.componentsSignature(
+      this.getMergedDocumentComponents(norm),
+    );
+    if (nextSig !== prevSig) {
+      this.bumpPackageViewsVersion();
+    }
   }
 
   private ensureWorkspaceListener(): void {
@@ -442,6 +541,132 @@ export class NotistClient {
     };
   }
 
+  onPackageViewsChanged(listener: () => void): () => void {
+    this.ensureWorkspaceListener();
+    this.packageViewListeners.add(listener);
+    return () => {
+      this.packageViewListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Reactively returns all discovered `celestiteView` definitions declared by
+   * components used in `relPath`. Reading this inside a SolidJS computation
+   * tracks view discovery and component hot-reload revisions automatically.
+   */
+  getDocumentPackageViews(relPath: string): DiscoveredPackageView[] {
+    this.getPackageViewsVersion();
+    const comps = this.getMergedDocumentComponents(relPath);
+    if (comps.length === 0) return [];
+
+    const discovered: DiscoveredPackageView[] = [];
+    const seenKeys = new Set<string>();
+    for (const comp of comps) {
+      const state = this.componentStates.get(comp.tag);
+      if (!state || state.views.length === 0) continue;
+      for (const definition of state.views) {
+        const viewKey = buildPackageViewKey(comp, definition.id);
+        if (seenKeys.has(viewKey)) continue;
+        seenKeys.add(viewKey);
+        discovered.push({
+          viewKey,
+          editorId: buildPackageViewEditorId(viewKey),
+          componentTag: comp.tag,
+          componentModulePath: comp.modulePath,
+          componentName: comp.name,
+          revision: state.rev,
+          definition,
+        });
+      }
+    }
+    return discovered;
+  }
+
+  /**
+   * Reactively returns all currently registered `celestiteView` definitions
+   * across all loaded Notist components in the active workspace.
+   */
+  getAllRegisteredPackageViews(): DiscoveredPackageView[] {
+    this.getPackageViewsVersion();
+    const discovered: DiscoveredPackageView[] = [];
+    const seenKeys = new Set<string>();
+    for (const state of this.componentStates.values()) {
+      if (state.views.length === 0) continue;
+      const comp = state.comp;
+      for (const definition of state.views) {
+        const viewKey = buildPackageViewKey(comp, definition.id);
+        if (seenKeys.has(viewKey)) continue;
+        seenKeys.add(viewKey);
+        discovered.push({
+          viewKey,
+          editorId: buildPackageViewEditorId(viewKey),
+          componentTag: comp.tag,
+          componentModulePath: comp.modulePath,
+          componentName: comp.name,
+          revision: state.rev,
+          definition,
+        });
+      }
+    }
+    return discovered;
+  }
+
+  /**
+   * Looks up a discovered dynamic package view by its `editorId`
+   * (`notist-pkg-view:<viewKey>`). When `relPath` is provided, checks that
+   * document's discovered views first.
+   */
+  getPackageViewByEditorId(
+    editorId: string,
+    relPath?: string,
+  ): DiscoveredPackageView | undefined {
+    if (relPath) {
+      const docMatch = this.getDocumentPackageViews(relPath).find(
+        (v) => v.editorId === editorId,
+      );
+      if (docMatch) return docMatch;
+    }
+    return this.getAllRegisteredPackageViews().find(
+      (v) => v.editorId === editorId,
+    );
+  }
+
+  /**
+   * Lightweight discovery probe that renders `relPath` via `notist/renderDocument`
+   * to discover all required components and any exported `celestiteView`s even
+   * before CM6 Live Preview scrolls to or mounts the component.
+   */
+  async discoverDocumentViews(
+    rootPath: string,
+    relPath: string,
+    content?: string,
+  ): Promise<DiscoveredPackageView[]> {
+    const norm = normalizeNotistRelPath(relPath);
+    if (!rootPath || !norm) return [];
+
+    const probeKey = `${this.workspaceEpoch}\0${this.hotReloadVersion}\0${rootPath}\0${norm}\0${content ?? "\x01disk"}`;
+    const inflight = this.inflightProbes.get(norm);
+    if (inflight && inflight.key === probeKey) {
+      return inflight.promise;
+    }
+
+    const promise = (async () => {
+      await this.renderDocument(
+        rootPath,
+        norm,
+        content !== undefined ? { text: content } : {},
+      );
+      return this.getDocumentPackageViews(norm);
+    })().finally(() => {
+      if (this.inflightProbes.get(norm)?.promise === promise) {
+        this.inflightProbes.delete(norm);
+      }
+    });
+
+    this.inflightProbes.set(norm, { key: probeKey, promise });
+    return promise;
+  }
+
   /**
    * Reactive check for whether the external `notist` LSP server is ready
    * and advertises Notist protocol capabilities.
@@ -502,14 +727,21 @@ export class NotistClient {
     this.workspaceEpoch += 1;
     this.loadingComponents.clear();
     this.componentStates.clear();
+    this.docComponents.clear();
+    this.inflightProbes.clear();
     this.bumpHotReloadVersion();
+    this.bumpPackageViewsVersion();
   }
 
   rebindTransport(): void {
     this.unsubscribeFs?.();
     this.unsubscribeFs = null;
     this.resetWorkspace();
-    if (this.changeListeners.size > 0 || this.hotReloadListeners.size > 0) {
+    if (
+      this.changeListeners.size > 0 ||
+      this.hotReloadListeners.size > 0 ||
+      this.packageViewListeners.size > 0
+    ) {
       this.ensureWorkspaceListener();
     }
   }
@@ -573,8 +805,10 @@ export class NotistClient {
       )) as PreviewWidgetsOutput | null;
       if (!res) return null;
 
-      if (res.components?.length > 0) {
-        const tagMap = await this.ensureComponentsRegistered(res.components);
+      const components = res.components ?? [];
+      if (components.length > 0) {
+        const tagMap = await this.ensureComponentsRegistered(components);
+        this.recordDocumentComponents(relPath, components, "widgets");
         if (tagMap.size > 0) {
           return {
             ...res,
@@ -585,6 +819,8 @@ export class NotistClient {
             ),
           };
         }
+      } else {
+        this.recordDocumentComponents(relPath, [], "widgets");
       }
 
       return res;
@@ -600,16 +836,21 @@ export class NotistClient {
    */
   async prepareRenderedDocument(
     res: RenderDocumentResponse | null,
+    relPath?: string,
   ): Promise<RenderDocumentResponse | null> {
     if (!res) return null;
-    if (res.components?.length > 0) {
-      const tagMap = await this.ensureComponentsRegistered(res.components);
+    const components = res.components ?? [];
+    if (components.length > 0) {
+      const tagMap = await this.ensureComponentsRegistered(components);
+      this.recordDocumentComponents(relPath, components, "render");
       if (tagMap.size > 0 && res.html) {
         return {
           ...res,
           html: rewriteCustomElementTags(res.html, tagMap),
         };
       }
+    } else {
+      this.recordDocumentComponents(relPath, [], "render");
     }
     return res;
   }
@@ -639,7 +880,7 @@ export class NotistClient {
     ) {
       try {
         const res = await transport.renderNotistDocument(relPath, options);
-        return await this.prepareRenderedDocument(res);
+        return await this.prepareRenderedDocument(res, relPath);
       } catch {
         return null;
       }
@@ -664,7 +905,7 @@ export class NotistClient {
           ...(options.sourceMap ? { sourceMap: true } : {}),
         },
       )) as RenderDocumentResponse | null;
-      return await this.prepareRenderedDocument(res);
+      return await this.prepareRenderedDocument(res, relPath);
     } catch {
       return null;
     }
@@ -800,9 +1041,10 @@ export class NotistClient {
     logicalTag: string,
     startRev: number,
   ): { rev: number; tag: string } {
+    const hasCustomElements = typeof customElements !== "undefined";
     let rev = startRev;
     let candidate = rev === 0 ? logicalTag : `${logicalTag}-r${rev}`;
-    while (customElements.get(candidate)) {
+    while (hasCustomElements && customElements.get(candidate)) {
       rev += 1;
       candidate = `${logicalTag}-r${rev}`;
     }
@@ -817,15 +1059,21 @@ export class NotistClient {
     epoch: number,
   ): Promise<void> {
     const task = this.loadComponentScript(comp, targetTag, rev)
-      .then((loaded) => {
+      .then((result) => {
         if (
-          loaded &&
+          result.loaded &&
           this.workspaceEpoch === epoch &&
           this.componentStates.get(comp.tag) === state &&
           state.rev === rev
         ) {
+          const hadViews = state.views.length > 0;
+          const hasViews = result.views.length > 0;
           state.activeTag = targetTag;
           state.loaded = true;
+          state.views = result.views;
+          if (hadViews || hasViews) {
+            this.bumpPackageViewsVersion();
+          }
         }
       })
       .finally(() => {
@@ -841,13 +1089,19 @@ export class NotistClient {
    * Ensures every required component is registered (loading a fresh revisioned
    * module and custom element tag when its `assetHash` changes, its files were
    * dirtied, or the original tag is already occupied by a prior vault).
-   * Returns a map of `logicalTag -> activeTag` for all rewritten components.
+   * Also extracts any `celestiteView` / `celestiteViews` exports from the loaded
+   * module for dynamic EditorProvider registration & hot-reloading.
+   * Returns a map of `logicalTag -> activeTag` for all rewritten custom elements.
    */
   async ensureComponentsRegistered(
     components: readonly RequiredComponent[],
   ): Promise<Map<string, string>> {
     const tagMap = new Map<string, string>();
-    if (typeof customElements === "undefined" || components.length === 0) {
+    const hasCustomElements = typeof customElements !== "undefined";
+    if (
+      (!hasCustomElements && !this.hasCustomImporter) ||
+      components.length === 0
+    ) {
       return tagMap;
     }
 
@@ -876,6 +1130,7 @@ export class NotistClient {
             assetHash: incomingHash,
             comp,
             loaded: false,
+            views: [],
           };
           this.componentStates.set(comp.tag, state);
           await this.startComponentLoad(
@@ -924,7 +1179,10 @@ export class NotistClient {
             const inflight = this.loadingComponents.get(comp.tag);
             if (inflight) {
               await inflight;
-            } else if (!state.loaded && !customElements.get(state.activeTag)) {
+            } else if (
+              !state.loaded &&
+              !(hasCustomElements && customElements.get(state.activeTag))
+            ) {
               // Retry component registration if an earlier load failed transiently
               await this.startComponentLoad(
                 comp,
@@ -940,7 +1198,9 @@ export class NotistClient {
         if (
           this.workspaceEpoch === epoch &&
           state.activeTag &&
-          state.activeTag !== comp.tag
+          state.activeTag !== comp.tag &&
+          hasCustomElements &&
+          Boolean(customElements.get(state.activeTag))
         ) {
           tagMap.set(comp.tag, state.activeTag);
         }
@@ -962,7 +1222,8 @@ export class NotistClient {
     comp: RequiredComponent,
     targetTag: string,
     rev: number,
-  ): Promise<boolean> {
+  ): Promise<{ loaded: boolean; views: CelestiteViewDefinition[] }> {
+    const hasCustomElements = typeof customElements !== "undefined";
     const attemptedUrls: string[] = [];
     let lastError: unknown;
 
@@ -974,14 +1235,20 @@ export class NotistClient {
       try {
         const mod = await this.importModule(url);
         if (
+          hasCustomElements &&
           typeof mod?.default === "function" &&
           !customElements.get(targetTag)
         ) {
           customElements.define(targetTag, mod.default);
         }
-        if (customElements.get(targetTag)) return true;
+        const views = extractCelestiteViewsFromModule(mod);
+        const hasElement =
+          hasCustomElements && Boolean(customElements.get(targetTag));
+        if (hasElement || views.length > 0) {
+          return { loaded: true, views };
+        }
         lastError = new Error(
-          `Module did not define custom element <${targetTag}>`,
+          `Module did not define custom element <${targetTag}> or celestiteView`,
         );
       } catch (err) {
         lastError = err;
@@ -999,7 +1266,7 @@ export class NotistClient {
         `[Notist] Failed to load component <${comp.tag}> (tried: ${attemptedUrls.join(", ") || "none"}): ${reason}`,
       );
     }
-    return false;
+    return { loaded: false, views: [] };
   }
 }
 

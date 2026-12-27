@@ -1,7 +1,12 @@
 import { noteExtensions } from "@shared/languages";
+import { getNotistClient } from "../notist/client";
+import { createNotistPackageViewProviderSource } from "../notist/packageViews";
 import { IrInspectorView } from "../views/IrInspectorView";
 import { isNotistInspectablePath } from "../views/irTreeModel";
-import type { EditorProviderDefinition } from "../workbench/types";
+import type {
+  DynamicEditorProviderSource,
+  EditorProviderDefinition,
+} from "../workbench/types";
 import { CsvEditor } from "./CsvEditor";
 import { EmlViewer } from "./EmlViewer";
 import {
@@ -16,10 +21,18 @@ import {
 import { ImageViewer } from "./ImageViewer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { NotistEditor } from "./NotistEditor";
+import { NotistPackageViewEditor } from "./NotistPackageViewEditor";
 import { OfficeViewer } from "./OfficeViewer";
 import { PdfViewer } from "./PdfViewer";
 import { PlainTextEditor } from "./PlainTextEditor";
 import { VideoViewer } from "./VideoViewer";
+
+export const DYNAMIC_EDITOR_PROVIDER_SOURCES: readonly DynamicEditorProviderSource[] =
+  [
+    createNotistPackageViewProviderSource(getNotistClient, (ctx, editorId) => (
+      <NotistPackageViewEditor ctx={ctx} editorId={editorId} />
+    )),
+  ];
 
 /**
  * Central registry of tab content editors.
@@ -45,6 +58,7 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     id: "notist-ir",
     label: "Notist IR",
     role: "option",
+    isTextEditor: false,
     canOpen: (doc) => !doc.virtualUri && isNotistInspectablePath(doc.name),
     render: (ctx) => (
       <IrInspectorView workspace={ctx.workspace} editorCtx={ctx} />
