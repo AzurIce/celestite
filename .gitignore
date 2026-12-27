@@ -3,6 +3,8 @@ node_modules/
 .cache/
 out/
 dist/
+!vendor/notist-html-wasm/dist/
+!vendor/notist-html-wasm/dist/**
 release/
 target/
 test-results/
