@@ -1,4 +1,3 @@
-import { SlidesPreview } from "./slides";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -36,7 +35,6 @@ const lspManager = new LspManager();
 const workspaceService: WorkspaceService = new WorkspaceService(
   lspManager,
   () => {
-    slides.stop();
     void mcpServer.syncVaultRoot();
   },
 );
@@ -53,19 +51,6 @@ const mcpServer = new CelestiteMcpServer({
   renderer: createElectronMcpRendererAdapter(),
   cardStore: orcaCardStore,
 });
-const slides = new SlidesPreview(
-  (path) => workspaceService.resolveWorkspaceFile(path),
-  (state) => {
-    for (const win of BrowserWindow.getAllWindows())
-      win.webContents.send(IPC_CHANNELS.SLIDES_STATE, state);
-  },
-  () => lspManager.resolveWorkspaceTool("notist"),
-  (url) => shell.openExternal(url),
-  (cursor) => {
-    for (const win of BrowserWindow.getAllWindows())
-      win.webContents.send(IPC_CHANNELS.SLIDES_CURSOR, cursor);
-  },
-);
 const terminalManager = new TerminalManager(
   () => workspaceService.getRootPath(),
   app.getVersion(),
@@ -105,14 +90,6 @@ function registerIpcHandlers(): void {
     (): TransportCapabilities => DESKTOP_LOCAL_CAPABILITIES,
   );
 
-  ipcMain.handle(IPC_CHANNELS.SLIDES_START, (_, path: string) =>
-    slides.start(path),
-  );
-  ipcMain.on(IPC_CHANNELS.SLIDES_CURSOR, (_, cursor) => slides.locate(cursor));
-  ipcMain.handle(IPC_CHANNELS.SLIDES_STOP, () => slides.stop());
-  ipcMain.handle(IPC_CHANNELS.SLIDES_OPEN, () => slides.open());
-  ipcMain.handle(IPC_CHANNELS.SLIDES_UNAVAILABLE, () => slides.unavailable());
-  ipcMain.handle(IPC_CHANNELS.SLIDES_STATE, () => slides.snapshot());
   registerWorkspaceIpc(workspaceService);
   registerLspIpc(lspManager);
   registerTerminalIpc(terminalManager);
@@ -148,7 +125,6 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  mainWindow.on("closed", () => slides.stop());
   mainWindow.on("focus", () => {
     void mcpServer.markFocused();
   });
@@ -249,7 +225,6 @@ void app.whenReady().then(() => {
 app.on("before-quit", () => {
   remoteIpcHandle?.dispose();
   remoteIpcHandle = null;
-  slides.stop();
   orcaBridge.dispose();
   void mcpServer.stop();
   terminalManager.dispose();

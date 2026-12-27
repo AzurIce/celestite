@@ -1,4 +1,3 @@
-import { SlidesControl } from "./SlidesControl";
 import {
   createEffect,
   createMemo,
@@ -161,9 +160,6 @@ export function EditorHost(props: EditorHostProps) {
         keyed
         fallback={
           <div class="editor-empty">
-            <div class="empty-slides">
-              <SlidesControl />
-            </div>
             <Show
               when={props.workspace.rootPath() !== null}
               fallback={
@@ -405,13 +401,6 @@ export function EditorHost(props: EditorHostProps) {
                     </For>
                   </div>
                 </Show>
-                <SlidesControl
-                  path={
-                    activeDoc()?.virtualUri || isDeletedOnDisk()
-                      ? undefined
-                      : pathSegments().join("/")
-                  }
-                />
               </div>
 
               <Show when={hasExternalConflict()}>

@@ -12,7 +12,6 @@ import type {
   GitStatusSnapshot,
   ImportExternalResult,
   PickVaultIconResult,
-  SlidesState,
   VaultRailSnapshot,
   VaultSearchOptions,
   VaultSearchResult,
@@ -681,11 +680,6 @@ export function createHttpWsTransport(
     }
   };
 
-  const rejectUnsupported = (op: string): Promise<never> =>
-    Promise.reject(
-      new Error(`Operation "${op}" is not supported in remote mode`),
-    );
-
   const noopUnsub = () => () => {};
 
   const refreshCapabilities = async (): Promise<TransportCapabilities> => {
@@ -1138,18 +1132,6 @@ export function createHttpWsTransport(
       }
     },
     revealInFileManager: async () => {},
-
-    startSlides: () => rejectUnsupported("startSlides"),
-    stopSlides: async () => {},
-    openSlides: async () => {},
-    slidesUnavailable: async () =>
-      "Slides preview is only available for local vaults.",
-    slideCursor: () => {},
-    onSlideCursor: noopUnsub,
-    onSlidesState: (listener) => {
-      listener({ status: "idle" } satisfies SlidesState);
-      return () => {};
-    },
 
     lsp: {
       listStatus: async () => {

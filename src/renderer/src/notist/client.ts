@@ -1138,6 +1138,12 @@ export class NotistClient {
             format: "ir",
           },
         )) as PreviewWidgetsOutput | null;
+        // `notist/evalWidgets` narrows the LSP's per-document package asset
+        // allowlist (`doc_authorized_assets`) to widget-only assets; drop any
+        // cached full-document evaluation for this path so the next
+        // `evaluateDocument()` call re-authorizes document-level package assets
+        // (transitions, layout SVGs, declared views, etc.).
+        this.invalidateEvalCacheForPath(relPath);
         if (!res) return null;
 
         const components = res.manifest?.components ?? res.components ?? [];
@@ -1223,6 +1229,17 @@ export class NotistClient {
       return res;
     } catch {
       return null;
+    }
+  }
+
+  private invalidateEvalCacheForPath(relPath: string): void {
+    const norm = normalizeNotistRelPath(relPath);
+    if (!norm) return;
+    const needle = `\0${norm}\0`;
+    for (const key of this.evalCache.keys()) {
+      if (key.includes(needle)) {
+        this.evalCache.delete(key);
+      }
     }
   }
 

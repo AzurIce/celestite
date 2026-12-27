@@ -1284,20 +1284,6 @@ export class LspManager {
     };
   }
 
-  async resolveWorkspaceTool(command: string) {
-    const cwd = this.rootPath;
-    const epoch = this.workspaceEpoch;
-    if (!cwd) throw new Error("Open a workspace to preview slides.");
-    const env = await this.getEnvForRoot(cwd, "system", () => {});
-    const targetCmd =
-      command === "notist" && this.notistBin ? this.notistBin : command;
-    const executable = await this.resolveCommandFn(targetCmd, env.PATH);
-    if (epoch !== this.workspaceEpoch) throw new Error("Workspace changed.");
-    if (!executable)
-      throw new Error(targetCmd + " was not found on the workspace PATH.");
-    return { cwd, env, executable };
-  }
-
   private getEnvForRoot(
     rootPath: string,
     serverId: string,

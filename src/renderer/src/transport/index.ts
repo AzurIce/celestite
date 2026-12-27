@@ -126,13 +126,6 @@ function createNodeFallbackTransport(): CelestiteTransport {
     deleteEntry: async () => {},
     openExternal: async () => {},
     revealInFileManager: async () => {},
-    startSlides: async () => {},
-    stopSlides: async () => {},
-    openSlides: async () => {},
-    slidesUnavailable: async () => null,
-    slideCursor: () => {},
-    onSlideCursor: noopUnsub,
-    onSlidesState: noopUnsub,
     lsp: {
       listStatus: async () => [],
       ensureStarted: noop,

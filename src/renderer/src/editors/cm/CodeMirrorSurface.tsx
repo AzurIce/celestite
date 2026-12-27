@@ -1,4 +1,3 @@
-import { connectSlides } from "./slideSync";
 import {
   Compartment,
   EditorState,
@@ -46,7 +45,6 @@ export interface SurfaceLocationTarget {
 }
 
 interface CodeMirrorSurfaceProps {
-  slidePath?: () => string;
   tabId?: string;
   docId: string;
   content: string;
@@ -300,8 +298,6 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
       state: initialState,
       parent: hostEl,
     });
-    const disconnectSlides =
-      props.slidePath && connectSlides(view, props.slidePath);
 
     if (hasMatchingCachedDoc && cached) {
       // Always restore cached state (preserving full undo/redo history). Rebind
@@ -389,7 +385,6 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
         window.clearTimeout(flashTimer);
         flashTimer = null;
       }
-      disconnectSlides?.();
       unregisterReloadGuard?.();
       unsubscribeRemote?.();
       if (view && props.setViewState) {

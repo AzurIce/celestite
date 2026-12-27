@@ -252,7 +252,6 @@ export function NotistEditor(props: NotistEditorProps) {
       {(doc) => (
         <CodeMirrorSurface
           tabId={props.ctx.tabId}
-          slidePath={docPath}
           docId={doc().id}
           content={doc().content}
           extensions={extensions()}

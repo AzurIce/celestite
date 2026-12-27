@@ -10,7 +10,6 @@ export interface TransportCapabilities {
   search: boolean;
   terminal: boolean;
   orca: boolean;
-  slides: boolean;
   nativeDialogs: boolean;
   nativeFilePaths: boolean;
   shellIntegration: boolean;
@@ -27,7 +26,6 @@ export const DESKTOP_LOCAL_CAPABILITIES: TransportCapabilities = {
   search: true,
   terminal: true,
   orca: true,
-  slides: true,
   nativeDialogs: true,
   nativeFilePaths: true,
   shellIntegration: true,
@@ -54,7 +52,6 @@ export function createWebCapabilities(options?: {
     search: options?.search ?? true,
     terminal: options?.terminal ?? false,
     orca: options?.orca ?? false,
-    slides: false,
     nativeDialogs: false,
     nativeFilePaths: false,
     shellIntegration: false,
