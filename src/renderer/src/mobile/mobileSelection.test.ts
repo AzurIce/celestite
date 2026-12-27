@@ -483,6 +483,27 @@ describe("mobileSelection — Mode B block discovery, nested dedup, hit-test & r
     expect(blocks[0]!.element).toBe(pWithVideo as unknown as Element);
     expect(blocks[1]!.element).toBe(bareVideo as unknown as Element);
   });
+
+  test("collects both paragraph-wrapped and standalone <audio> blocks as selectable visual blocks", () => {
+    const root = new FakeElement("div");
+    const section = new FakeElement("section");
+    const pWithAudio = new FakeElement("p", {
+      "data-notist-line": "2",
+      "data-notist-line-end": "2",
+    }).append(new FakeElement("audio", { src: "/api/files/a.wav" }));
+    const bareAudio = new FakeElement("audio", {
+      src: "/api/files/b.mp3",
+      "data-notist-line": "4",
+      "data-notist-line-end": "4",
+    });
+    section.append(pWithAudio, bareAudio);
+    root.append(section);
+
+    const blocks = collectSelectableBlocks(root as unknown as Element, null);
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]!.element).toBe(pWithAudio as unknown as Element);
+    expect(blocks[1]!.element).toBe(bareAudio as unknown as Element);
+  });
 });
 
 describe("Mobile Orca context sync, one-shot selection chip & link navigation", () => {

@@ -29,6 +29,7 @@ import {
   markAssetElementErrored,
   stripAssetVersionParam,
 } from "../../store/assetHotReload";
+import { isAudioPath } from "../extensions";
 import {
   computeNotistListDepthAtRange,
   extractNotistListItems,
@@ -419,41 +420,96 @@ export function eventTargetsInteractiveControl(e: Event): boolean {
   return matchesInteractive(target);
 }
 
-function formatMissingVideoFallbackText(video: Element): string {
+const NOTIST_SOURCE_MAP_ATTRS = [
+  "data-notist-line",
+  "data-notist-line-end",
+  "data-notist-start",
+  "data-notist-end",
+  "notist-text",
+] as const;
+
+function htmlContainsMediaElement(html: string): boolean {
+  if (/<(?:video|audio)\b/i.test(html)) return true;
+  const imgRe = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  let match: RegExpExecArray | null;
+  while ((match = imgRe.exec(html)) !== null) {
+    const src = match[1] ?? match[2] ?? "";
+    if (src && isAudioPath(src)) return true;
+  }
+  return false;
+}
+
+function upgradeNotistAudioImages(container: HTMLElement): void {
+  const doc = container.ownerDocument ?? document;
+  for (const img of Array.from(container.querySelectorAll("img"))) {
+    const rawSrc =
+      img.getAttribute("data-celestite-asset-src") ??
+      img.getAttribute("data-src") ??
+      img.getAttribute("src") ??
+      "";
+    if (!isAudioPath(rawSrc) || !img.parentNode) continue;
+    const audio = doc.createElement("audio");
+    audio.controls = true;
+    audio.setAttribute("controls", "");
+    audio.preload = "metadata";
+    audio.setAttribute("preload", "metadata");
+    const src = img.getAttribute("src") ?? rawSrc;
+    if (src) {
+      audio.setAttribute("src", src);
+      audio.src = src;
+    }
+    const assetSrc = img.getAttribute("data-celestite-asset-src");
+    if (assetSrc) audio.setAttribute("data-celestite-asset-src", assetSrc);
+    const dataSrc = img.getAttribute("data-src");
+    if (dataSrc) audio.setAttribute("data-src", dataSrc);
+    const alt = img.getAttribute("alt");
+    if (alt) audio.setAttribute("aria-label", alt);
+    const title = img.getAttribute("title");
+    if (title) audio.title = title;
+    for (const attr of NOTIST_SOURCE_MAP_ATTRS) {
+      const val = img.getAttribute(attr);
+      if (val !== null) audio.setAttribute(attr, val);
+    }
+    img.parentNode.replaceChild(audio, img);
+  }
+}
+
+function formatMissingMediaFallbackText(media: Element): string {
+  const kind = media.tagName.toLowerCase() === "audio" ? "audio" : "video";
   const rawSrc =
-    video.getAttribute("data-celestite-asset-src") ??
-    video.getAttribute("data-src") ??
-    video.getAttribute("src") ??
-    video.querySelector?.("source")?.getAttribute("src") ??
+    media.getAttribute("data-celestite-asset-src") ??
+    media.getAttribute("data-src") ??
+    media.getAttribute("src") ??
+    media.querySelector?.("source")?.getAttribute("src") ??
     "";
   const alt =
-    video.getAttribute("aria-label") ?? video.getAttribute("title") ?? "";
+    media.getAttribute("aria-label") ?? media.getAttribute("title") ?? "";
   const cleanSrc = rawSrc.trim() ? stripAssetVersionParam(rawSrc.trim()) : "";
   const label = cleanSrc || "unknown";
   return alt.trim()
-    ? `Missing video: ${alt.trim()} (${label})`
-    : `Missing video: ${label}`;
+    ? `Missing ${kind}: ${alt.trim()} (${label})`
+    : `Missing ${kind}: ${label}`;
 }
 
-function attachNotistVideoErrorFallbacks(
+function attachNotistMediaErrorFallbacks(
   container: HTMLElement,
   onAfterReplace?: () => void,
   onAfterRecover?: () => void,
 ): void {
   const doc = container.ownerDocument ?? document;
-  const videos = Array.from(container.querySelectorAll("video"));
-  for (const video of videos) {
+  const mediaEls = Array.from(container.querySelectorAll("video, audio"));
+  for (const media of mediaEls) {
     const onError = () => {
-      if (!video.parentNode) return;
+      if (!media.parentNode) return;
       const fallback = doc.createElement("span");
       fallback.className = "cm-notist-media-fallback";
-      fallback.textContent = formatMissingVideoFallbackText(video);
-      video.parentNode.replaceChild(fallback, video);
+      fallback.textContent = formatMissingMediaFallbackText(media);
+      media.parentNode.replaceChild(fallback, media);
       onAfterReplace?.();
 
-      markAssetElementErrored(video, fallback, (nextUrl) => {
+      markAssetElementErrored(media, fallback, (nextUrl) => {
         if (!fallback.parentNode) return;
-        const sources = Array.from(video.querySelectorAll("source"));
+        const sources = Array.from(media.querySelectorAll("source"));
         if (sources.length > 0) {
           for (const source of sources) {
             source.setAttribute("src", nextUrl);
@@ -462,18 +518,18 @@ function attachNotistVideoErrorFallbacks(
             }
           }
         }
-        if (video.hasAttribute("src") || sources.length === 0) {
-          video.setAttribute("src", nextUrl);
-          if ("src" in video) {
-            video.src = nextUrl;
+        if (media.hasAttribute("src") || sources.length === 0) {
+          media.setAttribute("src", nextUrl);
+          if ("src" in media) {
+            (media as HTMLMediaElement).src = nextUrl;
           }
         }
-        fallback.parentNode.replaceChild(video, fallback);
+        fallback.parentNode.replaceChild(media, fallback);
         onAfterRecover?.();
       });
     };
-    video.addEventListener("error", onError);
-    for (const source of Array.from(video.querySelectorAll("source"))) {
+    media.addEventListener("error", onError);
+    for (const source of Array.from(media.querySelectorAll("source"))) {
       source.addEventListener("error", onError);
     }
   }
@@ -512,7 +568,7 @@ export class NotistHtmlWidget extends WidgetType {
   }
 
   private get hasMediaElement(): boolean {
-    return /<(?:video|audio)\b/i.test(this.html);
+    return htmlContainsMediaElement(this.html);
   }
 
   get estimatedHeight(): number {
@@ -589,7 +645,22 @@ export class NotistHtmlWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-block-body";
       body.innerHTML = this.html;
-      attachNotistVideoErrorFallbacks(body);
+      upgradeNotistAudioImages(body);
+      const syncBlockAudioClass = () => {
+        const hasAudioOnly =
+          Boolean(body.querySelector("audio")) && !body.querySelector("video");
+        if (hasAudioOnly) {
+          el.classList.add("cm-notist-block-audio");
+        } else {
+          el.classList.remove("cm-notist-block-audio");
+        }
+      };
+      syncBlockAudioClass();
+      attachNotistMediaErrorFallbacks(
+        body,
+        syncBlockAudioClass,
+        syncBlockAudioClass,
+      );
       addWidgetCleanup(wrap, bindAssetContainer(body));
       el.appendChild(body);
       wrap.appendChild(el);
@@ -624,6 +695,7 @@ export class NotistHtmlWidget extends WidgetType {
     const el = document.createElement("span");
     el.className = "cm-notist-inline-widget";
     el.innerHTML = this.html;
+    upgradeNotistAudioImages(el);
 
     const enterInlineSourceMode = () => {
       const pos = view.posAtDOM(el);
@@ -638,6 +710,16 @@ export class NotistHtmlWidget extends WidgetType {
     const hasInlineMedia = Boolean(el.querySelector("video, audio"));
     if (hasInlineMedia) {
       el.classList.add("cm-notist-inline-media");
+      const syncInlineAudioClass = () => {
+        const hasAudioOnly =
+          Boolean(el.querySelector("audio")) && !el.querySelector("video");
+        if (hasAudioOnly) {
+          el.classList.add("cm-notist-inline-audio");
+        } else {
+          el.classList.remove("cm-notist-inline-audio");
+        }
+      };
+      syncInlineAudioClass();
 
       const toolbar = document.createElement("span");
       toolbar.className = "cm-notist-media-toolbar";
@@ -660,17 +742,21 @@ export class NotistHtmlWidget extends WidgetType {
       toolbar.appendChild(sourceBtn);
       el.appendChild(toolbar);
 
-      attachNotistVideoErrorFallbacks(
+      attachNotistMediaErrorFallbacks(
         el,
         () => {
           if (!el.querySelector("video, audio")) {
             toolbar.remove();
             el.classList.remove("cm-notist-inline-media");
+            el.classList.remove("cm-notist-inline-audio");
+          } else {
+            syncInlineAudioClass();
           }
         },
         () => {
           if (el.querySelector("video, audio")) {
             el.classList.add("cm-notist-inline-media");
+            syncInlineAudioClass();
             if (!toolbar.parentNode) {
               el.appendChild(toolbar);
             }
@@ -678,7 +764,7 @@ export class NotistHtmlWidget extends WidgetType {
         },
       );
     } else {
-      attachNotistVideoErrorFallbacks(el);
+      attachNotistMediaErrorFallbacks(el);
     }
 
     addWidgetCleanup(el, bindAssetContainer(el));
@@ -863,7 +949,8 @@ class NotistLivePreviewTrayWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-preview-tray-body";
       body.innerHTML = this.html;
-      attachNotistVideoErrorFallbacks(body);
+      upgradeNotistAudioImages(body);
+      attachNotistMediaErrorFallbacks(body);
       addWidgetCleanup(wrap, bindAssetContainer(body));
       attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
       body.addEventListener("click", (e) => {
@@ -1915,6 +2002,13 @@ const notistLivePreviewTheme = EditorView.theme({
     cursor: "default",
     verticalAlign: "middle",
   },
+  ".cm-notist-inline-audio": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    width: "min(100%, 556px)",
+    maxWidth: "100%",
+  },
   ".cm-notist-media-toolbar": {
     position: "absolute",
     top: "6px",
@@ -1932,23 +2026,26 @@ const notistLivePreviewTheme = EditorView.theme({
     pointerEvents: "none",
     transition: "opacity 120ms ease",
   },
+  ".cm-notist-inline-audio .cm-notist-media-toolbar": {
+    position: "static",
+    flexShrink: "0",
+  },
+  ".cm-notist-block-audio": {
+    paddingRight: "36px",
+    boxSizing: "border-box",
+    cursor: "default",
+  },
+  ".cm-notist-block-audio > .cm-notist-block-toolbar": {
+    top: "50%",
+    right: "4px",
+    transform: "translateY(-50%)",
+  },
   ".cm-notist-inline-media:hover .cm-notist-media-toolbar, .cm-notist-media-toolbar:has(.cm-notist-block-action:focus-visible)":
     {
       opacity: "1",
       pointerEvents: "auto",
     },
-  ".cm-notist-block-widget video, .cm-notist-block-widget audio, .cm-notist-preview-tray-body video, .cm-notist-preview-tray-body audio":
-    {
-      display: "block",
-      maxWidth: "100%",
-      maxHeight: "min(70vh, 540px)",
-      height: "auto",
-      boxSizing: "border-box",
-      borderRadius: "6px",
-      backgroundColor: "var(--bg-chrome)",
-      cursor: "default",
-    },
-  ".cm-notist-inline-widget video, .cm-notist-inline-widget audio": {
+  ".cm-notist-block-widget video, .cm-notist-preview-tray-body video": {
     display: "block",
     maxWidth: "100%",
     maxHeight: "min(70vh, 540px)",
@@ -1957,6 +2054,30 @@ const notistLivePreviewTheme = EditorView.theme({
     borderRadius: "6px",
     backgroundColor: "var(--bg-chrome)",
     cursor: "default",
+  },
+  ".cm-notist-inline-widget video": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "min(70vh, 540px)",
+    height: "auto",
+    boxSizing: "border-box",
+    borderRadius: "6px",
+    backgroundColor: "var(--bg-chrome)",
+    cursor: "default",
+  },
+  ".cm-notist-block-widget audio, .cm-notist-preview-tray-body audio, .cm-notist-inline-widget audio":
+    {
+      display: "block",
+      width: "min(100%, 520px)",
+      maxWidth: "100%",
+      boxSizing: "border-box",
+      borderRadius: "6px",
+      cursor: "default",
+    },
+  ".cm-notist-inline-audio audio": {
+    flex: "1 1 auto",
+    minWidth: "0",
+    width: "auto",
   },
   ".cm-notist-media-fallback": {
     display: "inline-block",

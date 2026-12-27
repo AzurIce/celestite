@@ -1,4 +1,4 @@
-import { isVideoPath } from "../editors/extensions";
+import { isAudioPath, isVideoPath } from "../editors/extensions";
 import { resolveMarkdownAssetUrl } from "../editors/media";
 import { slugifyHeadingId } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
@@ -84,6 +84,9 @@ function renderInlineText(text: string, docRelPath: string): string {
     if (isVideoPath(rawSrc)) {
       const ariaAttr = rawAlt ? ` aria-label="${alt}"` : "";
       result += `<video controls preload="metadata" playsinline src="${escapeHtml(resolvedSrc)}"${ariaAttr}${titleAttr}></video>`;
+    } else if (isAudioPath(rawSrc)) {
+      const ariaAttr = rawAlt ? ` aria-label="${alt}"` : "";
+      result += `<audio controls preload="metadata" src="${escapeHtml(resolvedSrc)}"${ariaAttr}${titleAttr}></audio>`;
     } else {
       result += `<img src="${escapeHtml(resolvedSrc)}" alt="${alt}" loading="lazy"${titleAttr} />`;
     }

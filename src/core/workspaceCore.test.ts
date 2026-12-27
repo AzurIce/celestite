@@ -367,7 +367,9 @@ describe("Notist watch refresh triggers for workspace member manifests", () => {
     const fakeLspManager = {
       setWorkspace: async () => undefined,
       dispose: () => undefined,
-      notifyWatchedFilesChanged: (events: Array<{ uri: string; type: number }>) => {
+      notifyWatchedFilesChanged: (
+        events: Array<{ uri: string; type: number }>,
+      ) => {
         for (const ev of events) lspNotifiedUris.push(ev.uri);
       },
     };
@@ -406,13 +408,13 @@ describe("Notist watch refresh triggers for workspace member manifests", () => {
       expect(observed).toBe(true);
       // Host absolute path must NEVER leak into WorkspaceChangeEvent
       expect(
-        received.every((e) =>
-          e.changes.every((c) => !c.path.includes(parent)),
-        ),
+        received.every((e) => e.changes.every((c) => !c.path.includes(parent))),
       ).toBe(true);
       // LSP receives the real file:// URI so it invalidates its package cache
       expect(
-        lspNotifiedUris.some((u) => u.endsWith("/notist-timeline/dist/timeline.js")),
+        lspNotifiedUris.some((u) =>
+          u.endsWith("/notist-timeline/dist/timeline.js"),
+        ),
       ).toBe(true);
 
       // 2. Recreate dist/ (simulating `rm -rf dist && bun run build`) -> re-attaches cleanly
@@ -498,10 +500,13 @@ describe("Audio MIME types and HTTP 206 Range asset streaming", () => {
     const expected: Record<string, string> = {
       ".wav": "audio/wav",
       ".mp3": "audio/mpeg",
-      ".m4a": "audio/mp4",
       ".flac": "audio/flac",
-      ".aac": "audio/aac",
+      ".ogg": "audio/ogg",
+      ".oga": "audio/ogg",
       ".opus": "audio/opus",
+      ".m4a": "audio/mp4",
+      ".aac": "audio/aac",
+      ".weba": "audio/webm",
     };
 
     for (const [ext, mime] of Object.entries(expected)) {

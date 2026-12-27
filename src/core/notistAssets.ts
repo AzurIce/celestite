@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { IGNORED_WATCH_SEGMENTS, normalizeWatchRelPath } from "./fileWatch";
@@ -179,6 +180,7 @@ export function buildBufferResponse(
   corsHeaders: Record<string, string>,
 ): Response {
   const totalSize = bytes.byteLength;
+  const etag = `W/"${totalSize}-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}"`;
 
   if (method === "HEAD") {
     return new Response(null, {
@@ -188,6 +190,7 @@ export function buildBufferResponse(
         "Content-Length": String(totalSize),
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
+        ETag: etag,
         ...corsHeaders,
       },
     });
@@ -205,10 +208,30 @@ export function buildBufferResponse(
       });
     }
 
-    const start = match[1] ? Number.parseInt(match[1], 10) : 0;
-    const end = match[2]
-      ? Math.min(Number.parseInt(match[2], 10), totalSize - 1)
-      : totalSize - 1;
+    const hasStart = Boolean(match[1]);
+    const hasEnd = Boolean(match[2]);
+    let start: number;
+    let end: number;
+
+    if (!hasStart && hasEnd) {
+      const suffixLen = Number.parseInt(match[2]!, 10);
+      if (Number.isNaN(suffixLen) || suffixLen <= 0) {
+        return new Response("Range Not Satisfiable", {
+          status: 416,
+          headers: {
+            "Content-Range": `bytes */${totalSize}`,
+            ...corsHeaders,
+          },
+        });
+      }
+      start = Math.max(0, totalSize - suffixLen);
+      end = totalSize - 1;
+    } else {
+      start = hasStart ? Number.parseInt(match[1]!, 10) : 0;
+      end = hasEnd
+        ? Math.min(Number.parseInt(match[2]!, 10), totalSize - 1)
+        : totalSize - 1;
+    }
 
     if (
       Number.isNaN(start) ||
@@ -235,6 +258,7 @@ export function buildBufferResponse(
         "Content-Range": `bytes ${start}-${end}/${totalSize}`,
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
+        ETag: etag,
         ...corsHeaders,
       },
     });
@@ -247,6 +271,7 @@ export function buildBufferResponse(
       "Content-Length": String(totalSize),
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-store",
+      ETag: etag,
       ...corsHeaders,
     },
   });
@@ -618,7 +643,11 @@ async function resolveExternalPackageRoot(
 }
 
 const LOCAL_COMPONENT_DIR_NAMES = ["components", "_components"] as const;
-const LOCAL_DEP_EXTRA_DIR_NAMES = ["dist", "components", "_components"] as const;
+const LOCAL_DEP_EXTRA_DIR_NAMES = [
+  "dist",
+  "components",
+  "_components",
+] as const;
 
 /**
  * Discovers directories to watch for Notist component & `@!View` hot-reload:
@@ -965,10 +994,7 @@ export async function collectNotistWatchDirs(
 
     let extManifest: string | null = null;
     try {
-      extManifest = await readFile(
-        join(extPkgRealPath, "Notist.toml"),
-        "utf8",
-      );
+      extManifest = await readFile(join(extPkgRealPath, "Notist.toml"), "utf8");
     } catch {
       extManifest = null;
     }

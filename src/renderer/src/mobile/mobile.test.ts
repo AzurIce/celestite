@@ -127,6 +127,9 @@ describe("Mobile reader document classification, search, outline, and link resol
     expect(classifyMobileDocumentKind("sheet/data.xlsx")).toBe("office");
     expect(classifyMobileDocumentKind("assets/fig.png")).toBe("image");
     expect(classifyMobileDocumentKind("clips/demo.mp4")).toBe("video");
+    expect(classifyMobileDocumentKind("audio/mix.wav")).toBe("audio");
+    expect(classifyMobileDocumentKind("audio/master.flac")).toBe("audio");
+    expect(classifyMobileDocumentKind("audio/voice.opus")).toBe("audio");
     expect(classifyMobileDocumentKind("mail/inbox.eml")).toBe("eml");
     expect(classifyMobileDocumentKind("data/metrics.csv")).toBe("csv");
     expect(classifyMobileDocumentKind("src/main.rs")).toBe("code");
@@ -259,6 +262,34 @@ describe("Mobile reader document classification, search, outline, and link resol
     );
     expect(res.html).toContain(
       `<img src="${pngUrl}" alt="Cover" loading="lazy" />`,
+    );
+  });
+
+  test("renderMarkdownFallbackDocument renders audio syntax as <audio controls preload=metadata>", () => {
+    const md = [
+      '![Take 1](./audio/take01.WAV?v=2 "Studio take")',
+      "",
+      "![Stream](https://example.com/tracks/demo.opus#t=10)",
+      "",
+      "![Spaced](<audio/my stem.flac>)",
+    ].join("\n");
+    const res = renderMarkdownFallbackDocument(md, "notes/demo.md");
+    const wavUrl = resolveMarkdownAssetUrl(
+      "notes/demo.md",
+      "./audio/take01.WAV?v=2",
+    );
+    const flacUrl = resolveMarkdownAssetUrl(
+      "notes/demo.md",
+      "<audio/my stem.flac>",
+    );
+    expect(res.html).toContain(
+      `<audio controls preload="metadata" src="${wavUrl}" aria-label="Take 1" title="Studio take"></audio>`,
+    );
+    expect(res.html).toContain(
+      '<audio controls preload="metadata" src="https://example.com/tracks/demo.opus#t=10" aria-label="Stream"></audio>',
+    );
+    expect(res.html).toContain(
+      `<audio controls preload="metadata" src="${flacUrl}" aria-label="Spaced"></audio>`,
     );
   });
 

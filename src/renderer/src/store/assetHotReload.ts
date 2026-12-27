@@ -663,8 +663,8 @@ export class AssetHotReloadRegistry {
 
     if (entry.kind === "img") {
       this.reloadImageInPlace(entry, nextUrl, seq, isDeleted);
-    } else if (entry.kind === "video") {
-      this.reloadVideoInPlace(entry, nextUrl, seq);
+    } else if (entry.kind === "video" || entry.kind === "audio") {
+      this.reloadMediaInPlace(entry, nextUrl, seq);
     } else {
       applySrcToMediaElement(entry.element, entry.relPath, nextUrl);
       (entry.element as HTMLMediaElement).load?.();
@@ -713,39 +713,39 @@ export class AssetHotReloadRegistry {
     }
   }
 
-  private reloadVideoInPlace(
+  private reloadMediaInPlace(
     entry: BoundAssetEntry,
     nextUrl: string,
     seq: number,
   ): void {
-    const video = entry.element as HTMLVideoElement;
+    const media = entry.element as HTMLMediaElement;
 
-    const prevMinHeight = video.style?.minHeight ?? "";
+    const prevMinHeight = media.style?.minHeight ?? "";
     const rect =
-      typeof video.getBoundingClientRect === "function"
-        ? video.getBoundingClientRect()
+      typeof media.getBoundingClientRect === "function"
+        ? media.getBoundingClientRect()
         : null;
-    const lockedHeight = Boolean(rect && rect.height > 20 && video.style);
+    const lockedHeight = Boolean(rect && rect.height > 20 && media.style);
     if (lockedHeight && rect) {
-      video.style.minHeight = `${Math.round(rect.height)}px`;
+      media.style.minHeight = `${Math.round(rect.height)}px`;
     }
 
-    const wasPlaying = Boolean(!video.paused && !video.ended);
+    const wasPlaying = Boolean(!media.paused && !media.ended);
     const prevTime =
-      typeof video.currentTime === "number" &&
-      Number.isFinite(video.currentTime)
-        ? video.currentTime
+      typeof media.currentTime === "number" &&
+      Number.isFinite(media.currentTime)
+        ? media.currentTime
         : 0;
     const prevVolume =
-      typeof video.volume === "number" && Number.isFinite(video.volume)
-        ? video.volume
+      typeof media.volume === "number" && Number.isFinite(media.volume)
+        ? media.volume
         : 1;
-    const prevMuted = Boolean(video.muted);
+    const prevMuted = Boolean(media.muted);
     const prevRate =
-      typeof video.playbackRate === "number" &&
-      Number.isFinite(video.playbackRate) &&
-      video.playbackRate > 0
-        ? video.playbackRate
+      typeof media.playbackRate === "number" &&
+      Number.isFinite(media.playbackRate) &&
+      media.playbackRate > 0
+        ? media.playbackRate
         : 1;
 
     let released = false;
@@ -758,8 +758,8 @@ export class AssetHotReloadRegistry {
         clearTimeout(releaseTimer);
         releaseTimer = null;
       }
-      if (lockedHeight && video.style) {
-        video.style.minHeight = prevMinHeight;
+      if (lockedHeight && media.style) {
+        media.style.minHeight = prevMinHeight;
       }
     };
 
@@ -770,12 +770,12 @@ export class AssetHotReloadRegistry {
         return;
       }
       try {
-        video.volume = prevVolume;
-        video.muted = prevMuted;
-        video.playbackRate = prevRate;
-        const dur = video.duration;
+        media.volume = prevVolume;
+        media.muted = prevMuted;
+        media.playbackRate = prevRate;
+        const dur = media.duration;
         if (prevTime > 0 && Number.isFinite(dur) && dur > 0) {
-          video.currentTime = Math.min(prevTime, Math.max(0, dur - 0.05));
+          media.currentTime = Math.min(prevTime, Math.max(0, dur - 0.05));
         }
       } catch {
         // Ignore seek/property errors on partial or non-seekable streams
@@ -787,8 +787,8 @@ export class AssetHotReloadRegistry {
         releaseHeight();
       }
 
-      if (wasPlaying && typeof video.play === "function") {
-        void Promise.resolve(video.play()).catch(() => undefined);
+      if (wasPlaying && typeof media.play === "function") {
+        void Promise.resolve(media.play()).catch(() => undefined);
       }
     };
 
@@ -798,12 +798,12 @@ export class AssetHotReloadRegistry {
     };
 
     const cleanupListeners = () => {
-      video.removeEventListener?.("loadedmetadata", onLoadedMetadata);
-      video.removeEventListener?.("error", onError);
+      media.removeEventListener?.("loadedmetadata", onLoadedMetadata);
+      media.removeEventListener?.("error", onError);
     };
 
-    video.addEventListener?.("loadedmetadata", onLoadedMetadata);
-    video.addEventListener?.("error", onError);
+    media.addEventListener?.("loadedmetadata", onLoadedMetadata);
+    media.addEventListener?.("error", onError);
     releaseTimer = setTimeout(releaseHeight, VIDEO_HEIGHT_RELEASE_TIMEOUT_MS);
 
     entry.cleanupActiveReload = () => {
@@ -811,8 +811,8 @@ export class AssetHotReloadRegistry {
       releaseHeight();
     };
 
-    applySrcToMediaElement(video, entry.relPath, nextUrl);
-    video.load?.();
+    applySrcToMediaElement(media, entry.relPath, nextUrl);
+    media.load?.();
   }
 
   /**

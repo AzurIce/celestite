@@ -386,4 +386,63 @@ describe("Shared NotistDocumentHost helpers", () => {
     cleanup();
     expect(video.listeners.get("error")?.length ?? 0).toBe(0);
   });
+
+  test("enhanceNotistDom upgrades audio <img> to <audio>, attaches Missing audio fallback, and cleans up listeners", () => {
+    const doc = new MiniDoc();
+    const root = doc.createElement("div");
+    const p1 = doc.createElement("p");
+    const audioImg = doc.createElement("img");
+    audioImg.setAttribute("src", "/api/files/audio/take1.wav?v=1");
+    audioImg.setAttribute("alt", "Vocal take");
+    audioImg.setAttribute("data-notist-line", "7");
+    p1.appendChild(audioImg);
+
+    const p2 = doc.createElement("p");
+    const nativeAudio = doc.createElement("audio");
+    nativeAudio.setAttribute("src", "/api/files/audio/missing.mp3");
+    nativeAudio.setAttribute("aria-label", "Missing track");
+    nativeAudio.setAttribute("data-notist-line", "9");
+    p2.appendChild(nativeAudio);
+
+    root.appendChild(p1);
+    root.appendChild(p2);
+
+    const cleanup = enhanceNotistDom(root as unknown as HTMLElement, {
+      vaultRoot: "/vault",
+      enableCodePathRefs: false,
+    });
+
+    // Audio <img> was upgraded to <audio controls preload="metadata">
+    expect(p1.querySelector("img")).toBeNull();
+    const upgraded = p1.querySelector("audio");
+    expect(upgraded).not.toBeNull();
+    expect(upgraded!.getAttribute("src")).toBe(
+      "/api/files/audio/take1.wav?v=1",
+    );
+    expect(upgraded!.getAttribute("preload")).toBe("metadata");
+    expect(upgraded!.getAttribute("aria-label")).toBe("Vocal take");
+    expect(upgraded!.getAttribute("data-notist-line")).toBe("7");
+
+    // Trigger error on native <audio> -> Missing audio fallback preserving source map
+    nativeAudio.emit("error");
+    expect(p2.querySelector("audio")).toBeNull();
+    const fallback = p2.querySelector(".notist-doc-media-fallback");
+    expect(fallback).not.toBeNull();
+    expect(fallback!.textContent).toBe(
+      "Missing audio: Missing track (/api/files/audio/missing.mp3)",
+    );
+    expect(fallback!.getAttribute("data-notist-line")).toBe("9");
+
+    // Trigger error on upgraded <audio> -> strips ?v= from Missing audio label
+    upgraded!.emit("error");
+    const fallback1 = p1.querySelector(".notist-doc-media-fallback");
+    expect(fallback1).not.toBeNull();
+    expect(fallback1!.textContent).toBe(
+      "Missing audio: Vocal take (/api/files/audio/take1.wav)",
+    );
+
+    cleanup();
+    expect(nativeAudio.listeners.get("error")?.length ?? 0).toBe(0);
+    expect(upgraded!.listeners.get("error")?.length ?? 0).toBe(0);
+  });
 });

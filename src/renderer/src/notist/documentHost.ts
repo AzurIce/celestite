@@ -7,6 +7,7 @@ import {
   type MermaidRenderResult,
   type MermaidThemeMode,
 } from "../editors/cm/mermaidRenderer";
+import { isAudioPath } from "../editors/extensions";
 import { parseInlineCodePathReference } from "../orca/contextBuilder";
 import {
   bindAssetContainer,
@@ -479,39 +480,71 @@ export function enhanceNotistDom(
     }
   }
 
-  // 1c. Attach lightweight error fallback on <video> elements so missing/unplayable
-  // media shows a clear dashed notice instead of an empty blank box.
+  // 1c. Upgrade audio <img> elements (when Notist emits <img> for audio paths)
+  // and attach self-healing error fallbacks on <video> and <audio> elements so
+  // missing/unplayable media shows a clear dashed notice instead of a blank box.
+  for (const img of Array.from(container.querySelectorAll("img"))) {
+    const rawSrc =
+      img.getAttribute("data-celestite-asset-src") ??
+      img.getAttribute("data-src") ??
+      img.getAttribute("src") ??
+      "";
+    if (!isAudioPath(rawSrc) || !img.parentNode) continue;
+    const audio = doc.createElement("audio");
+    audio.controls = true;
+    audio.setAttribute("controls", "");
+    audio.preload = "metadata";
+    audio.setAttribute("preload", "metadata");
+    const src = img.getAttribute("src") ?? rawSrc;
+    if (src) {
+      audio.setAttribute("src", src);
+      audio.src = src;
+    }
+    const assetSrc = img.getAttribute("data-celestite-asset-src");
+    if (assetSrc) audio.setAttribute("data-celestite-asset-src", assetSrc);
+    const dataSrc = img.getAttribute("data-src");
+    if (dataSrc) audio.setAttribute("data-src", dataSrc);
+    const alt = img.getAttribute("alt");
+    if (alt) audio.setAttribute("aria-label", alt);
+    const title = img.getAttribute("title");
+    if (title) audio.title = title;
+    copySourceMapAttrs(img, audio);
+    img.parentNode.replaceChild(audio, img);
+  }
+
   const mediaCleanups: Array<() => void> = [];
-  for (const video of Array.from(container.querySelectorAll("video"))) {
-    if (video.getAttribute("data-celestite-media-bound") === "true") {
+  for (const media of Array.from(container.querySelectorAll("video, audio"))) {
+    if (media.getAttribute("data-celestite-media-bound") === "true") {
       continue;
     }
-    video.setAttribute("data-celestite-media-bound", "true");
+    media.setAttribute("data-celestite-media-bound", "true");
+    const mediaKind =
+      media.tagName.toLowerCase() === "audio" ? "audio" : "video";
     const onError = () => {
-      if (disposed || !video.parentNode) return;
+      if (disposed || !media.parentNode) return;
       const fallback = doc.createElement("span");
       fallback.className = "notist-doc-media-fallback";
       const rawSrc =
-        video.getAttribute("data-celestite-asset-src") ??
-        video.getAttribute("data-src") ??
-        video.getAttribute("src") ??
-        video.querySelector("source")?.getAttribute("src") ??
+        media.getAttribute("data-celestite-asset-src") ??
+        media.getAttribute("data-src") ??
+        media.getAttribute("src") ??
+        media.querySelector("source")?.getAttribute("src") ??
         "";
       const alt =
-        video.getAttribute("aria-label") ?? video.getAttribute("title") ?? "";
+        media.getAttribute("aria-label") ?? media.getAttribute("title") ?? "";
       const cleanSrc = rawSrc.trim()
         ? stripAssetVersionParam(rawSrc.trim())
         : "";
       const label = cleanSrc || "unknown";
       fallback.textContent = alt.trim()
-        ? `Missing video: ${alt.trim()} (${label})`
-        : `Missing video: ${label}`;
-      copySourceMapAttrs(video, fallback);
-      video.parentNode.replaceChild(fallback, video);
+        ? `Missing ${mediaKind}: ${alt.trim()} (${label})`
+        : `Missing ${mediaKind}: ${label}`;
+      copySourceMapAttrs(media, fallback);
+      media.parentNode.replaceChild(fallback, media);
 
-      markAssetElementErrored(video, fallback, (nextUrl) => {
+      markAssetElementErrored(media, fallback, (nextUrl) => {
         if (disposed || !fallback.parentNode) return;
-        const sources = Array.from(video.querySelectorAll("source"));
+        const sources = Array.from(media.querySelectorAll("source"));
         if (sources.length > 0) {
           for (const source of sources) {
             source.setAttribute("src", nextUrl);
@@ -520,20 +553,20 @@ export function enhanceNotistDom(
             }
           }
         }
-        if (video.hasAttribute("src") || sources.length === 0) {
-          video.setAttribute("src", nextUrl);
-          if ("src" in video) {
-            video.src = nextUrl;
+        if (media.hasAttribute("src") || sources.length === 0) {
+          media.setAttribute("src", nextUrl);
+          if ("src" in media) {
+            (media as HTMLMediaElement).src = nextUrl;
           }
         }
-        fallback.parentNode.replaceChild(video, fallback);
+        fallback.parentNode.replaceChild(media, fallback);
       });
     };
-    video.addEventListener("error", onError);
+    media.addEventListener("error", onError);
     mediaCleanups.push(() => {
-      video.removeEventListener?.("error", onError);
+      media.removeEventListener?.("error", onError);
     });
-    for (const source of Array.from(video.querySelectorAll("source"))) {
+    for (const source of Array.from(media.querySelectorAll("source"))) {
       source.addEventListener("error", onError);
       mediaCleanups.push(() => {
         source.removeEventListener?.("error", onError);

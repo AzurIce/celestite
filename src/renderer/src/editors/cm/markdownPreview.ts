@@ -8,7 +8,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { isVideoPath } from "../extensions";
+import { isAudioPath, isVideoPath } from "../extensions";
 import { bindAssetContainer } from "../../store/assetHotReload";
 import {
   analyzeListContext,
@@ -86,6 +86,7 @@ const markdownMediaCleanups = new WeakMap<HTMLElement, () => void>();
 
 export class MarkdownImageWidget extends WidgetType {
   private readonly isVideo: boolean;
+  private readonly isAudio: boolean;
 
   constructor(
     private readonly rawSrc: string,
@@ -95,6 +96,11 @@ export class MarkdownImageWidget extends WidgetType {
   ) {
     super();
     this.isVideo = isVideoPath(rawSrc);
+    this.isAudio = !this.isVideo && isAudioPath(rawSrc);
+  }
+
+  private get isMedia(): boolean {
+    return this.isVideo || this.isAudio;
   }
 
   eq(other: MarkdownImageWidget): boolean {
@@ -112,7 +118,11 @@ export class MarkdownImageWidget extends WidgetType {
       this.alt,
       this.title,
       this.docPath,
-      this.isVideo ? "cm-md-video" : "cm-md-image",
+      this.isVideo
+        ? "cm-md-video"
+        : this.isAudio
+          ? "cm-md-audio"
+          : "cm-md-image",
     );
 
     const enterSourceMode = () => {
@@ -121,7 +131,7 @@ export class MarkdownImageWidget extends WidgetType {
       view.focus();
     };
 
-    if (!this.isVideo) {
+    if (!this.isMedia) {
       el.addEventListener("mousedown", (e) => {
         e.preventDefault();
         enterSourceMode();
@@ -130,7 +140,7 @@ export class MarkdownImageWidget extends WidgetType {
       return el;
     }
 
-    if (el.querySelector("video")) {
+    if (el.querySelector("video, audio")) {
       const toolbar = document.createElement("span");
       toolbar.className = "cm-md-media-toolbar";
 
@@ -168,7 +178,7 @@ export class MarkdownImageWidget extends WidgetType {
   }
 
   ignoreEvent(event: Event): boolean {
-    if (this.isVideo) {
+    if (this.isMedia) {
       return true;
     }
     return event.type !== "mousedown";
@@ -868,6 +878,28 @@ const markdownLivePreviewTheme = EditorView.theme({
     cursor: "default",
     textIndent: "0",
   },
+  ".cm-md-audio-wrap": {
+    position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "6px",
+    width: "min(100%, 556px)",
+    maxWidth: "100%",
+    boxSizing: "border-box",
+    margin: "6px 0",
+    verticalAlign: "middle",
+    textIndent: "0",
+  },
+  ".cm-md-audio": {
+    display: "block",
+    flex: "1 1 auto",
+    minWidth: "0",
+    maxWidth: "100%",
+    boxSizing: "border-box",
+    borderRadius: "6px",
+    cursor: "default",
+    textIndent: "0",
+  },
   ".cm-md-media-toolbar": {
     position: "absolute",
     top: "6px",
@@ -885,7 +917,11 @@ const markdownLivePreviewTheme = EditorView.theme({
     pointerEvents: "none",
     transition: "opacity 120ms ease",
   },
-  ".cm-md-video-wrap:hover .cm-md-media-toolbar, .cm-md-media-toolbar:has(.cm-md-media-action:focus-visible)":
+  ".cm-md-audio-wrap .cm-md-media-toolbar": {
+    position: "static",
+    flexShrink: "0",
+  },
+  ".cm-md-video-wrap:hover .cm-md-media-toolbar, .cm-md-audio-wrap:hover .cm-md-media-toolbar, .cm-md-media-toolbar:has(.cm-md-media-action:focus-visible)":
     {
       opacity: "1",
       pointerEvents: "auto",

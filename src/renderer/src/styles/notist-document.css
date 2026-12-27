@@ -175,6 +175,20 @@
   max-height: 240px;
 }
 
+.notist-doc-prose audio {
+  display: block;
+  width: min(100%, 520px);
+  max-width: 100%;
+  margin: 0.75em 0;
+  box-sizing: border-box;
+}
+
+.notist-doc-prose td audio,
+.notist-doc-prose th audio {
+  width: min(100%, 300px);
+  margin: 0.25em 0;
+}
+
 .notist-doc-media-fallback {
   display: inline-block;
   max-width: 100%;

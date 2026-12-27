@@ -323,7 +323,7 @@ function isCandidateBlockElement(el: Element): boolean {
     }
     return true;
   }
-  if (tag === "video") {
+  if (tag === "video" || tag === "audio") {
     if (el.closest("p, li, blockquote, figure, table, pre")) {
       return false;
     }
@@ -451,7 +451,8 @@ export function collectSelectableBlocks(
       isNotistBlockCustomElement(el) ||
       isAtomicWrapper(el) ||
       el.tagName.toLowerCase() === "video" ||
-      Boolean(el.querySelector("img, svg, canvas, video, table"));
+      el.tagName.toLowerCase() === "audio" ||
+      Boolean(el.querySelector("img, svg, canvas, video, audio, table"));
     if (!isVisual && !fallbackText && !range) {
       continue;
     }

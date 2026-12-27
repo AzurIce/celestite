@@ -28,10 +28,15 @@ export const MEDIA_WATCH_EXTENSIONS = new Set([
   ".ogv",
   ".mov",
   ".mkv",
-  ".mp3",
   ".wav",
-  ".ogg",
+  ".mp3",
   ".flac",
+  ".ogg",
+  ".oga",
+  ".opus",
+  ".m4a",
+  ".aac",
+  ".weba",
 ]);
 
 export function isMediaWatchPath(relPath: string): boolean {

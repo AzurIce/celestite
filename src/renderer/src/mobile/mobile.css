@@ -1356,6 +1356,10 @@
   flex-wrap: nowrap;
 }
 
+.mobile-viewer-stage .media-stage {
+  padding: 20px 16px 32px;
+}
+
 /* ── Mobile Login View (Restrained Paper & Graphite) ─────────────────── */
 
 .mobile-login-screen {

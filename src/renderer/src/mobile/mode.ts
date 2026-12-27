@@ -1,6 +1,7 @@
 import type { TransportMode } from "../../../shared/capabilities";
 import { getFileExtension, noteExtensions } from "../../../shared/languages";
 import {
+  AUDIO_EXTENSIONS,
   CSV_EXTENSIONS,
   EML_EXTENSIONS,
   IMAGE_EXTENSIONS,
@@ -42,6 +43,7 @@ export type MobileDocumentKind =
   | "office"
   | "image"
   | "video"
+  | "audio"
   | "eml"
   | "csv"
   | "code"
@@ -62,6 +64,7 @@ const PDF_EXT_SET = new Set<string>(PDF_EXTENSIONS);
 const OFFICE_EXT_SET = new Set<string>(OFFICE_EXTENSIONS);
 const IMAGE_EXT_SET = new Set<string>(IMAGE_EXTENSIONS);
 const VIDEO_EXT_SET = new Set<string>(VIDEO_EXTENSIONS);
+const AUDIO_EXT_SET = new Set<string>(AUDIO_EXTENSIONS);
 const EML_EXT_SET = new Set<string>(EML_EXTENSIONS);
 const CSV_EXT_SET = new Set<string>(CSV_EXTENSIONS);
 
@@ -170,6 +173,7 @@ export function classifyMobileDocumentKind(
   if (OFFICE_EXT_SET.has(ext)) return "office";
   if (IMAGE_EXT_SET.has(ext)) return "image";
   if (VIDEO_EXT_SET.has(ext)) return "video";
+  if (AUDIO_EXT_SET.has(ext)) return "audio";
   if (EML_EXT_SET.has(ext)) return "eml";
   if (CSV_EXT_SET.has(ext)) return "csv";
   if (isBinaryMediaFile(relPath)) return "unsupported";

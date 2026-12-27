@@ -22,7 +22,42 @@ export const VIDEO_EXTENSIONS = [
   "mkv",
 ] as const;
 
+export const AUDIO_EXTENSIONS = [
+  "wav",
+  "mp3",
+  "flac",
+  "ogg",
+  "oga",
+  "opus",
+  "m4a",
+  "aac",
+  "weba",
+] as const;
+
 const VIDEO_EXTENSION_SET = new Set<string>(VIDEO_EXTENSIONS);
+const AUDIO_EXTENSION_SET = new Set<string>(AUDIO_EXTENSIONS);
+
+function extractNormalizedPathExtension(rawSrc: string): string {
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return "";
+  const unwrapped =
+    trimmed.startsWith("<") && trimmed.endsWith(">")
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
+  if (!unwrapped) return "";
+  const clean = unwrapped.split(/[?#]/, 1)[0] ?? "";
+  if (!clean) return "";
+
+  let pathPart = clean;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) {
+    const schemeEnd = clean.indexOf("://") + 3;
+    const slashIdx = clean.indexOf("/", schemeEnd);
+    if (slashIdx === -1) return "";
+    pathPart = clean.slice(slashIdx);
+  }
+
+  return getFileExtension(pathPart);
+}
 
 /**
  * Returns true if `rawSrc` (a workspace path or URL, optionally wrapped in
@@ -30,25 +65,18 @@ const VIDEO_EXTENSION_SET = new Set<string>(VIDEO_EXTENSIONS);
  * file extension (case-insensitive).
  */
 export function isVideoPath(rawSrc: string): boolean {
-  const trimmed = rawSrc.trim();
-  if (!trimmed) return false;
-  const unwrapped =
-    trimmed.startsWith("<") && trimmed.endsWith(">")
-      ? trimmed.slice(1, -1).trim()
-      : trimmed;
-  if (!unwrapped) return false;
-  const clean = unwrapped.split(/[?#]/, 1)[0] ?? "";
-  if (!clean) return false;
+  const ext = extractNormalizedPathExtension(rawSrc);
+  return ext.length > 0 && VIDEO_EXTENSION_SET.has(ext);
+}
 
-  let pathPart = clean;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) {
-    const schemeEnd = clean.indexOf("://") + 3;
-    const slashIdx = clean.indexOf("/", schemeEnd);
-    if (slashIdx === -1) return false;
-    pathPart = clean.slice(slashIdx);
-  }
-
-  return VIDEO_EXTENSION_SET.has(getFileExtension(pathPart));
+/**
+ * Returns true if `rawSrc` (a workspace path or URL, optionally wrapped in
+ * angle brackets or containing `?query` / `#fragment`) has a supported audio
+ * file extension (case-insensitive).
+ */
+export function isAudioPath(rawSrc: string): boolean {
+  const ext = extractNormalizedPathExtension(rawSrc);
+  return ext.length > 0 && AUDIO_EXTENSION_SET.has(ext);
 }
 
 export const PDF_EXTENSIONS = ["pdf"] as const;
@@ -74,6 +102,7 @@ export const BINARY_MEDIA_EXTENSIONS = new Set<string>([
   "ico",
   "avif",
   ...VIDEO_EXTENSIONS,
+  ...AUDIO_EXTENSIONS,
   ...PDF_EXTENSIONS,
   ...OFFICE_EXTENSIONS,
 ]);

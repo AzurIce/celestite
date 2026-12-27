@@ -255,6 +255,25 @@ export function FileXlsxIcon(props: FileIconProps) {
   );
 }
 
+export function FileAudioIcon(props: FileIconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M6.5 11.75V4.25l6-1.25v7.5" />
+      <circle cx="4.75" cy="11.75" r="1.75" />
+      <circle cx="10.75" cy="10.5" r="1.75" />
+    </svg>
+  );
+}
+
 type IconRenderer = () => JSX.Element;
 
 const EXTENSION_ICONS: Record<string, IconRenderer> = {
@@ -306,6 +325,15 @@ const EXTENSION_ICONS: Record<string, IconRenderer> = {
   mov: () => <FileVideoIcon />,
   mkv: () => <FileVideoIcon />,
   avi: () => <FileVideoIcon />,
+  wav: () => <FileAudioIcon />,
+  mp3: () => <FileAudioIcon />,
+  flac: () => <FileAudioIcon />,
+  ogg: () => <FileAudioIcon />,
+  oga: () => <FileAudioIcon />,
+  opus: () => <FileAudioIcon />,
+  m4a: () => <FileAudioIcon />,
+  aac: () => <FileAudioIcon />,
+  weba: () => <FileAudioIcon />,
 };
 
 export function renderFileTypeIcon(fileName: string): JSX.Element {

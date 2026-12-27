@@ -33,6 +33,9 @@ const LazyImageViewer = lazy(() => import("../editors/ImageViewer"), {
 const LazyVideoViewer = lazy(() => import("../editors/VideoViewer"), {
   export: "VideoViewer",
 });
+const LazyAudioViewer = lazy(() => import("../editors/AudioViewer"), {
+  export: "AudioViewer",
+});
 const LazyEmlViewer = lazy(() => import("../editors/EmlViewer"), {
   export: "EmlViewer",
 });
@@ -65,7 +68,7 @@ export interface MobileDocumentViewProps {
  */
 function MobileAdaptedViewer(props: {
   relPath: string;
-  kind: "pdf" | "office" | "image" | "video" | "eml" | "csv";
+  kind: "pdf" | "office" | "image" | "video" | "audio" | "eml" | "csv";
   refreshTick: number;
   onOpenLocation: (relPath: string, line?: number) => void;
   onAuthRequired: () => void;
@@ -171,6 +174,9 @@ function MobileAdaptedViewer(props: {
             </Match>
             <Match when={props.kind === "video"}>
               <LazyVideoViewer ctx={ctx} />
+            </Match>
+            <Match when={props.kind === "audio"}>
+              <LazyAudioViewer ctx={ctx} />
             </Match>
             <Match when={props.kind === "eml"}>
               <LazyEmlViewer ctx={ctx} />

@@ -566,4 +566,87 @@ describe("AssetHotReloadRegistry", () => {
 
     unbind();
   });
+
+  it("reloads <audio> in-place preserving currentTime/volume/muted/playbackRate/paused and self-heals error fallback", () => {
+    const h = createHarness();
+    cleanups.push(h.dispose);
+
+    const wrap = new MockDomElement("span");
+    const audio = new MockDomElement("audio");
+    audio.setAttribute("src", "/api/files/audio/mix.wav");
+    audio.rectHeight = 48;
+    audio.paused = false;
+    audio.currentTime = 3.2;
+    audio.volume = 0.45;
+    audio.muted = true;
+    audio.playbackRate = 1.25;
+    wrap.appendChild(audio);
+
+    h.stats.set("audio/mix.wav", { mtimeMs: 1000, size: 4096 });
+    const unbind = h.registry.bindAssetContainer(
+      wrap as unknown as HTMLElement,
+    );
+
+    // 1. In-place overwrite preserves playback state and clamps currentTime
+    h.emitChange({
+      changes: [
+        { path: "audio/mix.wav", kind: "changed", mtimeMs: 2000, size: 8192 },
+      ],
+      hasUnknownChanges: false,
+    });
+    expect(audio.src).toBe("/api/files/audio/mix.wav?v=2000-8192");
+    expect(audio.loadCalls).toBe(1);
+    expect(audio.style.minHeight).toBe("48px");
+
+    audio.duration = 2.0;
+    audio.currentTime = 0;
+    audio.paused = true;
+    audio.emit("loadedmetadata");
+
+    expect(audio.volume).toBe(0.45);
+    expect(audio.muted).toBe(true);
+    expect(audio.playbackRate).toBe(1.25);
+    expect(audio.currentTime).toBeCloseTo(1.95, 2);
+    expect(audio.playCalls).toBe(1);
+    expect(audio.style.minHeight).toBe("");
+
+    // 2. Paused audio stays paused across reload
+    audio.paused = true;
+    audio.currentTime = 0.5;
+    h.emitChange({
+      changes: [
+        { path: "audio/mix.wav", kind: "changed", mtimeMs: 2500, size: 9000 },
+      ],
+      hasUnknownChanges: false,
+    });
+    audio.duration = 3.5;
+    audio.emit("loadedmetadata");
+    expect(audio.playCalls).toBe(1);
+    expect(audio.currentTime).toBeCloseTo(0.5, 2);
+
+    // 3. Error fallback self-heals when audio file is recreated
+    const fallback = new MockDomElement("span");
+    wrap.replaceChild(fallback, audio);
+    h.registry.markAssetElementErrored(
+      audio as unknown as Element,
+      fallback as unknown as HTMLElement,
+      (nextUrl) => {
+        audio.setAttribute("src", nextUrl);
+        wrap.replaceChild(audio, fallback);
+      },
+    );
+    expect(wrap.children[0]).toBe(fallback);
+
+    h.emitChange({
+      changes: [
+        { path: "audio/mix.wav", kind: "changed", mtimeMs: 3000, size: 12000 },
+      ],
+      hasUnknownChanges: false,
+    });
+    expect(wrap.children[0]).toBe(audio);
+    expect(audio.src).toBe("/api/files/audio/mix.wav?v=3000-12000");
+    expect(audio.loadCalls).toBe(3);
+
+    unbind();
+  });
 });

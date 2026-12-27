@@ -7,9 +7,11 @@ import type {
   DynamicEditorProviderSource,
   EditorProviderDefinition,
 } from "../workbench/types";
+import { AudioViewer } from "./AudioViewer";
 import { CsvEditor } from "./CsvEditor";
 import { EmlViewer } from "./EmlViewer";
 import {
+  AUDIO_EXTENSIONS,
   CSV_EXTENSIONS,
   EML_EXTENSIONS,
   IMAGE_EXTENSIONS,
@@ -79,6 +81,14 @@ export const EDITOR_PROVIDERS: readonly EditorProviderDefinition[] = [
     loadsText: false,
     extensions: VIDEO_EXTENSIONS,
     render: (ctx) => <VideoViewer ctx={ctx} />,
+  },
+  {
+    id: "audio",
+    label: "Audio",
+    role: "default",
+    loadsText: false,
+    extensions: AUDIO_EXTENSIONS,
+    render: (ctx) => <AudioViewer ctx={ctx} />,
   },
   {
     id: "pdf",

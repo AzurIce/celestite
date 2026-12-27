@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceChangeEvent } from "../shared/ipc";
-import { TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
+import { isMediaWatchPath, TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
 
 async function waitForCondition(
   predicate: () => boolean,
@@ -312,5 +312,69 @@ describe("WorkspaceWatcher", () => {
         ),
       ),
     ).toBe(true);
+  });
+
+  it("recognizes all supported audio extensions and waits for in-place .wav writes to stabilize", async () => {
+    for (const ext of [
+      "wav",
+      "mp3",
+      "flac",
+      "ogg",
+      "oga",
+      "opus",
+      "m4a",
+      "aac",
+      "weba",
+    ]) {
+      expect(isMediaWatchPath(`audio/mix.${ext}`)).toBe(true);
+      expect(isMediaWatchPath(`audio/MIX.${ext.toUpperCase()}`)).toBe(true);
+    }
+
+    const root = await setupTempRoot();
+    await mkdir(join(root, "audio", "renders"), { recursive: true });
+    const wavPath = join(root, "audio", "renders", "stem.wav");
+    await writeFile(wavPath, Buffer.alloc(64, 1));
+
+    const received: WorkspaceChangeEvent[] = [];
+    const watcher = new WorkspaceWatcher(
+      {
+        onChanges: (event) => received.push(event),
+      },
+      {
+        debounceMs: 25,
+        mediaStabilityMs: 180,
+        mediaPollIntervalMs: 40,
+        mediaMaxWaitMs: 2500,
+      },
+    );
+    watchers.push(watcher);
+    watcher.start(root);
+    await watcher.setWatchedDirs(["audio/renders"]);
+
+    // Simulate Audacity/Reaper overwriting a .wav in chunks
+    const handle = await open(wavPath, "w");
+    try {
+      for (let i = 0; i < 4; i++) {
+        await handle.write(Buffer.alloc(512, i + 3));
+        await new Promise((r) => setTimeout(r, 70));
+      }
+    } finally {
+      await handle.close();
+    }
+
+    const wavEvents = () =>
+      received.flatMap((e) =>
+        e.changes.filter(
+          (c) => c.path === "audio/renders/stem.wav" && c.kind === "changed",
+        ),
+      );
+
+    expect(await waitForCondition(() => wavEvents().length >= 1, 2500)).toBe(
+      true,
+    );
+
+    const events = wavEvents();
+    expect(events.length).toBe(1);
+    expect(events[0]!.size).toBe(2048);
   });
 });

@@ -18,7 +18,7 @@ import {
   findMarkdownComments,
   isRangeInsideComments,
 } from "./markdownComments";
-import { isVideoPath } from "../extensions";
+import { isAudioPath, isVideoPath } from "../extensions";
 import { resolveMarkdownAssetUrl } from "../media";
 import {
   bindAssetContainer,
@@ -369,6 +369,37 @@ function findClosingDelim(text: string, from: number, delim: string): number {
   return -1;
 }
 
+function upgradeNotistAudioImages(container: HTMLElement): void {
+  const doc = container.ownerDocument ?? document;
+  for (const img of Array.from(container.querySelectorAll("img"))) {
+    const rawSrc =
+      img.getAttribute("data-celestite-asset-src") ??
+      img.getAttribute("data-src") ??
+      img.getAttribute("src") ??
+      "";
+    if (!isAudioPath(rawSrc) || !img.parentNode) continue;
+    const audio = doc.createElement("audio");
+    audio.controls = true;
+    audio.setAttribute("controls", "");
+    audio.preload = "metadata";
+    audio.setAttribute("preload", "metadata");
+    const src = img.getAttribute("src") ?? rawSrc;
+    if (src) {
+      audio.setAttribute("src", src);
+      audio.src = src;
+    }
+    const assetSrc = img.getAttribute("data-celestite-asset-src");
+    if (assetSrc) audio.setAttribute("data-celestite-asset-src", assetSrc);
+    const dataSrc = img.getAttribute("data-src");
+    if (dataSrc) audio.setAttribute("data-src", dataSrc);
+    const alt = img.getAttribute("alt");
+    if (alt) audio.setAttribute("aria-label", alt);
+    const title = img.getAttribute("title");
+    if (title) audio.title = title;
+    img.parentNode.replaceChild(audio, img);
+  }
+}
+
 export function createMarkdownImageElement(
   rawSrc: string,
   alt: string,
@@ -378,15 +409,18 @@ export function createMarkdownImageElement(
 ): HTMLElement {
   const resolved = resolveMarkdownAssetUrl(docPath, rawSrc);
   const isVideo = isVideoPath(rawSrc);
+  const isAudio = !isVideo && isAudioPath(rawSrc);
   const wrap = document.createElement("span");
   wrap.className = isVideo
     ? "cm-md-img-wrap cm-md-video-wrap"
-    : "cm-md-img-wrap";
+    : isAudio
+      ? "cm-md-img-wrap cm-md-audio-wrap"
+      : "cm-md-img-wrap";
 
   if (!resolved) {
     const fallback = document.createElement("span");
     fallback.className = "cm-md-img-fallback";
-    const kind = isVideo ? "Video" : "Image";
+    const kind = isVideo ? "Video" : isAudio ? "Audio" : "Image";
     fallback.textContent = alt ? `[${kind}: ${alt}]` : `[${kind}: ${rawSrc}]`;
     wrap.appendChild(fallback);
     return wrap;
@@ -433,6 +467,48 @@ export function createMarkdownImageElement(
     });
 
     wrap.appendChild(video);
+    return wrap;
+  }
+
+  if (isAudio) {
+    const audio = document.createElement("audio");
+    audio.className =
+      imgClass === "cm-md-image"
+        ? "cm-md-audio"
+        : imgClass === "cm-md-audio"
+          ? "cm-md-audio"
+          : `${imgClass} cm-md-audio`;
+    audio.src = resolved;
+    audio.controls = true;
+    audio.preload = "metadata";
+    if (alt) audio.setAttribute("aria-label", alt);
+    if (title) audio.title = title;
+
+    audio.addEventListener("error", () => {
+      if (audio.parentNode !== wrap) return;
+      wrap.classList.remove("cm-md-audio-wrap");
+      const toolbar = wrap.querySelector(".cm-md-media-toolbar");
+      toolbar?.remove();
+      const fallback = document.createElement("span");
+      fallback.className = "cm-md-img-fallback";
+      fallback.textContent = alt
+        ? `Missing audio: ${alt} (${rawSrc})`
+        : `Missing audio: ${rawSrc}`;
+      wrap.replaceChild(fallback, audio);
+
+      markAssetElementErrored(audio, fallback, (nextUrl) => {
+        if (fallback.parentNode !== wrap) return;
+        audio.setAttribute("src", nextUrl);
+        audio.src = nextUrl;
+        wrap.classList.add("cm-md-audio-wrap");
+        wrap.replaceChild(audio, fallback);
+        if (toolbar && !toolbar.parentNode) {
+          wrap.appendChild(toolbar);
+        }
+      });
+    });
+
+    wrap.appendChild(audio);
     return wrap;
   }
 
@@ -713,6 +789,7 @@ function renderCellDisplay(
 
   if (notistCellHtml !== null) {
     content.innerHTML = notistCellHtml;
+    upgradeNotistAudioImages(content);
     if (onNavigate) {
       content.addEventListener("click", (e) => {
         const link = (
@@ -734,7 +811,8 @@ function renderCellDisplay(
     !content.hasChildNodes() ||
     (content.textContent === "" &&
       !content.querySelector("img") &&
-      !content.querySelector("video"))
+      !content.querySelector("video") &&
+      !content.querySelector("audio"))
   ) {
     const empty = document.createElement("span");
     empty.className = "cm-md-table-cell-empty";
@@ -1689,6 +1767,18 @@ const tablePreviewTheme = EditorView.theme({
     margin: "2px 0",
     backgroundColor: "var(--bg-chrome)",
     cursor: "default",
+  },
+  ".cm-md-table-cell-view audio, .cm-md-table-img.cm-md-audio": {
+    display: "block",
+    width: "min(100%, 300px)",
+    maxWidth: "100%",
+    boxSizing: "border-box",
+    margin: "2px 0",
+    cursor: "default",
+  },
+  ".cm-md-table-img-preview.cm-md-audio": {
+    width: "min(100%, 300px)",
+    maxWidth: "100%",
   },
   ".cm-md-table-cell-empty": {
     opacity: "0",
