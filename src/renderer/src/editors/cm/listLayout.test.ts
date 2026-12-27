@@ -1,9 +1,10 @@
 import { EditorSelection, EditorState, Text } from "@codemirror/state";
-import type { Decoration, DecorationSet } from "@codemirror/view";
+import type { Decoration, DecorationSet, EditorView } from "@codemirror/view";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { EditorDecor } from "../../notist/types";
+import { markdownEditing } from "./extensions";
 import {
   analyzeListContext,
   computeListDepthAtLine,
@@ -11,8 +12,10 @@ import {
   extractNotistListItems,
   ListBulletWidget,
   measureIndentColumns,
+  measureVisualSpaces,
   stripIndentColumns,
 } from "./listLayout";
+import { buildMarkdownDecorations } from "./markdownPreview";
 import {
   buildNotistDecorSet,
   buildNotistWidgetDecorSet,
@@ -486,5 +489,387 @@ describe("Notist Live Preview list hierarchy, continuation lines, and block widg
       'padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))"',
     );
     expect(mermaidSrc).toContain('backgroundColor: "transparent"');
+  });
+});
+
+function createMockMarkdownView(
+  state: EditorState,
+  hasFocus: boolean,
+): EditorView {
+  return {
+    state,
+    hasFocus,
+    visibleRanges: [{ from: 0, to: state.doc.length }],
+    contentDOM: {},
+  } as unknown as EditorView;
+}
+
+describe("active edit zero-shift prefix compensation (Notist & Markdown parity)", () => {
+  test("measureVisualSpaces respects tab-size expansion for spaces, tabs, and mixed whitespace", () => {
+    expect(measureVisualSpaces("", 2)).toBe(0);
+    expect(measureVisualSpaces("  ", 2)).toBe(2);
+    expect(measureVisualSpaces("    ", 2)).toBe(4);
+    expect(measureVisualSpaces("\t", 2)).toBe(2);
+    expect(measureVisualSpaces(" \t", 2)).toBe(2);
+    expect(measureVisualSpaces("  \t", 2)).toBe(4);
+    expect(measureVisualSpaces("\t", 4)).toBe(4);
+    expect(measureVisualSpaces("  \t", 4)).toBe(4);
+  });
+
+  test("Notist Live Preview compensates active continuation, unordered, ordered, task, and nested lines", () => {
+    const doc = Text.of([
+      '- @Time { at: "+2.5s", duration: "11.0s", label: "开场引子" }',
+      "  前几日发了一个RL+PUCT求解效果的演示视频",
+      "-",
+      "  空标记续行正文",
+      "- 第一段",
+      "",
+      "  第二段续行",
+      "  - 二级列表项",
+      "    二级续行",
+      "    - 三级列表项",
+      "      三级续行",
+      "1. 一级有序",
+      "   1. 二级有序",
+      "- [ ] 一级任务",
+      "  - [x] 二级任务",
+    ]);
+
+    const l = (n: number) => doc.line(n);
+    const decors: EditorDecor[] = [
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(1).from, to: l(1).from + 1 },
+          checkbox: null,
+        },
+        span: { from: l(1).from, to: l(2).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(3).from, to: l(3).from + 1 },
+          checkbox: null,
+        },
+        span: { from: l(3).from, to: l(4).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(5).from, to: l(5).from + 1 },
+          checkbox: null,
+        },
+        span: { from: l(5).from, to: l(11).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(8).from + 2, to: l(8).from + 3 },
+          checkbox: null,
+        },
+        span: { from: l(8).from + 2, to: l(11).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(10).from + 4, to: l(10).from + 5 },
+          checkbox: null,
+        },
+        span: { from: l(10).from + 4, to: l(11).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: true,
+          marker: { from: l(12).from, to: l(12).from + 2 },
+          checkbox: null,
+        },
+        span: { from: l(12).from, to: l(13).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: true,
+          marker: { from: l(13).from + 3, to: l(13).from + 5 },
+          checkbox: null,
+        },
+        span: { from: l(13).from + 3, to: l(13).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(14).from, to: l(14).from + 1 },
+          checkbox: {
+            checked: false,
+            span: { from: l(14).from + 2, to: l(14).from + 5 },
+          },
+        },
+        span: { from: l(14).from, to: l(15).to },
+        markers: [],
+        content: null,
+      },
+      {
+        kind: {
+          type: "list-item",
+          ordered: false,
+          marker: { from: l(15).from + 2, to: l(15).from + 3 },
+          checkbox: {
+            checked: true,
+            span: { from: l(15).from + 4, to: l(15).from + 7 },
+          },
+        },
+        span: { from: l(15).from + 2, to: l(15).to },
+        markers: [],
+        content: null,
+      },
+    ];
+
+    // Preview idle: continuation lines hide leading spaces and emit no active compensation
+    const idleDecos = collectDecorations(
+      buildNotistDecorSet(
+        EditorState.create({ doc, extensions: [EditorState.tabSize.of(2)] }),
+        decors,
+        false,
+      ),
+    );
+    expect(
+      idleDecos.some(
+        (d) =>
+          d.from === l(2).from && d.className === "cm-list-cont-line-active",
+      ),
+    ).toBe(false);
+    expect(
+      idleDecos.some(
+        (d) => d.isReplace && d.from === l(2).from && d.to === l(2).from + 2,
+      ),
+    ).toBe(true);
+    // Ordered items compensate their visible marker even in preview idle (leading ws still hidden)
+    expect(
+      idleDecos.find(
+        (d) => d.from === l(13).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 1; --list-prefix-mono: 2" });
+
+    // Active line 2 (`  前几日...`): reveals spaces AND pulls them left by 2 space widths
+    const checkActiveLine = (lineNum: number) =>
+      collectDecorations(
+        buildNotistDecorSet(
+          EditorState.create({
+            doc,
+            selection: EditorSelection.cursor(l(lineNum).from + 2),
+            extensions: [EditorState.tabSize.of(2)],
+          }),
+          decors,
+          true,
+        ),
+      );
+
+    const activeL2 = checkActiveLine(2);
+    expect(
+      activeL2.some(
+        (d) => d.isReplace && d.from === l(2).from && d.to === l(2).from + 2,
+      ),
+    ).toBe(false);
+    expect(
+      activeL2.find(
+        (d) =>
+          d.from === l(2).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 2" });
+
+    // Empty marker continuation (line 4) & 2nd paragraph continuation (line 7)
+    expect(
+      checkActiveLine(4).find(
+        (d) =>
+          d.from === l(4).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 2" });
+    expect(
+      checkActiveLine(7).find(
+        (d) =>
+          d.from === l(7).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 2" });
+
+    // Nested continuations (4 spaces on line 9, 6 spaces on line 11)
+    expect(
+      checkActiveLine(9).find(
+        (d) =>
+          d.from === l(9).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 4" });
+    expect(
+      checkActiveLine(11).find(
+        (d) =>
+          d.from === l(11).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 6" });
+
+    // Active list items: `- ` (L1), `  - ` (L8), `    - ` (L10), `   1. ` (L13), `  - [x] ` (L15)
+    expect(
+      checkActiveLine(1).find(
+        (d) => d.from === l(1).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 1; --list-prefix-mono: 1" });
+    expect(
+      checkActiveLine(8).find(
+        (d) => d.from === l(8).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 3; --list-prefix-mono: 1" });
+    expect(
+      checkActiveLine(10).find(
+        (d) => d.from === l(10).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 5; --list-prefix-mono: 1" });
+    expect(
+      checkActiveLine(13).find(
+        (d) => d.from === l(13).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 4; --list-prefix-mono: 2" });
+    expect(
+      checkActiveLine(15).find(
+        (d) => d.from === l(15).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 4; --list-prefix-mono: 4" });
+  });
+
+  test("Markdown Live Preview emits identical preview/active list compensation to Notist mode", () => {
+    const doc = Text.of([
+      '- @Time { at: "+2.5s", duration: "11.0s", label: "开场引子" }',
+      "  前几日发了一个RL+PUCT求解效果的演示视频",
+      "-",
+      "  空标记续行正文",
+      "- 第一段",
+      "",
+      "  第二段续行",
+      "  - 二级列表项",
+      "    二级续行",
+      "    - 三级列表项",
+      "      三级续行",
+      "1. 一级有序",
+      "   1. 二级有序",
+      "- [ ] 一级任务",
+      "  - [x] 二级任务",
+    ]);
+    const l = (n: number) => doc.line(n);
+
+    const idleState = EditorState.create({
+      doc,
+      extensions: [markdownEditing, EditorState.tabSize.of(2)],
+    });
+    const idleDecos = collectDecorations(
+      buildMarkdownDecorations(createMockMarkdownView(idleState, false), ""),
+    );
+    expect(
+      idleDecos.some(
+        (d) => d.isReplace && d.from === l(2).from && d.to === l(2).from + 2,
+      ),
+    ).toBe(true);
+    expect(
+      idleDecos.some(
+        (d) =>
+          d.from === l(2).from && d.className === "cm-list-cont-line-active",
+      ),
+    ).toBe(false);
+    expect(
+      idleDecos.find(
+        (d) => d.from === l(13).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 1; --list-prefix-mono: 2" });
+
+    const checkActiveLine = (lineNum: number) => {
+      const st = EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(l(lineNum).from + 2),
+        extensions: [markdownEditing, EditorState.tabSize.of(2)],
+      });
+      return collectDecorations(
+        buildMarkdownDecorations(createMockMarkdownView(st, true), ""),
+      );
+    };
+
+    const activeL2 = checkActiveLine(2);
+    expect(
+      activeL2.some(
+        (d) => d.isReplace && d.from === l(2).from && d.to === l(2).from + 2,
+      ),
+    ).toBe(false);
+    expect(
+      activeL2.find(
+        (d) =>
+          d.from === l(2).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 2" });
+
+    expect(
+      checkActiveLine(4).find(
+        (d) =>
+          d.from === l(4).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 2" });
+    expect(
+      checkActiveLine(7).find(
+        (d) =>
+          d.from === l(7).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 2" });
+    expect(
+      checkActiveLine(9).find(
+        (d) =>
+          d.from === l(9).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 4" });
+    expect(
+      checkActiveLine(11).find(
+        (d) =>
+          d.from === l(11).from && d.className === "cm-list-cont-line-active",
+      )?.attributes,
+    ).toEqual({ style: "--list-indent-spaces: 6" });
+
+    expect(
+      checkActiveLine(1).find(
+        (d) => d.from === l(1).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 1; --list-prefix-mono: 1" });
+    expect(
+      checkActiveLine(8).find(
+        (d) => d.from === l(8).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 3; --list-prefix-mono: 1" });
+    expect(
+      checkActiveLine(10).find(
+        (d) => d.from === l(10).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 5; --list-prefix-mono: 1" });
+    expect(
+      checkActiveLine(13).find(
+        (d) => d.from === l(13).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 4; --list-prefix-mono: 2" });
+    expect(
+      checkActiveLine(15).find(
+        (d) => d.from === l(15).from && d.className === "cm-list-line-prefix",
+      )?.attributes,
+    ).toEqual({ style: "--list-prefix-spaces: 4; --list-prefix-mono: 4" });
   });
 });

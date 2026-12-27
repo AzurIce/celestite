@@ -32,8 +32,12 @@ import {
 import {
   computeNotistListDepthAtRange,
   extractNotistListItems,
+  formatListContIndentStyle,
+  formatListPrefixStyle,
   ListBulletWidget,
+  listLayoutMetricsPlugin,
   measureIndentColumns,
+  measureVisualSpaces,
   sharedListLayoutTheme,
 } from "./listLayout";
 import {
@@ -1212,6 +1216,16 @@ export function buildNotistDecorSet(
         );
         const hasLeadingWs =
           marker.from > markerLine.from && /^[ \t]+$/.test(leadingText);
+        const leadingVisualSpaces = hasLeadingWs
+          ? measureVisualSpaces(leadingText, state.tabSize)
+          : 0;
+        const hasSpaceAfterMarker =
+          doc.sliceString(clamp(marker.to), clamp(marker.to + 1)) === " ";
+        const markerEnd = hasSpaceAfterMarker ? marker.to + 1 : marker.to;
+        const markerMonoLen = Math.max(
+          0,
+          clamp(marker.to) - clamp(marker.from),
+        );
 
         addLine(markerLine.from, "cm-list-line", {
           style: `--list-depth: ${depth}`,
@@ -1221,11 +1235,7 @@ export function buildNotistDecorSet(
           const cb = d.kind.checkbox;
           if (!lineActive) {
             const hideStart = hasLeadingWs ? markerLine.from : marker.from;
-            const hideEnd =
-              doc.sliceString(clamp(marker.to), clamp(marker.to + 1)) === " "
-                ? marker.to + 1
-                : marker.to;
-            addReplace(hideStart, hideEnd, hideDeco);
+            addReplace(hideStart, markerEnd, hideDeco);
             addReplace(
               cb.span.from,
               cb.span.to,
@@ -1238,6 +1248,24 @@ export function buildNotistDecorSet(
               }
             }
           } else {
+            const wsBetween = doc.sliceString(
+              clamp(marker.to),
+              clamp(cb.span.from),
+            );
+            const hasSpaceAfterCb =
+              doc.sliceString(clamp(cb.span.to), clamp(cb.span.to + 1)) === " ";
+            const cbMonoLen = Math.max(
+              0,
+              clamp(cb.span.to) - clamp(cb.span.from),
+            );
+            const prefixSpaces =
+              leadingVisualSpaces +
+              measureVisualSpaces(wsBetween, state.tabSize) +
+              (hasSpaceAfterCb ? 1 : 0);
+            const prefixMono = markerMonoLen + cbMonoLen;
+            addLine(markerLine.from, "cm-list-line-prefix", {
+              style: formatListPrefixStyle(prefixSpaces, prefixMono),
+            });
             addMark(marker.from, marker.to, "cm-notist-syntax");
             addMark(cb.span.from, cb.span.to, "cm-notist-syntax");
           }
@@ -1246,18 +1274,25 @@ export function buildNotistDecorSet(
             if (hasLeadingWs) {
               addReplace(markerLine.from, marker.from, hideDeco);
             }
-            const markerEnd =
-              doc.sliceString(clamp(marker.to), clamp(marker.to + 1)) === " "
-                ? marker.to + 1
-                : marker.to;
             addReplace(marker.from, markerEnd, bulletDecos[depth % 3]!);
           } else {
+            const prefixSpaces =
+              leadingVisualSpaces + (hasSpaceAfterMarker ? 1 : 0);
+            addLine(markerLine.from, "cm-list-line-prefix", {
+              style: formatListPrefixStyle(prefixSpaces, markerMonoLen),
+            });
             addMark(marker.from, marker.to, "cm-notist-syntax");
           }
         } else {
           if (!lineActive && hasLeadingWs) {
             addReplace(markerLine.from, marker.from, hideDeco);
           }
+          const prefixSpaces =
+            (lineActive ? leadingVisualSpaces : 0) +
+            (hasSpaceAfterMarker ? 1 : 0);
+          addLine(markerLine.from, "cm-list-line-prefix", {
+            style: formatListPrefixStyle(prefixSpaces, markerMonoLen),
+          });
           addMark(marker.from, marker.to, "cm-notist-syntax");
         }
         break;
@@ -1368,10 +1403,18 @@ export function buildNotistDecorSet(
       addLine(line.from, "cm-list-cont-line", {
         style: `--list-cont-depth: ${contDepth}`,
       });
-      if (!isLineTouched(state, focused, line.from)) {
-        const { length: wsLen } = measureIndentColumns(line.text);
-        if (wsLen > 0) {
+      const { length: wsLen } = measureIndentColumns(line.text);
+      if (wsLen > 0) {
+        if (!isLineTouched(state, focused, line.from)) {
           addReplace(line.from, line.from + wsLen, hideDeco);
+        } else {
+          const visualSpaces = measureVisualSpaces(
+            line.text.slice(0, wsLen),
+            state.tabSize,
+          );
+          addLine(line.from, "cm-list-cont-line-active", {
+            style: formatListContIndentStyle(visualSpaces),
+          });
         }
       }
     }
@@ -2461,6 +2504,7 @@ export function createNotistLivePreviewExtension(
     blockExitKeymap,
     tablePreviewExtension,
     focusHandlers,
+    listLayoutMetricsPlugin,
     coordinatorPlugin,
     sharedListLayoutTheme,
     notistLivePreviewTheme,

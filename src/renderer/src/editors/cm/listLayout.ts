@@ -1,9 +1,18 @@
-import type { Text } from "@codemirror/state";
-import { EditorView, WidgetType } from "@codemirror/view";
+import type { Extension, Text } from "@codemirror/state";
+import {
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+} from "@codemirror/view";
 import type { EditorDecor } from "../../notist/types";
 
 export const LIST_STEP_CSS = "1.5em";
 export const LIST_MARKER_W_CSS = "1.35em";
+
+const LIST_METRIC_SAMPLES = 16;
+const LIST_METRIC_SPACES = " ".repeat(LIST_METRIC_SAMPLES);
+const LIST_METRIC_MONO = "-".repeat(LIST_METRIC_SAMPLES);
 
 export interface IndentMeasurement {
   /** Visual column width (tabs expand to 4-column CommonMark stops) */
@@ -32,6 +41,34 @@ export function measureIndentColumns(lineText: string): IndentMeasurement {
     }
   }
   return { cols, length: i };
+}
+
+/**
+ * Measures the visual width of leading whitespace in editor space-widths,
+ * matching CSS `tab-size` expansion (from CM6 `EditorState.tabSize`).
+ */
+export function measureVisualSpaces(wsText: string, tabSize: number): number {
+  const step = Math.max(1, tabSize);
+  let cols = 0;
+  for (let i = 0; i < wsText.length; i++) {
+    if (wsText[i] === "\t") {
+      cols += step - (cols % step);
+    } else {
+      cols += 1;
+    }
+  }
+  return cols;
+}
+
+export function formatListPrefixStyle(
+  spaces: number,
+  monoChars: number,
+): string {
+  return `--list-prefix-spaces: ${spaces}; --list-prefix-mono: ${monoChars}`;
+}
+
+export function formatListContIndentStyle(spaces: number): string {
+  return `--list-indent-spaces: ${spaces}`;
 }
 
 /**
@@ -516,9 +553,17 @@ export const sharedListLayoutTheme = EditorView.theme({
       "calc(var(--list-depth, 0) * var(--list-step, 1.5em) + var(--list-marker-w, 1.35em)) !important",
     textIndent: "calc(-1 * var(--list-marker-w, 1.35em))",
   },
+  ".cm-list-line.cm-list-line-prefix": {
+    textIndent:
+      "calc(-1 * min(var(--list-prefix-spaces, 0) * var(--list-space-w, 0.28em) + var(--list-prefix-mono, 0) * var(--list-mono-ch, 0.52em), var(--list-depth, 0) * var(--list-step, 1.5em) + var(--list-marker-w, 1.35em)))",
+  },
   ".cm-list-cont-line": {
     paddingLeft:
       "calc(var(--list-cont-depth, 1) * var(--list-step, 1.5em)) !important",
+  },
+  ".cm-list-cont-line.cm-list-cont-line-active": {
+    textIndent:
+      "calc(-1 * min(var(--list-indent-spaces, 0) * var(--list-space-w, 0.28em), var(--list-cont-depth, 1) * var(--list-step, 1.5em)))",
   },
   ".cm-list-bullet-wrap": {
     display: "inline-flex",
@@ -555,3 +600,104 @@ export const sharedListLayoutTheme = EditorView.theme({
     backgroundColor: "var(--text-muted)",
   },
 });
+
+/**
+ * Measures the editor's live space width and syntax monospace character width
+ * (normalized to `em` ratios) so active list items and continuation lines can
+ * pull their revealed leading whitespace/markers into the left padding gutter
+ * with zero horizontal layout shift.
+ */
+export const listLayoutMetricsPlugin: Extension = ViewPlugin.fromClass(
+  class {
+    private probe: HTMLDivElement | null = null;
+    private spaceSpan: HTMLSpanElement | null = null;
+    private monoSpan: HTMLSpanElement | null = null;
+    private lastSpaceEm = "";
+    private lastMonoEm = "";
+    private destroyed = false;
+    private readonly onFontsDone = () => {
+      if (!this.destroyed) this.scheduleMeasure();
+    };
+
+    constructor(private readonly view: EditorView) {
+      if (typeof document !== "undefined" && view.dom) {
+        const probe = document.createElement("div");
+        probe.className = "cm-list-metric-probe";
+        probe.setAttribute("aria-hidden", "true");
+        probe.style.cssText =
+          "position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;white-space:pre;";
+
+        const spaceSpan = document.createElement("span");
+        spaceSpan.textContent = LIST_METRIC_SPACES;
+
+        const monoSpan = document.createElement("span");
+        monoSpan.style.cssText =
+          "font-family:var(--font-mono);font-size:0.86em;font-weight:400;";
+        monoSpan.textContent = LIST_METRIC_MONO;
+
+        probe.append(spaceSpan, monoSpan);
+        view.dom.appendChild(probe);
+
+        this.probe = probe;
+        this.spaceSpan = spaceSpan;
+        this.monoSpan = monoSpan;
+        this.scheduleMeasure();
+
+        const fonts = document.fonts;
+        if (fonts) {
+          void fonts.ready.then(this.onFontsDone);
+          fonts.addEventListener?.("loadingdone", this.onFontsDone);
+        }
+      }
+    }
+
+    update(update: ViewUpdate) {
+      if (update.geometryChanged) {
+        this.scheduleMeasure();
+      }
+    }
+
+    private scheduleMeasure() {
+      if (!this.probe || !this.spaceSpan || !this.monoSpan) return;
+      const spaceSpan = this.spaceSpan;
+      const monoSpan = this.monoSpan;
+      this.view.requestMeasure({
+        key: this,
+        read: (v) => {
+          if (this.destroyed || !v.dom.isConnected) return null;
+          const fontSize = parseFloat(getComputedStyle(v.dom).fontSize);
+          if (!Number.isFinite(fontSize) || fontSize <= 0) return null;
+          const spaceW =
+            spaceSpan.getBoundingClientRect().width / LIST_METRIC_SAMPLES;
+          const monoW =
+            monoSpan.getBoundingClientRect().width / LIST_METRIC_SAMPLES;
+          if (spaceW <= 0 || monoW <= 0) return null;
+          const spaceEm = `${(spaceW / fontSize).toFixed(5)}em`;
+          const monoEm = `${(monoW / fontSize).toFixed(5)}em`;
+          if (spaceEm === this.lastSpaceEm && monoEm === this.lastMonoEm) {
+            return null;
+          }
+          return { spaceEm, monoEm };
+        },
+        write: (metrics, v) => {
+          if (this.destroyed || !metrics) return;
+          this.lastSpaceEm = metrics.spaceEm;
+          this.lastMonoEm = metrics.monoEm;
+          v.dom.style.setProperty("--list-space-w", metrics.spaceEm);
+          v.dom.style.setProperty("--list-mono-ch", metrics.monoEm);
+        },
+      });
+    }
+
+    destroy() {
+      this.destroyed = true;
+      if (typeof document !== "undefined") {
+        document.fonts?.removeEventListener?.("loadingdone", this.onFontsDone);
+      }
+      this.probe?.remove();
+      this.probe = null;
+      this.spaceSpan = null;
+      this.monoSpan = null;
+    }
+  },
+);

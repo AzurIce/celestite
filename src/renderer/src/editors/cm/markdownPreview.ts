@@ -12,7 +12,11 @@ import { isVideoPath } from "../extensions";
 import { bindAssetContainer } from "../../store/assetHotReload";
 import {
   analyzeListContext,
+  formatListContIndentStyle,
+  formatListPrefixStyle,
   ListBulletWidget,
+  listLayoutMetricsPlugin,
+  measureVisualSpaces,
   sharedListLayoutTheme,
 } from "./listLayout";
 import {
@@ -251,7 +255,7 @@ function isLineTouched(view: EditorView, pos: number): boolean {
   return isRangeTouched(view, line.from, line.to);
 }
 
-function buildMarkdownDecorations(
+export function buildMarkdownDecorations(
   view: EditorView,
   docPath: string,
 ): DecorationSet {
@@ -478,6 +482,8 @@ function buildMarkdownDecorations(
                 addMark(node.to + 1, line.to, "cm-md-task-done");
               }
             }
+          } else {
+            addMark(node.from, node.to, "cm-md-syntax");
           }
           return;
         }
@@ -567,11 +573,56 @@ function buildMarkdownDecorations(
       }
 
       if (info.kind === "item") {
+        const lineActive = isLineTouched(view, line.from);
+        const leadingVisualSpaces =
+          info.indentLen > 0
+            ? measureVisualSpaces(
+                line.text.slice(0, info.indentLen),
+                state.tabSize,
+              )
+            : 0;
+        const markerTo = line.from + info.markerEnd;
+        const markerMonoLen = info.markerEnd - info.markerStart;
+        const hasSpaceAfterMarker =
+          doc.sliceString(markerTo, markerTo + 1) === " ";
+
         addLine(line.from, "cm-list-line", {
           style: `--list-depth: ${info.depth}`,
         });
-        if (!isLineTouched(view, line.from) && info.indentLen > 0) {
+        if (!lineActive && info.indentLen > 0) {
           addReplace(line.from, line.from + info.indentLen, hideDeco);
+        }
+
+        if (info.ordered) {
+          const prefixSpaces =
+            (lineActive ? leadingVisualSpaces : 0) +
+            (hasSpaceAfterMarker ? 1 : 0);
+          addLine(line.from, "cm-list-line-prefix", {
+            style: formatListPrefixStyle(prefixSpaces, markerMonoLen),
+          });
+        } else if (lineActive) {
+          const taskMatch = /^([ \t]+)(\[[ xX]\])( ?)/.exec(
+            line.text.slice(info.markerEnd),
+          );
+          if (taskMatch) {
+            const wsBetween = taskMatch[1]!;
+            const cbText = taskMatch[2]!;
+            const hasSpaceAfterCb = taskMatch[3] === " ";
+            const prefixSpaces =
+              leadingVisualSpaces +
+              measureVisualSpaces(wsBetween, state.tabSize) +
+              (hasSpaceAfterCb ? 1 : 0);
+            const prefixMono = markerMonoLen + cbText.length;
+            addLine(line.from, "cm-list-line-prefix", {
+              style: formatListPrefixStyle(prefixSpaces, prefixMono),
+            });
+          } else {
+            const prefixSpaces =
+              leadingVisualSpaces + (hasSpaceAfterMarker ? 1 : 0);
+            addLine(line.from, "cm-list-line-prefix", {
+              style: formatListPrefixStyle(prefixSpaces, markerMonoLen),
+            });
+          }
         }
       } else if (
         info.kind === "continuation" &&
@@ -580,11 +631,22 @@ function buildMarkdownDecorations(
         !excludedContLines.has(ln) &&
         line.text.trim().length > 0
       ) {
+        const lineActive = isLineTouched(view, line.from);
         addLine(line.from, "cm-list-cont-line", {
           style: `--list-cont-depth: ${info.enclosingDepth}`,
         });
-        if (!isLineTouched(view, line.from) && info.indentLen > 0) {
-          addReplace(line.from, line.from + info.indentLen, hideDeco);
+        if (info.indentLen > 0) {
+          if (!lineActive) {
+            addReplace(line.from, line.from + info.indentLen, hideDeco);
+          } else {
+            const visualSpaces = measureVisualSpaces(
+              line.text.slice(0, info.indentLen),
+              state.tabSize,
+            );
+            addLine(line.from, "cm-list-cont-line-active", {
+              style: formatListContIndentStyle(visualSpaces),
+            });
+          }
         }
       }
     }
@@ -852,6 +914,7 @@ export function createMarkdownLivePreviewExtension(
   const docPath = options.docPath ?? "";
   return [
     createMarkdownLivePreviewPlugin(docPath),
+    listLayoutMetricsPlugin,
     sharedListLayoutTheme,
     markdownLivePreviewTheme,
     createMarkdownCommentLivePreviewExtension(),
