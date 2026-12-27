@@ -483,5 +483,89 @@ entry = "../../../external-pkg/components/ext/index.js"
           d.includes("node_modules"),
       ),
     ).toBe(false);
+
+    // Non-root member external deps / workspace members / [[component]] escapes must NOT enter externalWatchDirs
+    expect(result.externalWatchDirs).toEqual([]);
+    expect(result.externalWatchRoots).toEqual([]);
+  });
+
+  test("discovers out-of-vault root [dependencies] local path packages (including dist/ without [[component]] and transitive deps) into externalWatchDirs while keeping watchDirs strictly inside vault", async () => {
+    const parent = await realpath(
+      await mkdtemp(join(tmpdir(), "celestite-notist-ext-deps-")),
+    );
+    tempDirs.push(parent);
+
+    const vaultRoot = join(parent, "vault");
+    const timelinePkg = join(parent, "notist-timeline");
+    const celestitePkg = join(parent, "celestite", "packages", "celestite");
+    const secretOutside = join(parent, "secret-outside");
+
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(join(timelinePkg, "dist", "chunks"), { recursive: true });
+    await mkdir(join(timelinePkg, "node_modules", "ignored-pkg"), {
+      recursive: true,
+    });
+    await mkdir(celestitePkg, { recursive: true });
+    await mkdir(secretOutside, { recursive: true });
+    await symlink(secretOutside, join(timelinePkg, "dist", "escape-link"));
+
+    // Root vault Notist.toml declares an explicit local path dependency outside vault
+    await writeFile(
+      join(vaultRoot, "Notist.toml"),
+      `[package]\nname = "vault"\n\n[dependencies]\nnotist-timeline = { path = "../notist-timeline" }\n`,
+      "utf8",
+    );
+
+    // External package has ZERO [[component]] entries (pure @!View) and depends on celestite
+    await writeFile(
+      join(timelinePkg, "Notist.toml"),
+      `[package]\nname = "notist-timeline"\n\n[dependencies]\ncelestite = { path = "../celestite/packages/celestite" }\n`,
+      "utf8",
+    );
+    await writeFile(
+      join(celestitePkg, "Notist.toml"),
+      `[package]\nname = "celestite"\n`,
+      "utf8",
+    );
+
+    const result = await collectNotistWatchDirs(vaultRoot);
+
+    // In-vault watchDirs stays strictly empty (zero leakage of external paths)
+    expect(result.watchDirs).toEqual([]);
+    expect(result.externalWatchRoots).toEqual([timelinePkg, celestitePkg]);
+
+    const extPaths = result.externalWatchDirs.map((t) => t.realPath);
+    expect(extPaths).toEqual(
+      expect.arrayContaining([
+        timelinePkg,
+        join(timelinePkg, "dist"),
+        join(timelinePkg, "dist", "chunks"),
+        celestitePkg,
+      ]),
+    );
+    expect(
+      extPaths.some(
+        (p) =>
+          p.includes("node_modules") ||
+          p.includes("secret-outside") ||
+          p.includes("escape-link"),
+      ),
+    ).toBe(false);
+
+    const distTarget = result.externalWatchDirs.find(
+      (t) => t.realPath === join(timelinePkg, "dist"),
+    );
+    expect(distTarget).toEqual({
+      realPath: join(timelinePkg, "dist"),
+      packageRootRealPath: timelinePkg,
+      packageLabel: "notist-timeline",
+      relDirInPackage: "dist",
+    });
+
+    // Respects maxExternalDirs cap
+    const capped = await collectNotistWatchDirs(vaultRoot, {
+      maxExternalDirs: 2,
+    });
+    expect(capped.externalWatchDirs).toHaveLength(2);
   });
 });

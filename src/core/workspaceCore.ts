@@ -61,7 +61,12 @@ import {
   importExternalPathsIntoRoot,
   type ExternalImportExecutionResult,
 } from "./externalImport";
-import { MAX_DIR_WATCHERS, TEMP_PREFIX, WorkspaceWatcher } from "./fileWatch";
+import {
+  IGNORED_WATCH_SEGMENTS,
+  MAX_DIR_WATCHERS,
+  TEMP_PREFIX,
+  WorkspaceWatcher,
+} from "./fileWatch";
 import type { LspManager } from "./lsp";
 import {
   buildBufferResponse,
@@ -70,7 +75,9 @@ import {
   isNotistPackageAssetPath,
   MAX_NOTIST_WATCH_DIRS,
   normalizeNotistPackageAssetPath,
+  NOTIST_EXTERNAL_WATCH_PREFIX,
   stripNotistRevisionPrefix,
+  type ExternalNotistWatchTarget,
 } from "./notistAssets";
 import {
   ForbiddenPathError,
@@ -978,6 +985,15 @@ export class WorkspaceCore {
   private rendererWatchedDirs: string[] = [];
   private notistWatchedDirs: string[] = [];
   private notistWatchRoots: string[] = [];
+  private externalNotistWatchTargets: ExternalNotistWatchTarget[] = [];
+  private externalNotistWatchers = new Map<string, FSWatcher>();
+  private externalNotistNotifyTimer: ReturnType<typeof setTimeout> | null =
+    null;
+  private pendingExternalNotistChanges = new Map<
+    string,
+    { syntheticPath: string; absPath: string; refreshNeeded: boolean }
+  >();
+  private pendingExternalNotistReattach = new Set<string>();
   private notistComponentsDir = "";
   private gitNotifyTimer: ReturnType<typeof setTimeout> | null = null;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
@@ -1222,6 +1238,7 @@ export class WorkspaceCore {
   private async refreshNotistWatchedDirs(
     rootPath: string,
     expectedEpoch: number,
+    forceReattachExternal?: ReadonlySet<string>,
   ): Promise<void> {
     const discovered = await collectNotistWatchDirs(rootPath, {
       componentsDir: this.notistComponentsDir,
@@ -1232,7 +1249,190 @@ export class WorkspaceCore {
     }
     this.notistWatchedDirs = discovered.watchDirs;
     this.notistWatchRoots = discovered.watchRoots;
+    this.externalNotistWatchTargets = discovered.externalWatchDirs;
     await this.syncWatchedDirs();
+    this.syncExternalNotistWatchers(forceReattachExternal);
+  }
+
+  private scheduleExternalNotistFlush(): void {
+    if (this.externalNotistNotifyTimer) {
+      clearTimeout(this.externalNotistNotifyTimer);
+    }
+    this.externalNotistNotifyTimer = setTimeout(() => {
+      this.externalNotistNotifyTimer = null;
+      void this.flushExternalNotistChanges();
+    }, 120);
+  }
+
+  private syncExternalNotistWatchers(
+    forceReattach?: ReadonlySet<string>,
+  ): void {
+    const desired = new Map<string, ExternalNotistWatchTarget>();
+    for (const target of this.externalNotistWatchTargets) {
+      desired.set(target.realPath, target);
+    }
+
+    const shouldReattach = (realDir: string): boolean => {
+      if (!forceReattach || forceReattach.size === 0) return false;
+      for (const prefix of forceReattach) {
+        if (realDir === prefix || realDir.startsWith(prefix + sep)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const [realDir, watcher] of Array.from(
+      this.externalNotistWatchers.entries(),
+    )) {
+      if (!desired.has(realDir) || shouldReattach(realDir)) {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors
+        }
+        this.externalNotistWatchers.delete(realDir);
+      }
+    }
+
+    for (const [realDir, target] of desired) {
+      if (this.externalNotistWatchers.has(realDir)) continue;
+      try {
+        const watcher = watch(realDir, (eventType, filename) => {
+          const rawName =
+            typeof filename === "string"
+              ? filename
+              : filename
+                ? String(filename)
+                : null;
+          if (rawName) {
+            if (
+              rawName.startsWith(TEMP_PREFIX) ||
+              rawName.endsWith(".lock") ||
+              IGNORED_WATCH_SEGMENTS.has(rawName)
+            ) {
+              return;
+            }
+          }
+
+          const relInPkg = rawName
+            ? target.relDirInPackage
+              ? `${target.relDirInPackage}/${rawName}`
+              : rawName
+            : target.relDirInPackage || "Notist.toml";
+          const syntheticPath = `${NOTIST_EXTERNAL_WATCH_PREFIX}${target.packageLabel}/${relInPkg}`;
+          const absPath = rawName ? join(realDir, rawName) : realDir;
+          const refreshNeeded =
+            !rawName ||
+            rawName.toLowerCase() === "notist.toml" ||
+            eventType === "rename";
+
+          if (eventType === "rename" && rawName) {
+            this.pendingExternalNotistReattach.add(absPath);
+          }
+
+          const prev = this.pendingExternalNotistChanges.get(syntheticPath);
+          this.pendingExternalNotistChanges.set(syntheticPath, {
+            syntheticPath,
+            absPath,
+            refreshNeeded: Boolean(prev?.refreshNeeded || refreshNeeded),
+          });
+          this.scheduleExternalNotistFlush();
+        });
+
+        watcher.on("error", () => {
+          try {
+            watcher.close();
+          } catch {
+            // Ignore close errors
+          }
+          if (this.externalNotistWatchers.get(realDir) === watcher) {
+            this.externalNotistWatchers.delete(realDir);
+          }
+        });
+
+        this.externalNotistWatchers.set(realDir, watcher);
+      } catch {
+        // Ignore transient ENOENT / ENOSPC on individual external dep dir watch
+      }
+    }
+  }
+
+  private async flushExternalNotistChanges(): Promise<void> {
+    const root = this.rootRealPath;
+    const expectedEpoch = this.watchEpoch;
+    if (!root || this.pendingExternalNotistChanges.size === 0) return;
+
+    const batch = Array.from(this.pendingExternalNotistChanges.values());
+    const reattach = new Set(this.pendingExternalNotistReattach);
+    this.pendingExternalNotistChanges.clear();
+    this.pendingExternalNotistReattach.clear();
+
+    const changes: WorkspaceChangeEvent["changes"] = [];
+    const lspEvents: LspFileEvent[] = [];
+    let needsRefresh = false;
+
+    for (const item of batch) {
+      if (this.watchEpoch !== expectedEpoch || this.rootRealPath !== root) {
+        return;
+      }
+      if (item.refreshNeeded) {
+        needsRefresh = true;
+      }
+      let info: Awaited<ReturnType<typeof stat>> | null = null;
+      try {
+        info = await stat(item.absPath);
+      } catch {
+        info = null;
+      }
+      if (this.watchEpoch !== expectedEpoch || this.rootRealPath !== root) {
+        return;
+      }
+
+      const kind: "changed" | "deleted" = info ? "changed" : "deleted";
+      changes.push({
+        path: item.syntheticPath,
+        kind,
+        ...(info?.isFile() ? { mtimeMs: info.mtimeMs, size: info.size } : {}),
+      });
+      lspEvents.push({
+        uri: pathToFileURL(item.absPath).href,
+        type: kind === "deleted" ? 3 : 2,
+      });
+    }
+
+    if (this.lspManager && lspEvents.length > 0) {
+      this.lspManager.notifyWatchedFilesChanged(lspEvents);
+    }
+
+    if (changes.length > 0) {
+      this.emitter.onWorkspaceChanged?.({
+        changes,
+        hasUnknownChanges: false,
+      });
+    }
+
+    if (needsRefresh && this.watchEpoch === expectedEpoch) {
+      void this.refreshNotistWatchedDirs(root, expectedEpoch, reattach);
+    }
+  }
+
+  private stopExternalNotistWatchers(): void {
+    if (this.externalNotistNotifyTimer) {
+      clearTimeout(this.externalNotistNotifyTimer);
+      this.externalNotistNotifyTimer = null;
+    }
+    this.pendingExternalNotistChanges.clear();
+    this.pendingExternalNotistReattach.clear();
+    for (const watcher of this.externalNotistWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this.externalNotistWatchers.clear();
+    this.externalNotistWatchTargets = [];
   }
 
   private scheduleGitChanged(): void {
@@ -1266,6 +1466,7 @@ export class WorkspaceCore {
     this.notistWatchRoots = [];
     this.notistComponentsDir = "";
     this.watcher.stop();
+    this.stopExternalNotistWatchers();
     this.stopGitWatchers();
   }
 

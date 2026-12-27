@@ -174,6 +174,27 @@ export interface InspectStages {
   evaluated?: unknown;
 }
 
+export interface InspectPackageAsset {
+  packageId: string;
+  relPath: string;
+  assetPath: string;
+  assetHash?: string | null;
+}
+
+export interface InspectDependencyEntry {
+  alias?: string;
+  name?: string;
+  packageId?: string;
+  id?: string;
+  modulePath?: string;
+  entryModule?: string;
+  entry?: string;
+}
+
+export type InspectDependencies =
+  | Record<string, string | InspectDependencyEntry>
+  | InspectDependencyEntry[];
+
 export interface InspectDocumentResponse {
   version: number | null;
   projectRoot: string;
@@ -182,6 +203,8 @@ export interface InspectDocumentResponse {
   truncated: boolean;
   missingImports?: string[];
   missingData?: string[];
+  dependencies?: InspectDependencies;
+  packageAssets?: InspectPackageAsset[];
 }
 
 export interface NotistLspLivePreviewCaps {
@@ -200,6 +223,8 @@ export type {
   CelestiteViewDefinition,
   CelestiteViewHost,
   CelestiteViewInstance,
+  CelestiteViewMountable,
+  DeclaredViewAnnotation,
   DiscoveredPackageView,
   NotistComponentModule,
   ResolvedSourceSpan,

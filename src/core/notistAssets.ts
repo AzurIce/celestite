@@ -1,9 +1,10 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { IGNORED_WATCH_SEGMENTS, normalizeWatchRelPath } from "./fileWatch";
 
 export const NOTIST_PACKAGE_ASSET_PREFIX = "_notist/pkgs/";
 export const NOTIST_REVISION_PREFIX = "_notist/rev/";
+export const NOTIST_EXTERNAL_WATCH_PREFIX = "_notist/external/";
 export const MAX_NOTIST_WATCH_DIRS = 128;
 
 const NOTIST_REVISION_PATH_RE = /^_notist\/rev\/([A-Za-z0-9_-]+)\/(.+)$/;
@@ -523,11 +524,32 @@ export function parseNotistManifestLocalDepPaths(
   return parseNotistManifest(tomlContent).localDepPaths;
 }
 
+export interface ExternalNotistWatchTarget {
+  /** Real absolute path of the watched directory outside the vault root. */
+  realPath: string;
+  /** Real absolute root path of the external dependency package. */
+  packageRootRealPath: string;
+  /** Sanitized single-segment label for synthetic change notifications (never a host path). */
+  packageLabel: string;
+  /** Package-relative POSIX directory path (`""` for package root, `"dist"`, etc.). */
+  relDirInPackage: string;
+}
+
 export interface NotistWatchDiscoveryResult {
   /** Deduplicated vault-relative directories to watch (excludes root `""`). */
   watchDirs: string[];
   /** Vault-relative root directories of discovered packages / component trees. */
   watchRoots: string[];
+  /**
+   * Read-only watch targets outside the vault root discovered strictly from
+   * explicit `[dependencies]` local `path = "..."` entries in root `Notist.toml`
+   * (and their transitive local `path` dependencies). Used ONLY for change
+   * notifications to invalidate caches / bump `_notist/rev/<rev>` — NEVER
+   * relaxes `handleWorkspaceAssetRequest` or workspace read/write sandboxes.
+   */
+  externalWatchDirs: ExternalNotistWatchTarget[];
+  /** Real absolute root directories of external local `path` dependencies. */
+  externalWatchRoots: string[];
 }
 
 function isInsideRoot(
@@ -540,13 +562,13 @@ function isInsideRoot(
   );
 }
 
-function toVaultRelDir(
-  rootRealPath: string,
+function toRelDirInside(
+  baseRealPath: string,
   absRealPath: string,
 ): string | null {
-  if (!isInsideRoot(rootRealPath, absRealPath)) return null;
-  if (absRealPath === rootRealPath) return "";
-  const rel = relative(rootRealPath, absRealPath).split(sep).join("/");
+  if (!isInsideRoot(baseRealPath, absRealPath)) return null;
+  if (absRealPath === baseRealPath) return "";
+  const rel = relative(baseRealPath, absRealPath).split(sep).join("/");
   return normalizeWatchRelPath(rel);
 }
 
@@ -555,16 +577,23 @@ function hasIgnoredSegment(relDir: string): boolean {
   return relDir.split("/").some((seg) => IGNORED_WATCH_SEGMENTS.has(seg));
 }
 
+function sanitizeExternalPackageLabel(pkgRealPath: string): string {
+  const raw = basename(pkgRealPath)
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return raw || "pkg";
+}
+
 async function resolveSafeDirectory(
-  rootRealPath: string,
+  baseRealPath: string,
   absCandidate: string,
 ): Promise<{ realPath: string; relDir: string } | null> {
   try {
     const real = await realpath(absCandidate);
-    if (!isInsideRoot(rootRealPath, real)) return null;
+    if (!isInsideRoot(baseRealPath, real)) return null;
     const info = await stat(real);
     if (!info.isDirectory()) return null;
-    const relDir = toVaultRelDir(rootRealPath, real);
+    const relDir = toRelDirInside(baseRealPath, real);
     if (relDir === null || hasIgnoredSegment(relDir)) return null;
     return { realPath: real, relDir };
   } catch {
@@ -572,29 +601,67 @@ async function resolveSafeDirectory(
   }
 }
 
+async function resolveExternalPackageRoot(
+  vaultRootRealPath: string,
+  absCandidate: string,
+): Promise<string | null> {
+  try {
+    const real = await realpath(absCandidate);
+    if (isInsideRoot(vaultRootRealPath, real)) return null;
+    const info = await stat(real);
+    if (!info.isDirectory()) return null;
+    if (IGNORED_WATCH_SEGMENTS.has(basename(real))) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
 const LOCAL_COMPONENT_DIR_NAMES = ["components", "_components"] as const;
+const LOCAL_DEP_EXTRA_DIR_NAMES = ["dist", "components", "_components"] as const;
 
 /**
- * Discovers vault-local directories to watch for Notist component hot-reload:
- * 1. Root `Notist.toml`: local `path` dependencies, `[[component]]` directories,
- *    local `components/` & `_components/` trees, and `[workspace] members = [...]`
- *    (each valid member's `Notist.toml` local deps, `[[component]]` dirs, and
- *    `components/` & `_components/` trees — all strictly inside `rootRealPath`).
- * 2. The configured `componentsDir` setting and its subdirectory tree.
+ * Discovers directories to watch for Notist component & `@!View` hot-reload:
+ * 1. In-vault (`watchDirs` / `watchRoots`, strictly inside `rootRealPath`):
+ *    - Root `Notist.toml`: local `path` dependencies (including their `dist/`,
+ *      `components/`, and `_components/` trees), `[[component]]` directories,
+ *      local `components/` & `_components/` trees, and `[workspace] members`.
+ *    - The configured `componentsDir` setting and its subdirectory tree.
+ * 2. Out-of-vault read-only (`externalWatchDirs` / `externalWatchRoots`):
+ *    - Strictly limited to explicit `[dependencies]` local `path = "..."` entries
+ *      in root `Notist.toml` (and transitive local `path` deps of those packages)
+ *      that resolve outside `rootRealPath`, watching each package's root, `dist/`,
+ *      `components/`, `_components/`, and `[[component]]` subtrees strictly inside
+ *      that external package root.
  *
  * Skips ignored segments (`.git`, `node_modules`, `target`, etc.), protects
- * against symlink escapes/cycles, and caps output at `maxDirs`.
+ * against symlink escapes/cycles, and caps output at `maxDirs` / `maxExternalDirs`.
  */
 export async function collectNotistWatchDirs(
   rootRealPath: string,
-  options: { componentsDir?: string; maxDirs?: number } = {},
+  options: {
+    componentsDir?: string;
+    maxDirs?: number;
+    maxExternalDirs?: number;
+  } = {},
 ): Promise<NotistWatchDiscoveryResult> {
   const maxDirs = Math.max(0, options.maxDirs ?? MAX_NOTIST_WATCH_DIRS);
+  const maxExternalDirs = Math.max(
+    0,
+    options.maxExternalDirs ?? MAX_NOTIST_WATCH_DIRS,
+  );
   const watchDirs: string[] = [];
   const watchDirSet = new Set<string>();
   const watchRoots: string[] = [];
   const watchRootSet = new Set<string>();
   const visitedRealDirs = new Set<string>();
+
+  const externalWatchDirs: ExternalNotistWatchTarget[] = [];
+  const externalWatchDirSet = new Set<string>();
+  const externalWatchRoots: string[] = [];
+  const externalWatchRootSet = new Set<string>();
+  const pendingExternalDepRoots: string[] = [];
+  const queuedExternalDepSet = new Set<string>();
 
   const addWatchDir = (relDir: string): boolean => {
     if (!relDir || hasIgnoredSegment(relDir)) return true;
@@ -609,6 +676,27 @@ export async function collectNotistWatchDirs(
     if (!relDir || watchRootSet.has(relDir)) return;
     watchRootSet.add(relDir);
     watchRoots.push(relDir);
+  };
+
+  const queueExternalDepRoot = (realPath: string): void => {
+    if (queuedExternalDepSet.has(realPath)) return;
+    queuedExternalDepSet.add(realPath);
+    pendingExternalDepRoots.push(realPath);
+  };
+
+  const addExternalWatchDir = (target: ExternalNotistWatchTarget): boolean => {
+    if (hasIgnoredSegment(target.relDirInPackage)) return true;
+    if (externalWatchDirSet.has(target.realPath)) return true;
+    if (externalWatchDirs.length >= maxExternalDirs) return false;
+    externalWatchDirSet.add(target.realPath);
+    externalWatchDirs.push(target);
+    return true;
+  };
+
+  const addExternalWatchRoot = (realPath: string): void => {
+    if (externalWatchRootSet.has(realPath)) return;
+    externalWatchRootSet.add(realPath);
+    externalWatchRoots.push(realPath);
   };
 
   const walkDirectoryTree = async (
@@ -645,10 +733,58 @@ export async function collectNotistWatchDirs(
     }
   };
 
+  const walkExternalDirectoryTree = async (
+    pkgRootRealPath: string,
+    packageLabel: string,
+    startRealPath: string,
+    startRelDir: string,
+    visitedExtDirs: Set<string>,
+  ): Promise<void> => {
+    const queue: Array<{ realPath: string; relDir: string }> = [
+      { realPath: startRealPath, relDir: startRelDir },
+    ];
+    while (queue.length > 0 && externalWatchDirs.length < maxExternalDirs) {
+      const current = queue.shift()!;
+      if (visitedExtDirs.has(current.realPath)) continue;
+      visitedExtDirs.add(current.realPath);
+
+      if (
+        !addExternalWatchDir({
+          realPath: current.realPath,
+          packageRootRealPath: pkgRootRealPath,
+          packageLabel,
+          relDirInPackage: current.relDir,
+        })
+      ) {
+        break;
+      }
+
+      let entries;
+      try {
+        entries = await readdir(current.realPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        if (IGNORED_WATCH_SEGMENTS.has(entry.name)) continue;
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const childAbs = join(current.realPath, entry.name);
+        const resolved = await resolveSafeDirectory(pkgRootRealPath, childAbs);
+        if (!resolved || visitedExtDirs.has(resolved.realPath)) continue;
+        queue.push(resolved);
+      }
+    }
+  };
+
   const watchLocalComponentDirs = async (
     pkgRealPath: string,
+    includeDist = false,
   ): Promise<void> => {
-    for (const dirName of LOCAL_COMPONENT_DIR_NAMES) {
+    const dirNames = includeDist
+      ? LOCAL_DEP_EXTRA_DIR_NAMES
+      : LOCAL_COMPONENT_DIR_NAMES;
+    for (const dirName of dirNames) {
       if (watchDirs.length >= maxDirs) break;
       const resolvedSub = await resolveSafeDirectory(
         rootRealPath,
@@ -666,19 +802,32 @@ export async function collectNotistWatchDirs(
   const watchManifestPackage = async (
     pkgRealPath: string,
     manifestContent: string,
+    opts: { allowExternalDeps?: boolean; includeDist?: boolean } = {},
   ): Promise<ParsedNotistManifest> => {
     visitedManifestPackages.add(pkgRealPath);
     const parsed = parseNotistManifest(manifestContent);
 
     for (const depPath of parsed.localDepPaths) {
-      if (watchDirs.length >= maxDirs) break;
       const absPkg = resolve(pkgRealPath, depPath);
       const resolvedPkg = await resolveSafeDirectory(rootRealPath, absPkg);
-      if (!resolvedPkg) continue;
+      if (!resolvedPkg) {
+        if (opts.allowExternalDeps) {
+          const extRoot = await resolveExternalPackageRoot(
+            rootRealPath,
+            absPkg,
+          );
+          if (extRoot) {
+            queueExternalDepRoot(extRoot);
+          }
+        }
+        continue;
+      }
+
+      if (watchDirs.length >= maxDirs) continue;
 
       if (resolvedPkg.relDir) {
         addWatchRoot(resolvedPkg.relDir);
-        if (!addWatchDir(resolvedPkg.relDir)) break;
+        if (!addWatchDir(resolvedPkg.relDir)) continue;
       }
 
       if (!visitedManifestPackages.has(resolvedPkg.realPath)) {
@@ -692,12 +841,15 @@ export async function collectNotistWatchDirs(
           depManifest = null;
         }
         if (depManifest) {
-          await watchManifestPackage(resolvedPkg.realPath, depManifest);
+          await watchManifestPackage(resolvedPkg.realPath, depManifest, {
+            allowExternalDeps: false,
+            includeDist: true,
+          });
           continue;
         }
       }
 
-      await watchLocalComponentDirs(resolvedPkg.realPath);
+      await watchLocalComponentDirs(resolvedPkg.realPath, true);
     }
 
     for (const compPath of parsed.componentPaths) {
@@ -719,7 +871,7 @@ export async function collectNotistWatchDirs(
       }
     }
 
-    await watchLocalComponentDirs(pkgRealPath);
+    await watchLocalComponentDirs(pkgRealPath, Boolean(opts.includeDist));
     return parsed;
   };
 
@@ -735,6 +887,7 @@ export async function collectNotistWatchDirs(
     const rootParsed = await watchManifestPackage(
       rootRealPath,
       manifestContent,
+      { allowExternalDeps: true, includeDist: false },
     );
 
     const visitedMembers = new Set<string>([rootRealPath]);
@@ -769,6 +922,7 @@ export async function collectNotistWatchDirs(
         await watchManifestPackage(
           resolvedMember.realPath,
           memberManifestContent,
+          { allowExternalDeps: false, includeDist: false },
         );
       }
     }
@@ -787,5 +941,90 @@ export async function collectNotistWatchDirs(
     }
   }
 
-  return { watchDirs, watchRoots };
+  // 3. Explicit external `[dependencies]` local `path` packages (read-only watch only)
+  const visitedExternalPackages = new Set<string>();
+  const visitedExtDirs = new Set<string>();
+  for (let i = 0; i < pendingExternalDepRoots.length; i++) {
+    if (externalWatchDirs.length >= maxExternalDirs) break;
+    const extPkgRealPath = pendingExternalDepRoots[i]!;
+    if (visitedExternalPackages.has(extPkgRealPath)) continue;
+    visitedExternalPackages.add(extPkgRealPath);
+
+    const packageLabel = sanitizeExternalPackageLabel(extPkgRealPath);
+    addExternalWatchRoot(extPkgRealPath);
+    if (
+      !addExternalWatchDir({
+        realPath: extPkgRealPath,
+        packageRootRealPath: extPkgRealPath,
+        packageLabel,
+        relDirInPackage: "",
+      })
+    ) {
+      break;
+    }
+
+    let extManifest: string | null = null;
+    try {
+      extManifest = await readFile(
+        join(extPkgRealPath, "Notist.toml"),
+        "utf8",
+      );
+    } catch {
+      extManifest = null;
+    }
+
+    if (extManifest) {
+      const extParsed = parseNotistManifest(extManifest);
+      for (const subDepPath of extParsed.localDepPaths) {
+        const absSub = resolve(extPkgRealPath, subDepPath);
+        const subExtRoot = await resolveExternalPackageRoot(
+          rootRealPath,
+          absSub,
+        );
+        if (subExtRoot) {
+          queueExternalDepRoot(subExtRoot);
+        }
+      }
+
+      for (const compPath of extParsed.componentPaths) {
+        if (externalWatchDirs.length >= maxExternalDirs) break;
+        const absComp = resolve(extPkgRealPath, compPath);
+        const resolvedCompDir =
+          (await resolveSafeDirectory(extPkgRealPath, absComp)) ??
+          (await resolveSafeDirectory(extPkgRealPath, dirname(absComp)));
+        if (!resolvedCompDir || !resolvedCompDir.relDir) continue;
+        await walkExternalDirectoryTree(
+          extPkgRealPath,
+          packageLabel,
+          resolvedCompDir.realPath,
+          resolvedCompDir.relDir,
+          visitedExtDirs,
+        );
+      }
+    }
+
+    for (const dirName of LOCAL_DEP_EXTRA_DIR_NAMES) {
+      if (externalWatchDirs.length >= maxExternalDirs) break;
+      const resolvedSub = await resolveSafeDirectory(
+        extPkgRealPath,
+        join(extPkgRealPath, dirName),
+      );
+      if (resolvedSub && resolvedSub.relDir) {
+        await walkExternalDirectoryTree(
+          extPkgRealPath,
+          packageLabel,
+          resolvedSub.realPath,
+          resolvedSub.relDir,
+          visitedExtDirs,
+        );
+      }
+    }
+  }
+
+  return {
+    watchDirs,
+    watchRoots,
+    externalWatchDirs,
+    externalWatchRoots,
+  };
 }

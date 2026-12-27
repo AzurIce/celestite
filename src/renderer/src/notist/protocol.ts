@@ -13,6 +13,7 @@ export function getWorkspaceAssetBaseUrl(): string {
 }
 export const NOTIST_PKG_MOUNT_PREFIX = "_notist/pkgs/";
 export const NOTIST_REVISION_MOUNT_PREFIX = "_notist/rev/";
+export const NOTIST_EXTERNAL_WATCH_PREFIX = "_notist/external/";
 
 const NOTIST_COMPONENT_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|wasm|json)$/i;
 const NOTIST_CODE_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|wasm)$/i;
@@ -90,6 +91,17 @@ export function isPackageMountPath(
   return relPath.replace(/^\/+/, "").startsWith(NOTIST_PKG_MOUNT_PREFIX);
 }
 
+export function isExternalNotistWatchPath(
+  relPath: string | null | undefined,
+): boolean {
+  if (!relPath) return false;
+  return relPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .startsWith(NOTIST_EXTERNAL_WATCH_PREFIX);
+}
+
 export function extractNotistLivePreviewCaps(
   status?: LspServerStatus,
 ): NotistLspLivePreviewCaps | null {
@@ -128,12 +140,24 @@ export function extractNotistLivePreviewCaps(
 const INVALID_COMPONENT_CANDIDATE_PREFIX_RE =
   /^(?:path\+|git\+|registry\+|pkg:|[a-z][a-z0-9+.-]*:)/i;
 
-function isSafeComponentCandidateRelPath(clean: string): boolean {
+export function isSafeNotistAssetRelPath(raw: string): boolean {
+  const clean = raw.trim().replace(/^\/+/, "");
   if (!clean) return false;
   if (INVALID_COMPONENT_CANDIDATE_PREFIX_RE.test(clean)) return false;
-  if (clean.includes("\\") || clean.includes("\0")) return false;
+  if (
+    clean.includes("\\") ||
+    clean.includes("\0") ||
+    clean.includes("?") ||
+    clean.includes("#")
+  ) {
+    return false;
+  }
   const segments = clean.split("/");
   return !segments.some((seg) => !seg || seg === "." || seg === "..");
+}
+
+function isSafeComponentCandidateRelPath(clean: string): boolean {
+  return isSafeNotistAssetRelPath(clean);
 }
 
 export function buildNotistComponentCandidates(

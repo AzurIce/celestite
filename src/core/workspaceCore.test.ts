@@ -338,6 +338,125 @@ describe("Notist watch refresh triggers for workspace member manifests", () => {
       core.dispose();
     }
   });
+
+  test("watches out-of-vault local path dependency dist/ read-only without relaxing handleWorkspaceAssetRequest sandbox", async () => {
+    const rawParent = await makeTempDir("celestite-notist-ext-watch-");
+    const parent = await realpath(rawParent);
+    const vaultRoot = join(parent, "vault");
+    const extPkg = join(parent, "notist-timeline");
+
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(join(extPkg, "dist"), { recursive: true });
+
+    await writeFile(
+      join(vaultRoot, "Notist.toml"),
+      `[package]\nname = "vault"\n\n[dependencies]\nnotist-timeline = { path = "../notist-timeline" }\n`,
+      "utf8",
+    );
+    // Pure @!View package (zero [[component]] entries)
+    await writeFile(
+      join(extPkg, "Notist.toml"),
+      `[package]\nname = "notist-timeline"\n`,
+      "utf8",
+    );
+    const bundlePath = join(extPkg, "dist", "timeline.js");
+    await writeFile(bundlePath, "export default { mount() {} };\n", "utf8");
+
+    const received: WorkspaceChangeEvent[] = [];
+    const lspNotifiedUris: string[] = [];
+    const fakeLspManager = {
+      setWorkspace: async () => undefined,
+      dispose: () => undefined,
+      notifyWatchedFilesChanged: (events: Array<{ uri: string; type: number }>) => {
+        for (const ev of events) lspNotifiedUris.push(ev.uri);
+      },
+    };
+
+    const core = new WorkspaceCore({
+      enableGit: false,
+      lspManager: fakeLspManager as never,
+      emitter: {
+        onWorkspaceChanged: (event) => {
+          received.push(event);
+        },
+      },
+    });
+
+    try {
+      const snapshot = await core.openWorkspace(vaultRoot);
+      expect(snapshot).not.toBeNull();
+      await new Promise((r) => setTimeout(r, 150));
+
+      // 1. Modify external dist bundle -> read-only synthetic event + LSP file:// notification
+      await writeFile(
+        bundlePath,
+        "export default { mount() { return { dispose() {} }; } };\n",
+        "utf8",
+      );
+
+      const observed = await waitForCondition(() =>
+        received.some((e) =>
+          e.changes.some(
+            (c) =>
+              c.path === "_notist/external/notist-timeline/dist/timeline.js" &&
+              c.kind === "changed",
+          ),
+        ),
+      );
+      expect(observed).toBe(true);
+      // Host absolute path must NEVER leak into WorkspaceChangeEvent
+      expect(
+        received.every((e) =>
+          e.changes.every((c) => !c.path.includes(parent)),
+        ),
+      ).toBe(true);
+      // LSP receives the real file:// URI so it invalidates its package cache
+      expect(
+        lspNotifiedUris.some((u) => u.endsWith("/notist-timeline/dist/timeline.js")),
+      ).toBe(true);
+
+      // 2. Recreate dist/ (simulating `rm -rf dist && bun run build`) -> re-attaches cleanly
+      received.length = 0;
+      await rm(join(extPkg, "dist"), { recursive: true, force: true });
+      await new Promise((r) => setTimeout(r, 180));
+      await mkdir(join(extPkg, "dist"), { recursive: true });
+      await new Promise((r) => setTimeout(r, 180));
+      await writeFile(
+        bundlePath,
+        "export default { mount() { return { dispose() {} }; } }; // v3\n",
+        "utf8",
+      );
+      const observedAfterRecreate = await waitForCondition(() =>
+        received.some((e) =>
+          e.changes.some(
+            (c) =>
+              c.path === "_notist/external/notist-timeline/dist/timeline.js" &&
+              c.kind === "changed",
+          ),
+        ),
+      );
+      expect(observedAfterRecreate).toBe(true);
+
+      // 3. Sandbox guarantee: handleWorkspaceAssetRequest MUST still reject external paths
+      const escapeRes = await handleWorkspaceAssetRequest(
+        core,
+        "../notist-timeline/dist/timeline.js",
+        "GET",
+        null,
+      );
+      expect([403, 404]).toContain(escapeRes.status);
+
+      const syntheticRes = await handleWorkspaceAssetRequest(
+        core,
+        "_notist/external/notist-timeline/dist/timeline.js",
+        "GET",
+        null,
+      );
+      expect([403, 404]).toContain(syntheticRes.status);
+    } finally {
+      core.dispose();
+    }
+  });
 });
 
 describe("WorkspaceCore settings sanitization", () => {

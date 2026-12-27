@@ -85,9 +85,9 @@ export function EditorHost(props: EditorHostProps) {
     };
   });
 
-  // Lightweight discovery probe via `notist/renderDocument` so package-declared
-  // `celestiteView` buttons appear immediately on open even before CM6 Live
-  // Preview scrolls to or mounts the component.
+  // Lightweight discovery probe via `notist/inspectDocument` (with legacy
+  // `notist/renderDocument` fallback) so `@!View` and package-declared
+  // `celestiteView` buttons appear immediately on open.
   createEffect(
     () => {
       const doc = activeDoc();
@@ -99,12 +99,12 @@ export function EditorHost(props: EditorHostProps) {
         inspectable: Boolean(
           doc && !doc.virtualUri && isNotistInspectablePath(doc.name),
         ),
-        canRender: notistClient.supportsRenderDocument(),
+        canDiscover: notistClient.supportsViewDiscovery(),
         tick: packageProbeTick(),
       };
     },
-    ({ rootPath, relPath, loaded, inspectable, canRender }) => {
-      if (!rootPath || !relPath || !inspectable || !canRender) return;
+    ({ rootPath, relPath, loaded, inspectable, canDiscover }) => {
+      if (!rootPath || !relPath || !inspectable || !canDiscover) return;
       const doc = activeDoc();
       const text = loaded && doc?.loaded ? doc.content : undefined;
       void notistClient.discoverDocumentViews(rootPath, relPath, text);

@@ -12,8 +12,17 @@ import type {
   EditorContext,
   EditorProviderDefinition,
 } from "../workbench/types";
+import {
+  isPackageMountPath,
+  isSafeNotistAssetRelPath,
+  normalizeNotistRelPath,
+} from "./protocol";
 import type {
+  InspectDependencies,
+  InspectDependencyEntry,
   InspectDocumentOptions,
+  InspectDocumentResponse,
+  InspectPackageAsset,
   RenderDocumentOptions,
   RequiredComponent,
 } from "./types";
@@ -74,10 +83,31 @@ export interface CelestiteViewDefinition {
   ): CelestiteViewInstance | Promise<CelestiteViewInstance>;
 }
 
+export interface CelestiteViewMountable {
+  id?: string;
+  title?: string;
+  description?: string;
+  mount(
+    container: HTMLElement,
+    host: CelestiteViewHost,
+  ): CelestiteViewInstance | Promise<CelestiteViewInstance>;
+}
+
 export interface NotistComponentModule {
-  default?: CustomElementConstructor;
+  default?: CustomElementConstructor | CelestiteViewMountable;
   celestiteView?: unknown;
   celestiteViews?: unknown;
+}
+
+export interface DeclaredViewAnnotation {
+  id: string;
+  title: string;
+  viewKey: string;
+  assetPath: string;
+  assetHash?: string;
+  componentModulePath: string;
+  packageId?: string;
+  packageRelPath?: string;
 }
 
 export interface DiscoveredPackageView {
@@ -86,6 +116,8 @@ export interface DiscoveredPackageView {
   componentTag: string;
   componentModulePath: string;
   componentName: string;
+  entryPath?: string;
+  source?: "view-annotation" | "component";
   revision: number;
   definition: CelestiteViewDefinition;
 }
@@ -113,6 +145,20 @@ export function buildPackageViewKey(
   return `${scope}:${viewId.trim()}`;
 }
 
+export function slugifyViewId(title: string): string {
+  const slug = title
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "view";
+}
+
+export function buildDeclaredViewKey(viewId: string): string {
+  return `view:${viewId.trim()}`;
+}
+
 export function buildPackageViewEditorId(viewKey: string): string {
   return `${NOTIST_PKG_VIEW_EDITOR_PREFIX}${viewKey}`;
 }
@@ -127,19 +173,29 @@ export function parseNotistPackageViewKey(editorId: string): string | null {
   return key || null;
 }
 
-export function isCelestiteViewDefinition(
+export function isCelestiteViewMountable(
   value: unknown,
-): value is CelestiteViewDefinition {
+): value is CelestiteViewMountable {
   if (!value || typeof value !== "object") return false;
   const rec = value as Record<string, unknown>;
-  if (typeof rec.id !== "string" || rec.id.trim().length === 0) return false;
-  if (typeof rec.title !== "string" || rec.title.trim().length === 0) {
-    return false;
-  }
+  if (rec.id !== undefined && typeof rec.id !== "string") return false;
+  if (rec.title !== undefined && typeof rec.title !== "string") return false;
   if (rec.description !== undefined && typeof rec.description !== "string") {
     return false;
   }
   return typeof rec.mount === "function";
+}
+
+export function isCelestiteViewDefinition(
+  value: unknown,
+): value is CelestiteViewDefinition {
+  if (!isCelestiteViewMountable(value)) return false;
+  const rec = value as unknown as Record<string, unknown>;
+  if (typeof rec.id !== "string" || rec.id.trim().length === 0) return false;
+  if (typeof rec.title !== "string" || rec.title.trim().length === 0) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -176,6 +232,409 @@ export function extractCelestiteViewsFromModule(
     });
   }
   return views;
+}
+
+/**
+ * Extracts the mountable view definition for a `@!View { id, title, entry }`
+ * annotation from its dynamically imported ESM module.
+ *
+ * Resolution priority:
+ * 1. `celestiteView` / `celestiteViews` matching `meta.id`, else the first
+ *    valid mountable entry among them.
+ * 2. `export default` when it is itself a `{ mount(container, host) }` object
+ *    (ignoring class constructors such as Custom Elements).
+ */
+export function extractCelestiteViewForAnnotation(
+  mod: NotistComponentModule | null | undefined,
+  meta: { id: string; title: string },
+): CelestiteViewDefinition | null {
+  if (!mod || typeof mod !== "object") return null;
+
+  const targetId = meta.id.trim();
+  const targetTitle = meta.title.trim();
+  if (!targetId || !targetTitle) return null;
+
+  const namedCandidates: CelestiteViewMountable[] = [];
+  if (isCelestiteViewMountable(mod.celestiteView)) {
+    namedCandidates.push(mod.celestiteView);
+  }
+  if (Array.isArray(mod.celestiteViews)) {
+    for (const item of mod.celestiteViews) {
+      if (isCelestiteViewMountable(item)) {
+        namedCandidates.push(item);
+      }
+    }
+  }
+
+  let picked: CelestiteViewMountable | undefined = namedCandidates.find(
+    (c) => typeof c.id === "string" && c.id.trim() === targetId,
+  );
+  if (!picked && namedCandidates.length > 0) {
+    picked = namedCandidates[0];
+  }
+  if (!picked && isCelestiteViewMountable(mod.default)) {
+    picked = mod.default;
+  }
+  if (!picked) return null;
+
+  return {
+    id: targetId,
+    title: targetTitle,
+    ...(picked.description !== undefined
+      ? { description: picked.description }
+      : {}),
+    mount: picked.mount.bind(picked),
+  };
+}
+
+interface NormalizedInspectDependency {
+  alias?: string;
+  name?: string;
+  packageId?: string;
+  modulePath?: string;
+  entry?: string;
+}
+
+function normalizeModulePathKey(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().replace(/\\/g, "/");
+  return clean || undefined;
+}
+
+function inferPackageIdFromModulePath(modPath: string): string | undefined {
+  if (modPath.startsWith("path+")) {
+    const hashIdx = modPath.indexOf("#");
+    if (hashIdx > "path+".length) {
+      return modPath.slice(0, hashIdx);
+    }
+    return modPath;
+  }
+  if (modPath.endsWith(".not")) {
+    const slashIdx = modPath.lastIndexOf("/");
+    if (slashIdx > 0) {
+      return modPath.slice(0, slashIdx);
+    }
+  }
+  return undefined;
+}
+
+function normalizeInspectDependencies(
+  deps: InspectDependencies | undefined,
+): NormalizedInspectDependency[] {
+  if (!deps || typeof deps !== "object") return [];
+  const out: NormalizedInspectDependency[] = [];
+
+  const pushEntry = (
+    raw: InspectDependencyEntry,
+    fallbackKey?: string,
+  ): void => {
+    const modulePath = normalizeModulePathKey(
+      raw.modulePath ?? raw.entryModule,
+    );
+    const packageId =
+      normalizeModulePathKey(raw.packageId ?? raw.id) ??
+      (modulePath ? inferPackageIdFromModulePath(modulePath) : undefined);
+    const alias =
+      typeof raw.alias === "string" && raw.alias.trim()
+        ? raw.alias.trim()
+        : fallbackKey;
+    const name =
+      typeof raw.name === "string" && raw.name.trim()
+        ? raw.name.trim()
+        : undefined;
+    const entry =
+      typeof raw.entry === "string" && raw.entry.trim()
+        ? normalizeNotistRelPath(raw.entry)
+        : undefined;
+    if (!alias && !name && !packageId && !modulePath) return;
+    out.push({ alias, name, packageId, modulePath, entry });
+  };
+
+  if (Array.isArray(deps)) {
+    for (const item of deps) {
+      if (item && typeof item === "object") {
+        pushEntry(item);
+      }
+    }
+    return out;
+  }
+
+  for (const [rawKey, value] of Object.entries(deps)) {
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (typeof value === "string") {
+      const normVal = normalizeModulePathKey(value);
+      if (!normVal) continue;
+      if (normVal.endsWith(".not")) {
+        out.push({
+          alias: key,
+          name: key,
+          packageId: inferPackageIdFromModulePath(normVal),
+          modulePath: normVal,
+        });
+      } else {
+        out.push({
+          alias: key,
+          name: key,
+          packageId: normVal,
+        });
+      }
+    } else if (value && typeof value === "object") {
+      pushEntry(value, key);
+    }
+  }
+
+  return out;
+}
+
+function defaultPackageEntryModulePath(
+  packageId: string,
+  entry = "lib.not",
+): string {
+  const cleanPkg = packageId.trim().replace(/\\/g, "/");
+  if (!cleanPkg) return "";
+  if (cleanPkg.endsWith(".not")) return cleanPkg;
+  const cleanEntry = normalizeNotistRelPath(entry) || "lib.not";
+  if (cleanPkg.startsWith("path+")) {
+    return `${cleanPkg}#${cleanEntry}`;
+  }
+  return `${cleanPkg}/${cleanEntry}`;
+}
+
+function collectExactCelestiteViewTypeIds(
+  deps: readonly NormalizedInspectDependency[],
+): Set<string> {
+  const exact = new Set<string>();
+  for (const dep of deps) {
+    const isCelestite = dep.alias === "celestite" || dep.name === "celestite";
+    if (!isCelestite) continue;
+
+    if (dep.modulePath) {
+      exact.add(`${dep.modulePath}::View`);
+      if (!dep.modulePath.endsWith(".not")) {
+        exact.add(
+          `${defaultPackageEntryModulePath(dep.modulePath, dep.entry)}::View`,
+        );
+      }
+    }
+    if (dep.packageId) {
+      exact.add(`${dep.packageId}::View`);
+      exact.add(
+        `${defaultPackageEntryModulePath(dep.packageId, dep.entry)}::View`,
+      );
+    }
+  }
+  return exact;
+}
+
+const CELESTITE_VIEW_FALLBACK_RE =
+  /(?:^|[+/])celestite(?:\.git)?(?:#[^/]*)?\/lib\.not::View$/;
+
+function isCelestiteViewAnnotationType(
+  rawType: string,
+  exactTypes: ReadonlySet<string>,
+): boolean {
+  const norm = rawType.trim().replace(/\\/g, "/");
+  if (!norm) return false;
+  if (exactTypes.size > 0) {
+    return exactTypes.has(norm);
+  }
+  return (
+    norm === "celestite::View" ||
+    norm.endsWith("/celestite::View") ||
+    norm === "celestite/lib.not::View" ||
+    norm.endsWith("/celestite/lib.not::View") ||
+    norm === "celestite#lib.not::View" ||
+    norm.endsWith("/celestite#lib.not::View") ||
+    norm.endsWith("+celestite#lib.not::View") ||
+    CELESTITE_VIEW_FALLBACK_RE.test(norm)
+  );
+}
+
+function resolvePackageModulePathFromDeps(
+  packageId: string,
+  deps: readonly NormalizedInspectDependency[],
+): string {
+  const cleanPkg = packageId.trim().replace(/\\/g, "/");
+  if (!cleanPkg) return "";
+  for (const dep of deps) {
+    const matchesPkg =
+      dep.packageId === cleanPkg ||
+      dep.modulePath === cleanPkg ||
+      dep.modulePath?.startsWith(`${cleanPkg}#`) ||
+      dep.modulePath?.startsWith(`${cleanPkg}/`);
+    if (!matchesPkg) continue;
+    if (dep.modulePath) return dep.modulePath;
+    if (dep.entry) return defaultPackageEntryModulePath(cleanPkg, dep.entry);
+  }
+  return defaultPackageEntryModulePath(cleanPkg);
+}
+
+/**
+ * Returns true if a `notist/inspectDocument({ stages: ["evaluated"], maxNodes: 0 })`
+ * response should fall back to `maxNodes: 100000` for compatibility with older
+ * `notist` builds where `maxNodes: 0` fails or truncates evaluated output.
+ */
+export function shouldFallbackInspectMaxNodes(
+  res: InspectDocumentResponse | null | undefined,
+): boolean {
+  if (!res) return true;
+  const evalStage = res.stages?.evaluated;
+  if (!evalStage || typeof evalStage !== "object") return true;
+
+  const evalRec = evalStage as Record<string, unknown>;
+  if (Array.isArray(evalRec.annotations) && evalRec.annotations.length > 0) {
+    return false;
+  }
+  // Newer `notist` responses include `dependencies` and/or `packageAssets` and
+  // always preserve top-level `annotations` even when `maxNodes: 0` truncates blocks.
+  if (res.dependencies !== undefined || res.packageAssets !== undefined) {
+    return false;
+  }
+  if (
+    res.truncated &&
+    (!Array.isArray(evalRec.blocks) || evalRec.blocks.length === 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts Celestite `@!View { id, title, entry }` document-level annotations
+ * from a `notist/inspectDocument` response and resolves each `entry`
+ * (`ResourcePath`) into a loadable workspace-relative path or
+ * `_notist/pkgs/<slug>/<rel>` package asset mount.
+ */
+export function extractDeclaredViewsFromInspect(
+  res: InspectDocumentResponse | null | undefined,
+): DeclaredViewAnnotation[] {
+  if (!res || typeof res !== "object") return [];
+  const evalStage = res.stages?.evaluated;
+  if (!evalStage || typeof evalStage !== "object") return [];
+
+  const annotations = (evalStage as Record<string, unknown>).annotations;
+  if (!Array.isArray(annotations) || annotations.length === 0) return [];
+
+  const normalizedDeps = normalizeInspectDependencies(res.dependencies);
+  const exactCelestiteTypes = collectExactCelestiteViewTypeIds(normalizedDeps);
+
+  const packageAssetsByKey = new Map<string, InspectPackageAsset>();
+  if (Array.isArray(res.packageAssets)) {
+    for (const item of res.packageAssets) {
+      if (!item || typeof item !== "object") continue;
+      const pkgId =
+        typeof item.packageId === "string" ? item.packageId.trim() : "";
+      const rel =
+        typeof item.relPath === "string"
+          ? normalizeNotistRelPath(item.relPath)
+          : "";
+      const assetPath =
+        typeof item.assetPath === "string"
+          ? normalizeNotistRelPath(item.assetPath)
+          : "";
+      if (!pkgId || !rel || !assetPath) continue;
+      packageAssetsByKey.set(`${pkgId}\0${rel}`, {
+        packageId: pkgId,
+        relPath: rel,
+        assetPath,
+        assetHash: item.assetHash,
+      });
+    }
+  }
+
+  const declared: DeclaredViewAnnotation[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const rawAnn of annotations) {
+    if (!rawAnn || typeof rawAnn !== "object") continue;
+    const ann = rawAnn as Record<string, unknown>;
+    if (typeof ann.$type !== "string") continue;
+    if (!isCelestiteViewAnnotationType(ann.$type, exactCelestiteTypes)) {
+      continue;
+    }
+
+    const fields = ann.fields;
+    if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
+      continue;
+    }
+    const fieldRec = fields as Record<string, unknown>;
+    const title = typeof fieldRec.title === "string" ? fieldRec.title.trim() : "";
+    if (!title) continue;
+
+    const rawId = typeof fieldRec.id === "string" ? fieldRec.id.trim() : "";
+    const id = rawId || slugifyViewId(title);
+    const viewKey = buildDeclaredViewKey(id);
+    if (seenKeys.has(viewKey)) continue;
+
+    const rawEntry = fieldRec.entry;
+    if (typeof rawEntry === "string") {
+      const cleanRel = normalizeWorkspaceRelPath(rawEntry.trim());
+      if (!cleanRel || !isSafeNotistAssetRelPath(cleanRel)) continue;
+      seenKeys.add(viewKey);
+      declared.push({
+        id,
+        title,
+        viewKey,
+        assetPath: cleanRel,
+        componentModulePath: "",
+      });
+    } else if (
+      rawEntry &&
+      typeof rawEntry === "object" &&
+      !Array.isArray(rawEntry)
+    ) {
+      const entryRec = rawEntry as Record<string, unknown>;
+      const packageId =
+        typeof entryRec.package === "string" ? entryRec.package.trim() : "";
+      const packageRelPath =
+        typeof entryRec.path === "string"
+          ? normalizeNotistRelPath(entryRec.path)
+          : "";
+      if (
+        !packageId ||
+        !packageRelPath ||
+        !isSafeNotistAssetRelPath(packageRelPath)
+      ) {
+        continue;
+      }
+
+      const matchedAsset = packageAssetsByKey.get(
+        `${packageId}\0${packageRelPath}`,
+      );
+      if (!matchedAsset) continue;
+      if (
+        !isPackageMountPath(matchedAsset.assetPath) ||
+        !isSafeNotistAssetRelPath(matchedAsset.assetPath)
+      ) {
+        continue;
+      }
+
+      const assetHash =
+        typeof matchedAsset.assetHash === "string" &&
+        matchedAsset.assetHash.trim().length > 0
+          ? matchedAsset.assetHash.trim()
+          : undefined;
+      const componentModulePath = resolvePackageModulePathFromDeps(
+        packageId,
+        normalizedDeps,
+      );
+
+      seenKeys.add(viewKey);
+      declared.push({
+        id,
+        title,
+        viewKey,
+        assetPath: matchedAsset.assetPath,
+        ...(assetHash !== undefined ? { assetHash } : {}),
+        componentModulePath,
+        packageId,
+        packageRelPath,
+      });
+    }
+  }
+
+  return declared;
 }
 
 function normalizeWorkspaceRelPath(raw: string): string | null {

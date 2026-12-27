@@ -36,7 +36,10 @@ import {
 } from "../../../shared/vaultRail";
 import { getLspClient } from "../lsp/client";
 import { parseNotistVirtualUri } from "../lsp/virtualUri";
-import { isNotistDependencyPath } from "../notist/protocol";
+import {
+  isExternalNotistWatchPath,
+  isNotistDependencyPath,
+} from "../notist/protocol";
 import { getNotistClient } from "../notist/client";
 import { getTransport, isRemoteFileConflictError } from "../transport";
 import type { DragPayload, NoteDocument, TreeFolder, TreeNode } from "../types";
@@ -1580,6 +1583,21 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         diskRefreshPendingEvent = undefined;
         diskRefreshPendingForceBroad = false;
         if (!rootPath()) break;
+
+        if (
+          activeEvent &&
+          !activeEvent.hasUnknownChanges &&
+          activeEvent.changes.length > 0 &&
+          activeEvent.changes.every((c) => isExternalNotistWatchPath(c.path))
+        ) {
+          if (diskRefreshPending) {
+            currentEvent = diskRefreshPendingForceBroad
+              ? undefined
+              : diskRefreshPendingEvent;
+            continue;
+          }
+          break;
+        }
 
         const dirSet = new Set<string>(["", ...getWatchedDirPaths()]);
         if (activeEvent && !activeEvent.hasUnknownChanges) {

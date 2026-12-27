@@ -14,21 +14,27 @@ import { createTabManager } from "../workbench/tabs";
 import type { EditorProviderDefinition } from "../workbench/types";
 import { NotistClient } from "./client";
 import {
+  buildDeclaredViewKey,
   buildPackageViewEditorId,
   buildPackageViewKey,
   createCelestiteViewHost,
   createNotistPackageViewProviderSource,
+  extractCelestiteViewForAnnotation,
   extractCelestiteViewsFromModule,
+  extractDeclaredViewsFromInspect,
   isNotistPackageViewEditorId,
   parseNotistPackageViewKey,
   resolvePackageViewAssetUrl,
   resolveSourceSpan,
+  shouldFallbackInspectMaxNodes,
+  slugifyViewId,
   type CelestiteCursorInfo,
   type CelestiteThemeMode,
   type CelestiteViewDefinition,
   type NotistComponentModule,
 } from "./packageViews";
 import type {
+  InspectDocumentResponse,
   PreviewWidgetsOutput,
   RenderDocumentResponse,
   RequiredComponent,
@@ -460,10 +466,17 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
   ) {
     const registry = new Map<string, CustomElementConstructor>();
     const importedUrls: string[] = [];
+    const inspectRequests: Array<Record<string, unknown>> = [];
+    let renderRequestCount = 0;
     let workspaceListener: ((event?: WorkspaceChangeEvent) => void) | null =
       null;
     let renderResult: RenderDocumentResponse | null = null;
     let evalResult: PreviewWidgetsOutput | null = null;
+    let inspectHandler:
+      | ((
+          params: Record<string, unknown>,
+        ) => InspectDocumentResponse | null | Promise<InspectDocumentResponse | null>)
+      | null = null;
 
     (globalThis as { customElements?: CustomElementRegistry }).customElements =
       {
@@ -503,9 +516,24 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       lsp: {
         listStatus: async () => [readyStatus],
         ensureStarted: async () => readyStatus,
-        request: async (_serverId: string, method: string) => {
-          if (method === "notist/renderDocument") return renderResult;
+        request: async (
+          _serverId: string,
+          method: string,
+          params?: unknown,
+        ) => {
+          if (method === "notist/renderDocument") {
+            renderRequestCount += 1;
+            return renderResult;
+          }
           if (method === "notist/evalWidgets") return evalResult;
+          if (method === "notist/inspectDocument") {
+            const rec =
+              params && typeof params === "object"
+                ? (params as Record<string, unknown>)
+                : {};
+            inspectRequests.push(rec);
+            return inspectHandler ? await inspectHandler(rec) : null;
+          }
           return null;
         },
         notify: async () => undefined,
@@ -529,6 +557,8 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     return {
       client,
       importedUrls,
+      inspectRequests,
+      getRenderRequestCount: () => renderRequestCount,
       initLsp: () => lsp.init(),
       emitWorkspaceChanged: (event: WorkspaceChangeEvent) => {
         workspaceListener?.(event);
@@ -538,6 +568,18 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       },
       setEvalResult: (res: PreviewWidgetsOutput | null) => {
         evalResult = res;
+      },
+      setInspectHandler: (
+        handler:
+          | ((
+              params: Record<string, unknown>,
+            ) =>
+              | InspectDocumentResponse
+              | null
+              | Promise<InspectDocumentResponse | null>)
+          | null,
+      ) => {
+        inspectHandler = handler;
       },
     };
   }
@@ -818,5 +860,571 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     } finally {
       disposeRoot();
     }
+  });
+
+  test("discovers @!View annotations (workspace entry + package { package, path } + packageAssets), propagates componentModulePath, supports export default { mount }, and hot-reloads without renderDocument", async () => {
+    const timelineMountV1 = () => ({ dispose() {} });
+    const timelineMountV2 = () => ({ dispose() {} });
+    const workspaceMountV1 = () => ({ dispose() {} });
+    const workspaceMountV2 = () => ({ dispose() {} });
+
+    const env = setupNotistViewEnv(async (url) => {
+      if (url.includes("_notist/rev/1/_notist/pkgs/notist-timeline-abc/dist/timeline.js")) {
+        return {
+          default: {
+            description: "Timeline v2",
+            mount: timelineMountV2,
+          },
+        };
+      }
+      if (url.includes("_notist/pkgs/notist-timeline-abc/dist/timeline.js")) {
+        // Default export is directly a { mount(container, host) } view object
+        return {
+          default: {
+            description: "Timeline v1",
+            mount: timelineMountV1,
+          },
+        };
+      }
+      if (url.includes("_notist/rev/1/scripts/my-view.js")) {
+        return {
+          celestiteViews: [
+            { id: "other", title: "Other", mount: () => ({ dispose() {} }) },
+            {
+              id: "custom-board",
+              title: "Module Title",
+              description: "Workspace v2",
+              mount: workspaceMountV2,
+            },
+          ],
+        };
+      }
+      if (url.includes("scripts/my-view.js")) {
+        return {
+          celestiteViews: [
+            { id: "other", title: "Other", mount: () => ({ dispose() {} }) },
+            {
+              id: "custom-board",
+              title: "Module Title",
+              description: "Workspace v1",
+              mount: workspaceMountV1,
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected module URL: ${url}`);
+    });
+    await env.initLsp();
+
+    let timelineHash = "sha-timeline-v1";
+    env.setInspectHandler(() => ({
+      version: 1,
+      projectRoot: "/vault",
+      diagnostics: [],
+      truncated: true,
+      dependencies: {
+        celestite: "path+../celestite/packages/celestite#lib.not",
+        "notist-timeline": "path+../notist-timeline#lib.not",
+      },
+      packageAssets: [
+        {
+          packageId: "path+../notist-timeline",
+          relPath: "dist/timeline.js",
+          assetPath: "_notist/pkgs/notist-timeline-abc/dist/timeline.js",
+          assetHash: timelineHash,
+        },
+      ],
+      stages: {
+        evaluated: {
+          attrs: {},
+          annotations: [
+            {
+              $type: "path+../celestite/packages/celestite#lib.not::View",
+              kind: "named",
+              fields: {
+                id: "",
+                title: "Timeline",
+                entry: {
+                  package: "path+../notist-timeline",
+                  path: "dist/timeline.js",
+                },
+              },
+            },
+            {
+              $type: "path+../celestite/packages/celestite#lib.not::View",
+              kind: "named",
+              fields: {
+                id: "custom-board",
+                title: "Custom Board",
+                entry: "scripts/my-view.js",
+              },
+            },
+            // Unrelated local View struct must be ignored when dependencies pins celestite
+            {
+              $type: "local.not::View",
+              kind: "named",
+              fields: {
+                id: "spoof",
+                title: "Spoof",
+                entry: "scripts/my-view.js",
+              },
+            },
+          ],
+          blocks: [],
+        },
+      },
+    }));
+
+    const viewsV1 = await env.client.discoverDocumentViews(
+      "/vault",
+      "notes/timeline.md",
+      "@!TimelineView\n",
+    );
+
+    // Must use inspectDocument({ stages: ["evaluated"], maxNodes: 0 }) with zero renderDocument calls
+    expect(env.inspectRequests).toHaveLength(1);
+    expect(env.inspectRequests[0]).toMatchObject({
+      stages: ["evaluated"],
+      maxNodes: 0,
+    });
+    expect(env.getRenderRequestCount()).toBe(0);
+
+    expect(viewsV1).toHaveLength(2);
+    expect(viewsV1[0]).toMatchObject({
+      viewKey: "view:timeline",
+      editorId: "notist-pkg-view:view:timeline",
+      componentModulePath: "path+../notist-timeline#lib.not",
+      entryPath: "_notist/pkgs/notist-timeline-abc/dist/timeline.js",
+      source: "view-annotation",
+      revision: 0,
+      definition: {
+        id: "timeline",
+        title: "Timeline",
+        description: "Timeline v1",
+      },
+    });
+    expect(viewsV1[1]).toMatchObject({
+      viewKey: "view:custom-board",
+      editorId: "notist-pkg-view:view:custom-board",
+      componentModulePath: "",
+      entryPath: "scripts/my-view.js",
+      source: "view-annotation",
+      revision: 0,
+      definition: {
+        id: "custom-board",
+        title: "Custom Board",
+        description: "Workspace v1",
+      },
+    });
+    expect(env.importedUrls).toEqual([
+      "celestite-file://workspace/_notist/pkgs/notist-timeline-abc/dist/timeline.js",
+      "celestite-file://workspace/scripts/my-view.js",
+    ]);
+
+    // Hot-reload external package via read-only `_notist/external/...` event + updated assetHash
+    timelineHash = "sha-timeline-v2";
+    env.emitWorkspaceChanged({
+      changes: [
+        {
+          path: "_notist/external/notist-timeline/dist/timeline.js",
+          kind: "changed",
+        },
+      ],
+      hasUnknownChanges: false,
+    });
+
+    const viewsV2 = await env.client.discoverDocumentViews(
+      "/vault",
+      "notes/timeline.md",
+      "@!TimelineView\n",
+    );
+    expect(viewsV2[0]!.revision).toBe(1);
+    expect(viewsV2[0]!.definition.description).toBe("Timeline v2");
+    // Unchanged workspace script must NOT reload
+    expect(viewsV2[1]!.revision).toBe(0);
+    expect(env.importedUrls).toContain(
+      "celestite-file://workspace/_notist/rev/1/_notist/pkgs/notist-timeline-abc/dist/timeline.js",
+    );
+
+    // Hot-reload workspace script via workspace file change (no assetHash)
+    env.emitWorkspaceChanged({
+      changes: [{ path: "scripts/my-view.js", kind: "changed" }],
+      hasUnknownChanges: false,
+    });
+    const viewsV3 = await env.client.discoverDocumentViews(
+      "/vault",
+      "notes/timeline.md",
+      "@!TimelineView\n",
+    );
+    expect(viewsV3[0]!.revision).toBe(1);
+    expect(viewsV3[1]!.revision).toBe(1);
+    expect(viewsV3[1]!.definition.description).toBe("Workspace v2");
+    expect(env.importedUrls).toContain(
+      "celestite-file://workspace/_notist/rev/1/scripts/my-view.js",
+    );
+
+    // Vault switch clears discovered views and allocates a fresh revision on re-load
+    env.client.resetWorkspace();
+    expect(env.client.getDocumentPackageViews("notes/timeline.md")).toEqual([]);
+    const viewsAfterSwitch = await env.client.discoverDocumentViews(
+      "/vault-2",
+      "notes/timeline.md",
+      "@!TimelineView\n",
+    );
+    expect(viewsAfterSwitch[0]!.revision).toBe(2);
+    expect(viewsAfterSwitch[1]!.revision).toBe(2);
+  });
+
+  test("falls back from maxNodes: 0 to maxNodes: 100000 on older notist builds and deduplicates @!View ahead of legacy [[component]]", async () => {
+    const viewFromAnnotation = {
+      id: "timeline",
+      title: "Timeline Module",
+      description: "via annotation",
+      mount: () => ({ dispose() {} }),
+    };
+    const env = setupNotistViewEnv(async () => ({
+      default: class LegacyEl {} as unknown as CustomElementConstructor,
+      celestiteView: viewFromAnnotation,
+    }));
+    await env.initLsp();
+
+    // Simulate older `notist` without `dependencies`/`packageAssets` where `maxNodes: 0`
+    // triggers 0-node truncation without annotations, while `maxNodes: 100000` returns annotations.
+    env.setInspectHandler((params) => {
+      if (params.maxNodes === 0) {
+        return {
+          version: 1,
+          projectRoot: "/vault",
+          diagnostics: [],
+          truncated: true,
+          stages: {
+            evaluated: {
+              attrs: {},
+              blocks: [],
+            },
+          },
+        };
+      }
+      return {
+        version: 1,
+        projectRoot: "/vault",
+        diagnostics: [],
+        truncated: false,
+        stages: {
+          evaluated: {
+            attrs: {},
+            annotations: [
+              {
+                $type: "celestite/lib.not::View",
+                kind: "named",
+                fields: {
+                  id: "timeline",
+                  title: "Timeline (Annotation)",
+                  entry: "scripts/timeline.js",
+                },
+              },
+            ],
+            blocks: [{ ctor: "paragraph" }],
+          },
+        },
+      };
+    });
+
+    const discovered = await env.client.discoverDocumentViews(
+      "/vault",
+      "notes/legacy-and-new.md",
+    );
+
+    expect(env.inspectRequests.map((r) => r.maxNodes)).toEqual([0, 100000]);
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0]).toMatchObject({
+      viewKey: "view:timeline",
+      source: "view-annotation",
+      definition: {
+        id: "timeline",
+        title: "Timeline (Annotation)",
+      },
+    });
+
+    // If evalWidgets / renderDocument also records a legacy [[component]] pointing to the
+    // same entry script & view id, `@!View` keeps priority and no duplicate appears.
+    env.setRenderResult({
+      html: "<notist-tl></notist-tl>",
+      title: null,
+      headings: [],
+      components: [
+        {
+          tag: "notist-tl",
+          modulePath: "pkg:timeline/lib.not",
+          name: "timeline",
+          entryPath: "scripts/timeline.js",
+          scriptCandidates: ["scripts/timeline.js"],
+        },
+      ],
+      error: null,
+      missingImports: [],
+      missingData: [],
+    });
+    await env.client.renderDocument("/vault", "notes/legacy-and-new.md");
+
+    const merged = env.client.getDocumentPackageViews(
+      "notes/legacy-and-new.md",
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.source).toBe("view-annotation");
+    expect(merged[0]!.definition.title).toBe("Timeline (Annotation)");
+  });
+});
+
+describe("@!View annotation extraction, module mount resolution, and maxNodes fallback helpers", () => {
+  test("slugifies ASCII and CJK view titles and builds canonical view keys", () => {
+    expect(slugifyViewId("Timeline")).toBe("timeline");
+    expect(slugifyViewId("My Slide Deck (v2)!")).toBe("my-slide-deck-v2");
+    expect(slugifyViewId("时间线 视图")).toBe("时间线-视图");
+    expect(slugifyViewId("!!!")).toBe("view");
+    expect(buildDeclaredViewKey("timeline")).toBe("view:timeline");
+  });
+
+  test("extractCelestiteViewForAnnotation prefers celestiteView/celestiteViews (by id then first) and supports export default { mount } while ignoring CustomElement classes", () => {
+    const mountA = () => ({ dispose() {} });
+    const mountB = () => ({ dispose() {} });
+    const mountDefault = () => ({ dispose() {} });
+
+    const byId = extractCelestiteViewForAnnotation(
+      {
+        celestiteViews: [
+          { id: "alpha", title: "A", mount: mountA },
+          { id: "beta", title: "B", description: "Beta desc", mount: mountB },
+        ],
+        default: { mount: mountDefault },
+      },
+      { id: "beta", title: "Custom Beta" },
+    );
+    expect(byId?.id).toBe("beta");
+    expect(byId?.title).toBe("Custom Beta");
+    expect(byId?.description).toBe("Beta desc");
+
+    const firstFallback = extractCelestiteViewForAnnotation(
+      {
+        celestiteView: { mount: mountA },
+        default: { mount: mountDefault },
+      },
+      { id: "unmatched", title: "My View" },
+    );
+    expect(firstFallback?.id).toBe("unmatched");
+    expect(firstFallback?.title).toBe("My View");
+
+    const defaultObj = extractCelestiteViewForAnnotation(
+      {
+        default: { description: "Direct default", mount: mountDefault },
+      },
+      { id: "direct", title: "Direct View" },
+    );
+    expect(defaultObj?.id).toBe("direct");
+    expect(defaultObj?.title).toBe("Direct View");
+    expect(defaultObj?.description).toBe("Direct default");
+
+    // Must ignore class constructors exported as default (Custom Elements)
+    class MockElement {}
+    expect(
+      extractCelestiteViewForAnnotation(
+        { default: MockElement as unknown as CustomElementConstructor },
+        { id: "el", title: "Element" },
+      ),
+    ).toBeNull();
+  });
+
+  test("extractDeclaredViewsFromInspect handles dependencies array/object forms, fallback suffixes, and rejects unsafe entries", () => {
+    // Fallback suffixes when `dependencies` is absent
+    const fallbackViews = extractDeclaredViewsFromInspect({
+      version: 1,
+      projectRoot: "/vault",
+      diagnostics: [],
+      truncated: false,
+      packageAssets: [
+        {
+          packageId: "path+../notist-slides",
+          relPath: "dist/slides.js",
+          assetPath: "_notist/pkgs/slides-1/dist/slides.js",
+          assetHash: "h1",
+        },
+      ],
+      stages: {
+        evaluated: {
+          annotations: [
+            {
+              $type: "path+../celestite/packages/celestite#lib.not::View",
+              kind: "named",
+              fields: {
+                title: "Slides Deck",
+                entry: {
+                  package: "path+../notist-slides",
+                  path: "dist/slides.js",
+                },
+              },
+            },
+            {
+              $type: "celestite::View",
+              kind: "named",
+              fields: {
+                id: "local",
+                title: "Local",
+                entry: "./views/local.js",
+              },
+            },
+            // Unsafe workspace entries must be ignored
+            {
+              $type: "celestite::View",
+              kind: "named",
+              fields: {
+                id: "escape",
+                title: "Escape",
+                entry: "../../etc/passwd",
+              },
+            },
+            {
+              $type: "celestite::View",
+              kind: "named",
+              fields: {
+                id: "xss",
+                title: "XSS",
+                entry: "javascript:alert(1)",
+              },
+            },
+            // Unlisted package asset must be ignored
+            {
+              $type: "celestite::View",
+              kind: "named",
+              fields: {
+                id: "missing-pkg-asset",
+                title: "Missing",
+                entry: {
+                  package: "path+../notist-slides",
+                  path: "dist/unauthorized.js",
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    expect(fallbackViews).toEqual([
+      {
+        id: "slides-deck",
+        title: "Slides Deck",
+        viewKey: "view:slides-deck",
+        assetPath: "_notist/pkgs/slides-1/dist/slides.js",
+        assetHash: "h1",
+        componentModulePath: "path+../notist-slides#lib.not",
+        packageId: "path+../notist-slides",
+        packageRelPath: "dist/slides.js",
+      },
+      {
+        id: "local",
+        title: "Local",
+        viewKey: "view:local",
+        assetPath: "views/local.js",
+        componentModulePath: "",
+      },
+    ]);
+
+    // Array form dependencies
+    const arrayDepViews = extractDeclaredViewsFromInspect({
+      version: 1,
+      projectRoot: "/vault",
+      diagnostics: [],
+      truncated: false,
+      dependencies: [
+        {
+          name: "celestite",
+          packageId: "path+../custom-cel-dir",
+          modulePath: "path+../custom-cel-dir#lib.not",
+        },
+        {
+          name: "timeline",
+          packageId: "git+https://example.com/tl.git#main",
+          modulePath: "git+https://example.com/tl.git#main/entry.not",
+        },
+      ],
+      packageAssets: [
+        {
+          packageId: "git+https://example.com/tl.git#main",
+          relPath: "dist/tl.js",
+          assetPath: "_notist/pkgs/tl-main/dist/tl.js",
+          assetHash: "h2",
+        },
+      ],
+      stages: {
+        evaluated: {
+          annotations: [
+            {
+              $type: "path+../custom-cel-dir#lib.not::View",
+              kind: "named",
+              fields: {
+                id: "tl",
+                title: "TL",
+                entry: {
+                  package: "git+https://example.com/tl.git#main",
+                  path: "dist/tl.js",
+                },
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    expect(arrayDepViews).toEqual([
+      {
+        id: "tl",
+        title: "TL",
+        viewKey: "view:tl",
+        assetPath: "_notist/pkgs/tl-main/dist/tl.js",
+        assetHash: "h2",
+        componentModulePath: "git+https://example.com/tl.git#main/entry.not",
+        packageId: "git+https://example.com/tl.git#main",
+        packageRelPath: "dist/tl.js",
+      },
+    ]);
+  });
+
+  test("shouldFallbackInspectMaxNodes distinguishes older truncated responses from newer metadata-bearing responses", () => {
+    expect(shouldFallbackInspectMaxNodes(null)).toBe(true);
+    expect(
+      shouldFallbackInspectMaxNodes({
+        version: 1,
+        projectRoot: "/vault",
+        diagnostics: [],
+        truncated: true,
+        stages: { evaluated: { attrs: {}, blocks: [] } },
+      }),
+    ).toBe(true);
+    expect(
+      shouldFallbackInspectMaxNodes({
+        version: 1,
+        projectRoot: "/vault",
+        diagnostics: [],
+        truncated: true,
+        dependencies: {},
+        packageAssets: [],
+        stages: { evaluated: { attrs: {}, blocks: [] } },
+      }),
+    ).toBe(false);
+    expect(
+      shouldFallbackInspectMaxNodes({
+        version: 1,
+        projectRoot: "/vault",
+        diagnostics: [],
+        truncated: true,
+        stages: {
+          evaluated: {
+            attrs: {},
+            annotations: [{ $type: "celestite::View" }],
+            blocks: [],
+          },
+        },
+      }),
+    ).toBe(false);
   });
 });

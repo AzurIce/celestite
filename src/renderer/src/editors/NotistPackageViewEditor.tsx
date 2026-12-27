@@ -128,13 +128,13 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
     () => ({
       root: rootPath(),
       path: docPath(),
-      canRender: notistClient.supportsRenderDocument(),
+      canDiscover: notistClient.supportsViewDiscovery(),
       hasView: Boolean(resolvedView()),
       hotReload: hotReloadTick(),
       loaded: docLoaded(),
     }),
-    ({ root, path, canRender, hasView, hotReload }) => {
-      if (!root || !path || !canRender) return;
+    ({ root, path, canDiscover, hasView, hotReload }) => {
+      if (!root || !path || !canDiscover) return;
       if (hasView && hotReload === 0) return;
       const currentDoc = doc();
       const text = currentDoc?.loaded ? currentDoc.content : undefined;
@@ -171,7 +171,10 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
           title: [
             view.definition.title,
             view.definition.description,
-            `Component: ${view.componentModulePath}`,
+            view.componentModulePath
+              ? `Component: ${view.componentModulePath}`
+              : undefined,
+            view.entryPath ? `Entry: ${view.entryPath}` : undefined,
             `View ID: ${view.definition.id}`,
           ]
             .filter(Boolean)
@@ -331,12 +334,16 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
     const root = rootPath();
     const path = docPath();
     if (root && path) {
+      const currentDoc = doc();
+      const text = currentDoc?.loaded ? currentDoc.content : undefined;
       setMountError(null);
       setProbing(true);
-      void notistClient.discoverDocumentViews(root, path).finally(() => {
-        setProbing(false);
-        setMountNonce((n) => n + 1);
-      });
+      void notistClient
+        .discoverDocumentViews(root, path, text, { forceReload: true })
+        .finally(() => {
+          setProbing(false);
+          setMountNonce((n) => n + 1);
+        });
     } else {
       handleRetry();
     }

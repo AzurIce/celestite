@@ -7,8 +7,13 @@ import { getTransport } from "../transport";
 import {
   buildPackageViewEditorId,
   buildPackageViewKey,
+  DEFAULT_PACKAGE_VIEW_INSPECT_MAX_NODES,
+  extractCelestiteViewForAnnotation,
   extractCelestiteViewsFromModule,
+  extractDeclaredViewsFromInspect,
+  shouldFallbackInspectMaxNodes,
   type CelestiteViewDefinition,
+  type DeclaredViewAnnotation,
   type DiscoveredPackageView,
   type NotistComponentModule,
 } from "./packageViews";
@@ -56,6 +61,15 @@ interface InternalComponentState extends ComponentRuntimeState {
   views: CelestiteViewDefinition[];
 }
 
+interface InternalViewEntryState {
+  assetPath: string;
+  rev: number;
+  dirty: boolean;
+  assetHash?: string;
+  loaded: boolean;
+  module: NotistComponentModule | null;
+}
+
 interface DocumentComponentRecord {
   fromRender: RequiredComponent[];
   fromWidgets: RequiredComponent[];
@@ -82,6 +96,40 @@ function getDirName(relPath: string): string {
   return idx > 0 ? relPath.slice(0, idx) : "";
 }
 
+function doesAssetPathMatchEntryPath(
+  changedPath: string,
+  entryPath: string,
+): boolean {
+  const cleanEntry = normalizeNotistRelPath(entryPath);
+  if (!cleanEntry) return false;
+
+  if (isPackageMountPath(cleanEntry)) {
+    const innerRel = extractPackageInnerPath(cleanEntry);
+    if (!innerRel) return false;
+    if (changedPath === innerRel || changedPath.endsWith(`/${innerRel}`)) {
+      return true;
+    }
+    const innerDir = getDirName(innerRel);
+    if (
+      innerDir &&
+      (changedPath.startsWith(`${innerDir}/`) ||
+        changedPath.includes(`/${innerDir}/`))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (changedPath === cleanEntry) {
+    return true;
+  }
+  const entryDir = getDirName(cleanEntry);
+  if (entryDir && changedPath.startsWith(`${entryDir}/`)) {
+    return true;
+  }
+  return false;
+}
+
 function doesAssetPathMatchComponent(
   changedPath: string,
   comp: RequiredComponent,
@@ -93,17 +141,7 @@ function doesAssetPathMatchComponent(
     if (!cleanCandidate) continue;
 
     if (isPackageMountPath(cleanCandidate)) {
-      const innerRel = extractPackageInnerPath(cleanCandidate);
-      if (!innerRel) continue;
-      if (changedPath === innerRel || changedPath.endsWith(`/${innerRel}`)) {
-        return true;
-      }
-      const innerDir = getDirName(innerRel);
-      if (
-        innerDir &&
-        (changedPath.startsWith(`${innerDir}/`) ||
-          changedPath.includes(`/${innerDir}/`))
-      ) {
+      if (doesAssetPathMatchEntryPath(changedPath, cleanCandidate)) {
         return true;
       }
     } else {
@@ -296,6 +334,13 @@ export class NotistClient {
   private readonly componentStates = new Map<string, InternalComponentState>();
   private readonly loadingComponents = new Map<string, Promise<void>>();
   private readonly docComponents = new Map<string, DocumentComponentRecord>();
+  private readonly viewEntryStates = new Map<string, InternalViewEntryState>();
+  private readonly loadingViewEntries = new Map<string, Promise<void>>();
+  private readonly docDeclaredViews = new Map<
+    string,
+    DeclaredViewAnnotation[]
+  >();
+  private readonly usedViewEntryRevs = new Map<string, number>();
   private readonly inflightProbes = new Map<
     string,
     { key: string; promise: Promise<DiscoveredPackageView[]> }
@@ -397,6 +442,38 @@ export class NotistClient {
     }
   }
 
+  private static declaredViewsSignature(
+    views: readonly DeclaredViewAnnotation[],
+  ): string {
+    return views
+      .map(
+        (v) =>
+          `${v.viewKey}\0${v.id}\0${v.title}\0${v.assetPath}\0${v.assetHash ?? ""}\0${v.componentModulePath}`,
+      )
+      .join("\n");
+  }
+
+  private recordDocumentDeclaredViews(
+    relPath: string | undefined,
+    declared: readonly DeclaredViewAnnotation[],
+  ): void {
+    if (!relPath) return;
+    const norm = normalizeNotistRelPath(relPath);
+    if (!norm) return;
+    const prev = this.docDeclaredViews.get(norm) ?? [];
+    const prevSig = NotistClient.declaredViewsSignature(prev);
+    const next = Array.from(declared);
+    if (next.length === 0) {
+      this.docDeclaredViews.delete(norm);
+    } else {
+      this.docDeclaredViews.set(norm, next);
+    }
+    const nextSig = NotistClient.declaredViewsSignature(next);
+    if (nextSig !== prevSig) {
+      this.bumpPackageViewsVersion();
+    }
+  }
+
   private ensureWorkspaceListener(): void {
     if (this.unsubscribeFs || typeof window === "undefined") {
       return;
@@ -424,10 +501,15 @@ export class NotistClient {
     for (const state of this.componentStates.values()) {
       state.dirty = true;
     }
+    for (const state of this.viewEntryStates.values()) {
+      state.dirty = true;
+    }
   }
 
   private markComponentsDirtyForPaths(rawPaths: readonly string[]): void {
-    if (this.componentStates.size === 0) return;
+    if (this.componentStates.size === 0 && this.viewEntryStates.size === 0) {
+      return;
+    }
 
     for (const raw of rawPaths) {
       const cleanPath = normalizeNotistRelPath(raw);
@@ -442,18 +524,40 @@ export class NotistClient {
         continue;
       }
 
-      let matchedAny = false;
-      for (const state of this.componentStates.values()) {
-        if (
-          doesAssetPathMatchComponent(cleanPath, state.comp, this.componentsDir)
-        ) {
-          state.dirty = true;
-          matchedAny = true;
+      if (this.componentStates.size > 0) {
+        let matchedAnyComp = false;
+        for (const state of this.componentStates.values()) {
+          if (
+            doesAssetPathMatchComponent(
+              cleanPath,
+              state.comp,
+              this.componentsDir,
+            )
+          ) {
+            state.dirty = true;
+            matchedAnyComp = true;
+          }
+        }
+        if (!matchedAnyComp && isNotistBroadComponentAssetPath(cleanPath)) {
+          for (const state of this.componentStates.values()) {
+            state.dirty = true;
+          }
         }
       }
 
-      if (!matchedAny && isNotistBroadComponentAssetPath(cleanPath)) {
-        this.markAllComponentsDirty();
+      if (this.viewEntryStates.size > 0) {
+        let matchedAnyView = false;
+        for (const state of this.viewEntryStates.values()) {
+          if (doesAssetPathMatchEntryPath(cleanPath, state.assetPath)) {
+            state.dirty = true;
+            matchedAnyView = true;
+          }
+        }
+        if (!matchedAnyView && isNotistBroadComponentAssetPath(cleanPath)) {
+          for (const state of this.viewEntryStates.values()) {
+            state.dirty = true;
+          }
+        }
       }
     }
   }
@@ -550,23 +654,65 @@ export class NotistClient {
   }
 
   /**
-   * Reactively returns all discovered `celestiteView` definitions declared by
-   * components used in `relPath`. Reading this inside a SolidJS computation
-   * tracks view discovery and component hot-reload revisions automatically.
+   * Reactively returns all discovered views for `relPath`, prioritizing
+   * first-class `@!View` document annotations and falling back to legacy
+   * `[[component]]` `celestiteView` exports (deduplicated by `viewKey` and
+   * matching entry/module + id).
    */
   getDocumentPackageViews(relPath: string): DiscoveredPackageView[] {
     this.getPackageViewsVersion();
-    const comps = this.getMergedDocumentComponents(relPath);
-    if (comps.length === 0) return [];
+    const norm = normalizeNotistRelPath(relPath);
+    if (!norm) return [];
 
     const discovered: DiscoveredPackageView[] = [];
     const seenKeys = new Set<string>();
+    const seenEntryViewPairs = new Set<string>();
+
+    const declaredViews = this.docDeclaredViews.get(norm) ?? [];
+    for (const decl of declaredViews) {
+      if (seenKeys.has(decl.viewKey)) continue;
+      const entryState = this.viewEntryStates.get(decl.assetPath);
+      if (!entryState || !entryState.loaded || !entryState.module) continue;
+      const definition = extractCelestiteViewForAnnotation(entryState.module, {
+        id: decl.id,
+        title: decl.title,
+      });
+      if (!definition) continue;
+
+      seenKeys.add(decl.viewKey);
+      seenEntryViewPairs.add(`${decl.assetPath}\0${definition.id}`);
+      if (decl.componentModulePath) {
+        seenEntryViewPairs.add(`${decl.componentModulePath}\0${definition.id}`);
+      }
+      discovered.push({
+        viewKey: decl.viewKey,
+        editorId: buildPackageViewEditorId(decl.viewKey),
+        componentTag: "",
+        componentModulePath: decl.componentModulePath,
+        componentName: decl.id,
+        entryPath: decl.assetPath,
+        source: "view-annotation",
+        revision: entryState.rev,
+        definition,
+      });
+    }
+
+    const comps = this.getMergedDocumentComponents(norm);
     for (const comp of comps) {
       const state = this.componentStates.get(comp.tag);
       if (!state || state.views.length === 0) continue;
+      const normEntry = normalizeNotistRelPath(comp.entryPath);
       for (const definition of state.views) {
         const viewKey = buildPackageViewKey(comp, definition.id);
         if (seenKeys.has(viewKey)) continue;
+        if (
+          (normEntry &&
+            seenEntryViewPairs.has(`${normEntry}\0${definition.id}`)) ||
+          (comp.modulePath &&
+            seenEntryViewPairs.has(`${comp.modulePath}\0${definition.id}`))
+        ) {
+          continue;
+        }
         seenKeys.add(viewKey);
         discovered.push({
           viewKey,
@@ -574,6 +720,8 @@ export class NotistClient {
           componentTag: comp.tag,
           componentModulePath: comp.modulePath,
           componentName: comp.name,
+          ...(normEntry ? { entryPath: normEntry } : {}),
+          source: "component",
           revision: state.rev,
           definition,
         });
@@ -583,19 +731,65 @@ export class NotistClient {
   }
 
   /**
-   * Reactively returns all currently registered `celestiteView` definitions
-   * across all loaded Notist components in the active workspace.
+   * Reactively returns all currently registered dynamic views across all
+   * discovered `@!View` annotations and loaded legacy Notist components.
    */
   getAllRegisteredPackageViews(): DiscoveredPackageView[] {
     this.getPackageViewsVersion();
     const discovered: DiscoveredPackageView[] = [];
     const seenKeys = new Set<string>();
+    const seenEntryViewPairs = new Set<string>();
+
+    for (const declaredViews of this.docDeclaredViews.values()) {
+      for (const decl of declaredViews) {
+        if (seenKeys.has(decl.viewKey)) continue;
+        const entryState = this.viewEntryStates.get(decl.assetPath);
+        if (!entryState || !entryState.loaded || !entryState.module) continue;
+        const definition = extractCelestiteViewForAnnotation(
+          entryState.module,
+          {
+            id: decl.id,
+            title: decl.title,
+          },
+        );
+        if (!definition) continue;
+
+        seenKeys.add(decl.viewKey);
+        seenEntryViewPairs.add(`${decl.assetPath}\0${definition.id}`);
+        if (decl.componentModulePath) {
+          seenEntryViewPairs.add(
+            `${decl.componentModulePath}\0${definition.id}`,
+          );
+        }
+        discovered.push({
+          viewKey: decl.viewKey,
+          editorId: buildPackageViewEditorId(decl.viewKey),
+          componentTag: "",
+          componentModulePath: decl.componentModulePath,
+          componentName: decl.id,
+          entryPath: decl.assetPath,
+          source: "view-annotation",
+          revision: entryState.rev,
+          definition,
+        });
+      }
+    }
+
     for (const state of this.componentStates.values()) {
       if (state.views.length === 0) continue;
       const comp = state.comp;
+      const normEntry = normalizeNotistRelPath(comp.entryPath);
       for (const definition of state.views) {
         const viewKey = buildPackageViewKey(comp, definition.id);
         if (seenKeys.has(viewKey)) continue;
+        if (
+          (normEntry &&
+            seenEntryViewPairs.has(`${normEntry}\0${definition.id}`)) ||
+          (comp.modulePath &&
+            seenEntryViewPairs.has(`${comp.modulePath}\0${definition.id}`))
+        ) {
+          continue;
+        }
         seenKeys.add(viewKey);
         discovered.push({
           viewKey,
@@ -603,6 +797,8 @@ export class NotistClient {
           componentTag: comp.tag,
           componentModulePath: comp.modulePath,
           componentName: comp.name,
+          ...(normEntry ? { entryPath: normEntry } : {}),
+          source: "component",
           revision: state.rev,
           definition,
         });
@@ -632,30 +828,69 @@ export class NotistClient {
   }
 
   /**
-   * Lightweight discovery probe that renders `relPath` via `notist/renderDocument`
-   * to discover all required components and any exported `celestiteView`s even
-   * before CM6 Live Preview scrolls to or mounts the component.
+   * Lightweight discovery probe that inspects `relPath` via
+   * `notist/inspectDocument({ stages: ["evaluated"], maxNodes: 0 })` (with
+   * `maxNodes: 100000` fallback for older `notist` builds) to discover
+   * first-class `@!View` document annotations and load their ESM entries.
+   * Falls back to `notist/renderDocument` when no `@!View` annotations are
+   * present (or `inspectDocument` is unavailable) for smooth compatibility
+   * with legacy `[[component]]` packages.
    */
   async discoverDocumentViews(
     rootPath: string,
     relPath: string,
     content?: string,
+    options: { forceReload?: boolean } = {},
   ): Promise<DiscoveredPackageView[]> {
     const norm = normalizeNotistRelPath(relPath);
     if (!rootPath || !norm) return [];
 
-    const probeKey = `${this.workspaceEpoch}\0${this.hotReloadVersion}\0${rootPath}\0${norm}\0${content ?? "\x01disk"}`;
+    const forceReload = Boolean(options.forceReload);
+    const probeKey = `${this.workspaceEpoch}\0${this.hotReloadVersion}\0${forceReload ? "force" : "normal"}\0${rootPath}\0${norm}\0${content ?? "\x01disk"}`;
     const inflight = this.inflightProbes.get(norm);
     if (inflight && inflight.key === probeKey) {
       return inflight.promise;
     }
 
     const promise = (async () => {
-      await this.renderDocument(
-        rootPath,
-        norm,
-        content !== undefined ? { text: content } : {},
-      );
+      let declared: DeclaredViewAnnotation[] = [];
+
+      if (this.supportsInspectDocument()) {
+        let inspectRes = await this.inspectDocument(rootPath, norm, {
+          ...(content !== undefined ? { text: content } : {}),
+          stages: ["evaluated"],
+          maxNodes: 0,
+        });
+        if (shouldFallbackInspectMaxNodes(inspectRes)) {
+          inspectRes = await this.inspectDocument(rootPath, norm, {
+            ...(content !== undefined ? { text: content } : {}),
+            stages: ["evaluated"],
+            maxNodes: DEFAULT_PACKAGE_VIEW_INSPECT_MAX_NODES,
+          });
+        }
+
+        declared = extractDeclaredViewsFromInspect(inspectRes);
+        this.recordDocumentDeclaredViews(norm, declared);
+
+        if (declared.length > 0) {
+          await this.ensureViewEntriesLoaded(declared, forceReload);
+          return this.getDocumentPackageViews(norm);
+        }
+      }
+
+      if (this.supportsRenderDocument()) {
+        if (forceReload) {
+          for (const comp of this.getMergedDocumentComponents(norm)) {
+            const st = this.componentStates.get(comp.tag);
+            if (st) st.dirty = true;
+          }
+        }
+        await this.renderDocument(
+          rootPath,
+          norm,
+          content !== undefined ? { text: content } : {},
+        );
+      }
       return this.getDocumentPackageViews(norm);
     })().finally(() => {
       if (this.inflightProbes.get(norm)?.promise === promise) {
@@ -696,6 +931,10 @@ export class NotistClient {
     return Boolean(this.getLivePreviewCaps()?.inspectDocument);
   }
 
+  supportsViewDiscovery(): boolean {
+    return this.supportsInspectDocument() || this.supportsRenderDocument();
+  }
+
   supportsVirtualDocuments(): boolean {
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
     return Boolean(extractNotistLivePreviewCaps(status)?.readVirtualDocument);
@@ -728,6 +967,9 @@ export class NotistClient {
     this.loadingComponents.clear();
     this.componentStates.clear();
     this.docComponents.clear();
+    this.loadingViewEntries.clear();
+    this.viewEntryStates.clear();
+    this.docDeclaredViews.clear();
     this.inflightProbes.clear();
     this.bumpHotReloadVersion();
     this.bumpPackageViewsVersion();
@@ -1037,6 +1279,132 @@ export class NotistClient {
     }
   }
 
+  private allocateViewEntryRev(assetPath: string): number {
+    const prev = this.usedViewEntryRevs.get(assetPath);
+    const next = prev === undefined ? 0 : prev + 1;
+    this.usedViewEntryRevs.set(assetPath, next);
+    return next;
+  }
+
+  private startViewEntryLoad(
+    state: InternalViewEntryState,
+    rev: number,
+    epoch: number,
+  ): Promise<void> {
+    const url = buildWorkspaceFileUrl(
+      buildNotistRevisionRelPath(state.assetPath, rev),
+    );
+    const task = this.importModule(url)
+      .then((mod) => {
+        if (
+          this.workspaceEpoch === epoch &&
+          this.viewEntryStates.get(state.assetPath) === state &&
+          state.rev === rev
+        ) {
+          state.loaded = true;
+          state.module = mod ?? null;
+          this.bumpPackageViewsVersion();
+        }
+      })
+      .catch((err) => {
+        const reason =
+          err instanceof Error ? err.message : err !== undefined ? String(err) : "unknown error";
+        console.warn(
+          `[Notist] Failed to load @View entry "${state.assetPath}" (${url}): ${reason}`,
+        );
+      })
+      .finally(() => {
+        if (this.loadingViewEntries.get(state.assetPath) === task) {
+          this.loadingViewEntries.delete(state.assetPath);
+        }
+      });
+    this.loadingViewEntries.set(state.assetPath, task);
+    return task;
+  }
+
+  private async ensureViewEntriesLoaded(
+    declaredViews: readonly DeclaredViewAnnotation[],
+    forceReload = false,
+  ): Promise<void> {
+    if (declaredViews.length === 0) return;
+    this.ensureWorkspaceListener();
+
+    const uniqueByAsset = new Map<string, DeclaredViewAnnotation>();
+    for (const decl of declaredViews) {
+      if (decl.assetPath && !uniqueByAsset.has(decl.assetPath)) {
+        uniqueByAsset.set(decl.assetPath, decl);
+      }
+    }
+
+    const epoch = this.workspaceEpoch;
+    let reloadedWithoutLocalDirty = false;
+
+    await Promise.all(
+      Array.from(uniqueByAsset.values()).map(async (decl) => {
+        const incomingHash =
+          typeof decl.assetHash === "string" && decl.assetHash.length > 0
+            ? decl.assetHash
+            : undefined;
+        let state = this.viewEntryStates.get(decl.assetPath);
+
+        if (!state) {
+          const rev = this.allocateViewEntryRev(decl.assetPath);
+          state = {
+            assetPath: decl.assetPath,
+            rev,
+            dirty: false,
+            assetHash: incomingHash,
+            loaded: false,
+            module: null,
+          };
+          this.viewEntryStates.set(decl.assetPath, state);
+          await this.startViewEntryLoad(state, rev, epoch);
+          return;
+        }
+
+        const wasDirty = state.dirty;
+        let shouldReload = false;
+        if (forceReload) {
+          shouldReload = true;
+          state.dirty = false;
+        } else if (
+          incomingHash !== undefined &&
+          state.assetHash !== undefined
+        ) {
+          shouldReload = incomingHash !== state.assetHash;
+          state.dirty = false;
+        } else {
+          shouldReload = state.dirty;
+        }
+
+        if (incomingHash !== undefined) {
+          state.assetHash = incomingHash;
+        }
+
+        if (shouldReload) {
+          state.dirty = false;
+          if (!wasDirty && !forceReload) {
+            reloadedWithoutLocalDirty = true;
+          }
+          const nextRev = this.allocateViewEntryRev(decl.assetPath);
+          state.rev = nextRev;
+          await this.startViewEntryLoad(state, nextRev, epoch);
+        } else {
+          const inflight = this.loadingViewEntries.get(decl.assetPath);
+          if (inflight) {
+            await inflight;
+          } else if (!state.loaded) {
+            await this.startViewEntryLoad(state, state.rev, epoch);
+          }
+        }
+      }),
+    );
+
+    if (this.workspaceEpoch === epoch && reloadedWithoutLocalDirty) {
+      this.bumpHotReloadVersion();
+    }
+  }
+
   private allocateFreeTag(
     logicalTag: string,
     startRev: number,
@@ -1104,6 +1472,7 @@ export class NotistClient {
     ) {
       return tagMap;
     }
+    this.ensureWorkspaceListener();
 
     const uniqueByTag = new Map<string, RequiredComponent>();
     for (const comp of components) {
@@ -1239,7 +1608,10 @@ export class NotistClient {
           typeof mod?.default === "function" &&
           !customElements.get(targetTag)
         ) {
-          customElements.define(targetTag, mod.default);
+          customElements.define(
+            targetTag,
+            mod.default as CustomElementConstructor,
+          );
         }
         const views = extractCelestiteViewsFromModule(mod);
         const hasElement =

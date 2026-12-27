@@ -1,0 +1,12 @@
+// Celestite document-level view registration annotation.
+//
+// Usage in a document (either directly or via a re-exported constant from
+// a domain package such as `notist-timeline` or `slides`):
+//   @!TimelineView
+//   // or:
+//   @!View { title: "Timeline", entry: p"./dist/timeline.js" }
+struct View {
+    id: String = "",
+    title: String,
+    entry: Path,
+}
