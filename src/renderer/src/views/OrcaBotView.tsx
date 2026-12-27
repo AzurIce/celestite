@@ -60,6 +60,17 @@ import {
   shouldSendOnComposerKeyDown,
 } from "../orca/controller";
 import { WorkerStatusStrip } from "../orca/WorkerStatusStrip";
+import {
+  clampComposerHeight,
+  clearSavedComposerHeight,
+  computeComposerMaxHeight,
+  computeDraggedComposerHeight,
+  DEFAULT_COMPOSER_HEIGHT,
+  loadSavedComposerHeight,
+  MIN_COMPOSER_HEIGHT,
+  saveComposerHeight,
+  type ComposerResizeBoundsInput,
+} from "../orca/composerResize";
 import { activeEditorSnapshot } from "../orca/editorSnapshot";
 import {
   parseInlineMarkdownTokens,
@@ -1251,17 +1262,200 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   const [dragOverComposer, setDragOverComposer] = createSignal(false);
   const [addPickerOpen, setAddPickerOpen] = createSignal(false);
   const [pinsCollapsed, setPinsCollapsed] = createSignal(false);
+  const [preferredComposerHeight, setPreferredComposerHeight] =
+    createSignal<number>(loadSavedComposerHeight());
+  const [composerBounds, setComposerBounds] =
+    createSignal<ComposerResizeBoundsInput>({
+      panelHeight: 0,
+      reservedChromeHeight: 0,
+    });
+  const [resizingComposer, setResizingComposer] = createSignal(false);
   const [lightboxImage, setLightboxImage] = createSignal<{
     src: string;
     alt: string;
   } | null>(null);
   let dragDepth = 0;
+  let viewEl: HTMLDivElement | undefined;
   let pinsBarEl: HTMLDivElement | undefined;
   let messagesEl: HTMLDivElement | undefined;
+  let composerEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
   let stickToBottom = true;
   let isImeComposing = false;
   let compositionEndTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeResizeDrag: {
+    pointerId: number;
+    handleEl: HTMLElement;
+    startClientY: number;
+    startHeight: number;
+    bounds: ComposerResizeBoundsInput;
+    keepBottom: boolean;
+    onMove: (ev: PointerEvent) => void;
+    onEnd: (ev: PointerEvent) => void;
+  } | null = null;
+
+  const effectiveComposerHeight = createMemo(() =>
+    clampComposerHeight(preferredComposerHeight(), composerBounds()),
+  );
+
+  const maxComposerHeight = createMemo(() =>
+    computeComposerMaxHeight(composerBounds()),
+  );
+
+  const measureComposerBounds = (): ComposerResizeBoundsInput => {
+    const panelHeight = viewEl?.clientHeight ?? 0;
+    if (panelHeight <= 0) {
+      return { panelHeight: 0, reservedChromeHeight: 0 };
+    }
+    const topChromeHeight = messagesEl ? Math.max(0, messagesEl.offsetTop) : 0;
+    const composerChromeHeight =
+      composerEl && textareaEl
+        ? Math.max(0, composerEl.offsetHeight - textareaEl.offsetHeight)
+        : 0;
+    return {
+      panelHeight,
+      reservedChromeHeight: topChromeHeight + composerChromeHeight,
+    };
+  };
+
+  const syncComposerBounds = () => {
+    const next = measureComposerBounds();
+    if (next.panelHeight <= 0) return;
+    setComposerBounds((prev) =>
+      prev.panelHeight === next.panelHeight &&
+      prev.reservedChromeHeight === next.reservedChromeHeight
+        ? prev
+        : next,
+    );
+  };
+
+  const finishComposerResizeDrag = (persist: boolean) => {
+    const drag = activeResizeDrag;
+    if (!drag) return;
+    activeResizeDrag = null;
+    window.removeEventListener("pointermove", drag.onMove);
+    window.removeEventListener("pointerup", drag.onEnd);
+    window.removeEventListener("pointercancel", drag.onEnd);
+    try {
+      if (drag.handleEl.hasPointerCapture?.(drag.pointerId)) {
+        drag.handleEl.releasePointerCapture(drag.pointerId);
+      }
+    } catch {
+      // Ignore synthetic pointer events without active capture
+    }
+    setResizingComposer(false);
+    if (persist) {
+      saveComposerHeight(effectiveComposerHeight());
+    }
+  };
+
+  const handleComposerResizePointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    finishComposerResizeDrag(false);
+
+    const handleEl = e.currentTarget as HTMLElement;
+    const bounds = measureComposerBounds();
+    if (bounds.panelHeight > 0) {
+      setComposerBounds(bounds);
+    }
+    const startHeight = textareaEl
+      ? Math.round(textareaEl.getBoundingClientRect().height)
+      : effectiveComposerHeight();
+    const keepBottom = messagesEl ? isNearBottom(messagesEl) : stickToBottom;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (
+        !activeResizeDrag ||
+        moveEvent.pointerId !== activeResizeDrag.pointerId
+      ) {
+        return;
+      }
+      moveEvent.preventDefault();
+      const nextHeight = computeDraggedComposerHeight({
+        startHeight: activeResizeDrag.startHeight,
+        startClientY: activeResizeDrag.startClientY,
+        currentClientY: moveEvent.clientY,
+        bounds: activeResizeDrag.bounds,
+      });
+      setPreferredComposerHeight(nextHeight);
+      if (activeResizeDrag.keepBottom && messagesEl) {
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+    };
+
+    const onEnd = (endEvent: PointerEvent) => {
+      if (
+        !activeResizeDrag ||
+        endEvent.pointerId !== activeResizeDrag.pointerId
+      ) {
+        return;
+      }
+      finishComposerResizeDrag(true);
+    };
+
+    activeResizeDrag = {
+      pointerId: e.pointerId,
+      handleEl,
+      startClientY: e.clientY,
+      startHeight,
+      bounds: bounds.panelHeight > 0 ? bounds : composerBounds(),
+      keepBottom,
+      onMove,
+      onEnd,
+    };
+
+    setResizingComposer(true);
+    try {
+      handleEl.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Fallback to window pointer listeners when capture is unavailable
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
+
+  const handleComposerResizeLostCapture = (e: PointerEvent) => {
+    if (activeResizeDrag && e.pointerId === activeResizeDrag.pointerId) {
+      finishComposerResizeDrag(true);
+    }
+  };
+
+  const handleComposerResizeReset = () => {
+    finishComposerResizeDrag(false);
+    setPreferredComposerHeight(DEFAULT_COMPOSER_HEIGHT);
+    clearSavedComposerHeight();
+    if (stickToBottom) {
+      scrollToBottom();
+    }
+  };
+
+  const handleComposerResizeKeyDown = (e: KeyboardEvent) => {
+    const step = e.shiftKey ? 32 : 16;
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      syncComposerBounds();
+      const next = clampComposerHeight(
+        effectiveComposerHeight() + step,
+        composerBounds(),
+      );
+      setPreferredComposerHeight(next);
+      saveComposerHeight(next);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      syncComposerBounds();
+      const next = clampComposerHeight(
+        effectiveComposerHeight() - step,
+        composerBounds(),
+      );
+      setPreferredComposerHeight(next);
+      saveComposerHeight(next);
+    } else if (e.key === "Home" || e.key === "Enter") {
+      e.preventDefault();
+      handleComposerResizeReset();
+    }
+  };
 
   const scrollToBottom = () => {
     queueMicrotask(() => {
@@ -1300,22 +1494,68 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     };
 
     window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("resize", syncComposerBounds);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     document.addEventListener("keydown", handleGlobalKeyDown);
     document.addEventListener("mousedown", handleGlobalMouseDown);
 
     return () => {
+      finishComposerResizeDrag(false);
       if (compositionEndTimer !== null) {
         clearTimeout(compositionEndTimer);
         compositionEndTimer = null;
       }
       window.removeEventListener("focus", handleWindowFocus);
+      window.removeEventListener("resize", syncComposerBounds);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       document.removeEventListener("keydown", handleGlobalKeyDown);
       document.removeEventListener("mousedown", handleGlobalMouseDown);
       controller.setViewActive(false);
     };
   });
+
+  const isRunning = () => Boolean(controller.status()?.running);
+
+  createEffect(
+    () => isRunning(),
+    (running) => {
+      if (!running) return;
+      let ro: ResizeObserver | null = null;
+      let rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncComposerBounds();
+        if (typeof ResizeObserver === "undefined") return;
+        ro = new ResizeObserver(() => {
+          syncComposerBounds();
+        });
+        if (viewEl) ro.observe(viewEl);
+        if (pinsBarEl) ro.observe(pinsBarEl);
+        if (composerEl) ro.observe(composerEl);
+      });
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        ro?.disconnect();
+      };
+    },
+  );
+
+  createEffect(
+    () => ({
+      attachments: controller.attachments().length,
+      chips: controller.chips().length,
+      workers: controller.activeChatWorkers().active.length,
+      recentWorkers: controller.activeChatWorkers().recent.length,
+      error: Boolean(controller.error()),
+      notice: Boolean(controller.mcpNotice()),
+      pinsCollapsed: pinsCollapsed(),
+    }),
+    () => {
+      queueMicrotask(() => {
+        syncComposerBounds();
+      });
+    },
+    { defer: true },
+  );
 
   createEffect(
     () => props.workspace.rootPath(),
@@ -1433,8 +1673,6 @@ export function OrcaBotView(props: OrcaBotViewProps) {
       liveCardIds: controller.liveCardIds(),
     }),
   );
-
-  const isRunning = () => Boolean(controller.status()?.running);
 
   const canSend = () =>
     Boolean(controller.draft().trim()) || controller.attachments().length > 0;
@@ -1680,7 +1918,15 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   };
 
   return (
-    <div class="orca-view">
+    <div
+      ref={(el) => {
+        viewEl = el;
+      }}
+      class={{
+        "orca-view": true,
+        "is-resizing-composer": resizingComposer(),
+      }}
+    >
       <div
         ref={(el) => {
           pinsBarEl = el;
@@ -2055,8 +2301,13 @@ export function OrcaBotView(props: OrcaBotViewProps) {
         </div>
 
         <div
+          ref={(el) => {
+            composerEl = el;
+          }}
           class={{
             "orca-composer": true,
+            "is-resizable": true,
+            "is-resizing": resizingComposer(),
             "is-drag-over": dragOverComposer(),
           }}
           onDragEnter={handleComposerDragEnter}
@@ -2064,6 +2315,23 @@ export function OrcaBotView(props: OrcaBotViewProps) {
           onDragLeave={handleComposerDragLeave}
           onDrop={handleComposerDrop}
         >
+          <div
+            class="orca-composer-resizer"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize message input"
+            aria-valuemin={MIN_COMPOSER_HEIGHT}
+            aria-valuemax={maxComposerHeight()}
+            aria-valuenow={effectiveComposerHeight()}
+            tabindex={0}
+            title="Drag to resize input · Double-click to reset"
+            onPointerDown={handleComposerResizePointerDown}
+            onLostPointerCapture={handleComposerResizeLostCapture}
+            onDblClick={handleComposerResizeReset}
+            onKeyDown={handleComposerResizeKeyDown}
+          >
+            <span class="orca-composer-resizer-pill" aria-hidden="true" />
+          </div>
           <Show when={controller.attachments().length > 0}>
             <div class="orca-attachments-row">
               <For each={controller.attachments()}>
@@ -2191,6 +2459,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
               textareaEl = el;
             }}
             class="orca-textarea"
+            style={{ height: `${effectiveComposerHeight()}px` }}
             placeholder={
               controller.working()
                 ? `Steer ${controller.selectedBot()} (--now) or queue a follow-up…`
