@@ -2751,32 +2751,6 @@ body.is-view-dragging * {
   flex-shrink: 0;
 }
 
-.editor-view-btn-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  border-radius: var(--radius-sm);
-}
-
-.editor-view-split-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  transition:
-    color var(--dur-fast) var(--ease),
-    background-color var(--dur-fast) var(--ease);
-}
-
-.editor-view-split-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover, rgba(128, 128, 128, 0.14));
-}
-
 .notist-pkg-view-shell {
   position: relative;
   display: flex;

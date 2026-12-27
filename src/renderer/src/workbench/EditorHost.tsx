@@ -8,7 +8,6 @@ import {
   Show,
 } from "solid-js";
 import type { ActiveEditorSnapshot } from "@shared/orca";
-import { SplitRightIcon } from "../components/Icons";
 import { getNotistClient } from "../notist/client";
 import { getDocPath, type WorkspaceState } from "../store/workspace";
 import { hasRemoteVaultSupport, transportCapabilities } from "../transport";
@@ -329,11 +328,8 @@ export function EditorHost(props: EditorHostProps) {
                           const base = editor.description
                             ? `${editor.label} — ${editor.description}`
                             : `Switch to ${editor.label}`;
-                          if (editor.supportsSplitView) {
-                            return `${base} (drag to open in new tab or split, or Ctrl/Cmd+Click to open to the right)`;
-                          }
                           return withShortcutHint(
-                            `${base} (drag to open in new tab or split)`,
+                            `${base} (drag to open in new tab or split, or Ctrl/Cmd+Click to open to the right)`,
                             props.workspace.settings().shortcuts
                               .switchEditorView,
                           );
@@ -351,10 +347,7 @@ export function EditorHost(props: EditorHostProps) {
                           );
                         };
                         const beginViewDrag = (e: PointerEvent) => {
-                          if (
-                            editor.supportsSplitView &&
-                            (e.metaKey || e.ctrlKey)
-                          ) {
+                          if (e.metaKey || e.ctrlKey) {
                             return;
                           }
                           const doc = props.workspace.getDocument(
@@ -379,7 +372,7 @@ export function EditorHost(props: EditorHostProps) {
                             switcherEl,
                           );
                         };
-                        const renderViewButton = () => (
+                        return (
                           <button
                             type="button"
                             role="tab"
@@ -395,10 +388,7 @@ export function EditorHost(props: EditorHostProps) {
                             onDragStart={(e) => e.preventDefault()}
                             onPointerDown={beginViewDrag}
                             onClick={(e) => {
-                              if (
-                                editor.supportsSplitView &&
-                                (e.metaKey || e.ctrlKey)
-                              ) {
+                              if (e.metaKey || e.ctrlKey) {
                                 openSplitRight();
                                 return;
                               }
@@ -410,35 +400,6 @@ export function EditorHost(props: EditorHostProps) {
                           >
                             {editor.label}
                           </button>
-                        );
-                        return (
-                          <Show
-                            when={editor.supportsSplitView}
-                            fallback={renderViewButton()}
-                          >
-                            <span
-                              class={{
-                                "editor-view-btn-group": true,
-                                "is-active": isActive(),
-                              }}
-                            >
-                              {renderViewButton()}
-                              <Show when={!isActive()}>
-                                <button
-                                  type="button"
-                                  class="editor-view-split-btn"
-                                  title={`Open ${editor.label} to the right`}
-                                  aria-label={`Open ${editor.label} to the right`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openSplitRight();
-                                  }}
-                                >
-                                  <SplitRightIcon size={11} />
-                                </button>
-                              </Show>
-                            </span>
-                          </Show>
                         );
                       }}
                     </For>

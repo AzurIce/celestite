@@ -138,8 +138,6 @@ export interface EditorProviderDefinition {
   isTextEditor?: boolean;
   /** Optional tooltip description shown in the editor view switcher. */
   description?: string;
-  /** Whether the view switcher offers a one-click right-split action for this view. */
-  supportsSplitView?: boolean;
   /** File extensions without leading dot (e.g. ["md", "markdown"]). */
   extensions?: readonly string[];
   /** Optional custom predicate when extension matching is not sufficient. */

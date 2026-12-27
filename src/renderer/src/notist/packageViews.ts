@@ -638,7 +638,6 @@ export function createNotistPackageViewProviderSource(
     ...(description ? { description } : {}),
     role: "option",
     isTextEditor: false,
-    supportsSplitView: true,
     canOpen: (doc) => !doc.virtualUri && isNotistInspectablePath(doc.name),
     render: (ctx) => renderView(ctx, editorId),
   });

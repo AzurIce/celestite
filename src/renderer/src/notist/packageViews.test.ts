@@ -726,7 +726,6 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       ["notist", "notist-ir", pkgEditorId, "plain-text"],
     );
     expect(resolver.getProvider(pkgEditorId)?.isTextEditor).toBe(false);
-    expect(resolver.getProvider(pkgEditorId)?.supportsSplitView).toBe(true);
 
     // Unrelated document has ZERO noise
     expect(resolver.getAvailableEditors(plainNote).map((p) => p.id)).toEqual([
