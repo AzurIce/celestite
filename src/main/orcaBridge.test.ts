@@ -13,6 +13,7 @@ mock.module("electron", () => ({
 
 const {
   CELESTITE_MCP_TOOL_NAME,
+  classifyOrcaStatusResponse,
   extractBotChatsFromResponse,
   extractBotsFromBotListResponse,
   extractBotTargetFromToolsResponse,
@@ -319,7 +320,7 @@ describe("OrcaBridgeService parsing & CLI helpers", () => {
 });
 
 describe("OrcaBridgeService end-to-end with mocked CLI", () => {
-  test("getStatus prefers Life bot and resolveBot falls back to bot list + worktree ps", async () => {
+  test("getStatus checks status --json without calling bot list, and resolveBot falls back to bot list + worktree ps", async () => {
     const dir = await makeTempDir();
     const calls: string[][] = [];
 
@@ -331,7 +332,18 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
         calls.push([...args]);
         if (args[0] === "status") {
           return {
-            stdout: JSON.stringify({ ok: true, result: { running: true } }),
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                target: { kind: "local" },
+                app: { running: true, pid: 12345 },
+                runtime: {
+                  state: "ready",
+                  reachable: true,
+                  connectionState: "connected",
+                },
+              },
+            }),
             stderr: "",
             exitCode: 0,
           };
@@ -384,15 +396,160 @@ describe("OrcaBridgeService end-to-end with mocked CLI", () => {
     });
 
     const status = await service.getStatus();
+    expect(status.state).toBe("ready");
+    expect(status.available).toBe(true);
     expect(status.running).toBe(true);
     expect(status.defaultBot).toBe("Life");
-    expect(status.bots).toHaveLength(2);
+    expect(status.bots).toEqual([]);
+    expect(calls).toEqual([["status", "--json"]]);
 
     const resolved = await service.resolveBot("Life");
     expect(resolved.agent).toBe("antigravity");
     expect(resolved.workspace).toBe("folder:life-ws-1");
     expect(resolved.mcpRegistered).toBe(false);
     expect(calls.some((c) => c[0] === "worktree" && c[1] === "ps")).toBe(true);
+  });
+
+  test("getStatus distinguishes ready, not_running, cli_missing, and error from status --json", async () => {
+    const dir = await makeTempDir();
+
+    // 1. cli_missing
+    const missingCli = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "missing.json"),
+      resolveCliCommand: async () => null,
+      runCli: async () => {
+        throw new Error("should not run CLI when missing");
+      },
+    });
+    const missingStatus = await missingCli.getStatus();
+    expect(missingStatus.state).toBe("cli_missing");
+    expect(missingStatus.available).toBe(false);
+    expect(missingStatus.running).toBe(false);
+
+    // 2. not_running via result.app.running === false (modern Orca CLI shape)
+    const appStoppedCalls: string[][] = [];
+    const appStopped = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "stopped.json"),
+      resolveCliCommand: async () => "/mock/orca-ide",
+      runCli: async (_cmd, args) => {
+        appStoppedCalls.push([...args]);
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              app: { running: false },
+              runtime: { state: "offline", reachable: false },
+            },
+          }),
+          stderr: "",
+          exitCode: 0,
+        };
+      },
+    });
+    const stoppedStatus = await appStopped.getStatus();
+    expect(stoppedStatus.state).toBe("not_running");
+    expect(stoppedStatus.available).toBe(true);
+    expect(stoppedStatus.running).toBe(false);
+    expect(appStoppedCalls).toEqual([["status", "--json"]]);
+
+    // 3. not_running when app.running is true but runtime.reachable is false
+    expect(
+      classifyOrcaStatusResponse({
+        ok: true,
+        result: {
+          app: { running: true, restarting: true },
+          runtime: { state: "starting", reachable: false },
+        },
+      }),
+    ).toEqual({
+      state: "not_running",
+      error: "Orca is restarting",
+    });
+
+    // 4. legacy flat status schema fallback compatibility
+    expect(
+      classifyOrcaStatusResponse({ ok: true, result: { running: true } }).state,
+    ).toBe("ready");
+    expect(
+      classifyOrcaStatusResponse({ ok: true, result: { running: false } })
+        .state,
+    ).toBe("not_running");
+
+    // 5. error when CLI times out or exits non-zero
+    const errored = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "error.json"),
+      resolveCliCommand: async () => "/mock/orca-ide",
+      runCli: async () => {
+        throw new OrcaBridgeError(
+          "cli_error",
+          "Command timed out after 8s: orca-ide status",
+        );
+      },
+    });
+    const errorStatus = await errored.getStatus();
+    expect(errorStatus.state).toBe("error");
+    expect(errorStatus.available).toBe(true);
+    expect(errorStatus.running).toBe(false);
+    expect(errorStatus.error).toContain("timed out");
+  });
+
+  test("listAllBotChats deduplicates concurrent in-flight bot list calls", async () => {
+    const dir = await makeTempDir();
+    let botListCalls = 0;
+    let releaseBotList!: () => void;
+
+    const service = new OrcaBridgeService({
+      sessionsFilePath: join(dir, "dedupe.json"),
+      resolveCliCommand: async () => "/mock/orca-ide",
+      runCli: async (_cmd, args) => {
+        if (args[0] === "bot" && args[1] === "list") {
+          botListCalls += 1;
+          await new Promise<void>((resolve) => {
+            releaseBotList = resolve;
+          });
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: { bots: [{ name: "Life", agent: "antigravity" }] },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "bot" && args[1] === "chats") {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                chats: [
+                  {
+                    id: "sess-1",
+                    title: "Home",
+                    home: true,
+                    closed: false,
+                    lastActivityAt: 1000,
+                  },
+                ],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`Unexpected CLI call: ${args.join(" ")}`);
+      },
+    });
+
+    const p1 = service.listAllBotChats();
+    const p2 = service.listAllBotChats();
+    expect(p1).toBe(p2);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(botListCalls).toBe(1);
+    releaseBotList();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toHaveLength(1);
+    expect(r2).toHaveLength(1);
+    expect(botListCalls).toBe(1);
   });
 
   test("persists sessions per (botName, vaultRoot), sends with --now, polls and finishes via agent read", async () => {

@@ -274,7 +274,6 @@ describe("Layer-2 Notist render card association & restart replay", () => {
         bots: [{ name: "Life" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async () => ({
         botName: "Life",
         agent: "antigravity",

@@ -498,7 +498,6 @@ describe("Mobile Orca context sync, one-shot selection chip & link navigation", 
         bots: [{ name: "Life" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",

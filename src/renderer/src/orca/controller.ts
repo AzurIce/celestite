@@ -9,6 +9,7 @@ import type {
   OrcaBotSummary,
   OrcaBotWorkItem,
   OrcaChatMessage,
+  OrcaConnectionState,
   OrcaMcpRegistrationResult,
   OrcaMessageCardSlot,
   OrcaNotistCardRecord,
@@ -44,7 +45,6 @@ import {
 
 export interface OrcaBridgeApi {
   getStatus: () => Promise<OrcaStatusResult>;
-  openApp: () => Promise<{ ok: boolean; error?: string }>;
   resolveBot: (botName: string) => Promise<OrcaBotResolution>;
   listSessions: (
     botName: string,
@@ -117,6 +117,7 @@ export interface CreateOrcaControllerOptions {
   workIdlePollIntervalMs?: number;
   mcpNoticeAutoDismissMs?: number;
   focusSyncDebounceMs?: number;
+  offlineProbeThrottleMs?: number;
 }
 
 export type OrcaWorkingSource = "idle" | "local" | "background";
@@ -129,6 +130,29 @@ const DEFAULT_WORK_IDLE_POLL_MS = 15_000;
 const RECENT_TURN_FAST_WORK_WINDOW_MS = 15_000;
 const DEFAULT_MCP_NOTICE_MS = 4_000;
 const DEFAULT_FOCUS_SYNC_DEBOUNCE_MS = 300;
+const DEFAULT_OFFLINE_PROBE_THROTTLE_MS = 3_000;
+
+export function resolveOrcaConnectionState(
+  status: OrcaStatusResult | null,
+  checkingStatus: boolean,
+): OrcaConnectionState {
+  if (!status) {
+    return "connecting";
+  }
+  if (checkingStatus && !status.running) {
+    return "connecting";
+  }
+  if (status.state) {
+    return status.state;
+  }
+  if (status.running) {
+    return "ready";
+  }
+  if (!status.available) {
+    return "cli_missing";
+  }
+  return "not_running";
+}
 
 export function isWorkingState(state: string | undefined): boolean {
   if (!state) return false;
@@ -563,9 +587,13 @@ export function createOrcaController(
     options.mcpNoticeAutoDismissMs ?? DEFAULT_MCP_NOTICE_MS;
   const focusSyncDebounceMs =
     options.focusSyncDebounceMs ?? DEFAULT_FOCUS_SYNC_DEBOUNCE_MS;
+  const offlineProbeThrottleMs =
+    options.offlineProbeThrottleMs ?? DEFAULT_OFFLINE_PROBE_THROTTLE_MS;
 
   const [status, setStatus] = createSignal<OrcaStatusResult | null>(null);
   const [checkingStatus, setCheckingStatus] = createSignal(false);
+  const connectionState = (): OrcaConnectionState =>
+    resolveOrcaConnectionState(status(), checkingStatus());
   const [selectedBot, setSelectedBot] = createSignal("Life");
   const [botResolution, setBotResolution] =
     createSignal<OrcaBotResolution | null>(null);
@@ -627,6 +655,7 @@ export function createOrcaController(
   let initialized = false;
   let disposed = false;
   let syncEpoch = 0;
+  let transportEpoch = 0;
   let viewActive = false;
   let pageVisible =
     typeof document === "undefined"
@@ -636,11 +665,14 @@ export function createOrcaController(
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let workPollTimer: ReturnType<typeof setTimeout> | null = null;
   let workPollInflight: Promise<void> | null = null;
+  let statusProbeInflight: Promise<void> | null = null;
+  let allBotChatsInflight: Promise<OrcaAllBotChatItem[]> | null = null;
   let lastTurnFinishedAt = 0;
   let prevActiveChatRunningWorkerIds = new Set<string>();
   let inflightSync: Promise<void> | null = null;
   let inflightSyncKey: string | null = null;
   let lastFocusSyncAt = 0;
+  let lastOfflineAutoProbeAt = 0;
   let mcpNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastConfirmedServerMessages: readonly OrcaChatMessage[] = [];
   let pendingOptimisticMessages: PendingOptimisticEntry[] = [];
@@ -1399,9 +1431,13 @@ export function createOrcaController(
 
   const refreshAllBotChats = async (): Promise<OrcaAllBotChatItem[]> => {
     const api = getApi();
-    if (!api || !status()?.running) return allBotChats();
+    if (!api || !status()?.running || disposed) return allBotChats();
+    if (allBotChatsInflight) return allBotChatsInflight;
+
+    const myTransportEpoch = transportEpoch;
     setLoadingAllBotChats(true);
-    try {
+
+    const run = (async () => {
       let items: OrcaAllBotChatItem[] = [];
       if (api.listAllBotChats) {
         items = await api
@@ -1426,7 +1462,9 @@ export function createOrcaController(
             closed: c.closed,
           }));
       }
-      if (disposed) return allBotChats();
+      if (disposed || myTransportEpoch !== transportEpoch) {
+        return allBotChats();
+      }
       setAllBotChats(items);
       for (const item of items) {
         if (item.isWorking) {
@@ -1434,8 +1472,18 @@ export function createOrcaController(
         }
       }
       return items;
+    })();
+
+    allBotChatsInflight = run;
+    try {
+      return await run;
     } finally {
-      setLoadingAllBotChats(false);
+      if (allBotChatsInflight === run) {
+        allBotChatsInflight = null;
+      }
+      if (!disposed && myTransportEpoch === transportEpoch) {
+        setLoadingAllBotChats(false);
+      }
     }
   };
 
@@ -1457,11 +1505,10 @@ export function createOrcaController(
     }
 
     setLoadingChats(true);
+    // Warm full multi-bot metadata in background without blocking pinned chats or active history
+    void refreshAllBotChats().catch(() => [] as OrcaAllBotChatItem[]);
     try {
-      const [pinsState] = await Promise.all([
-        api.listPinnedChats(root),
-        refreshAllBotChats().catch(() => [] as OrcaAllBotChatItem[]),
-      ]);
+      const pinsState = await api.listPinnedChats(root);
       if (disposed || vaultRoot() !== root) return;
 
       setPinnedChats(pinsState.pinnedChats);
@@ -1534,14 +1581,41 @@ export function createOrcaController(
     }
   };
 
-  const refreshStatus = async () => {
+  const refreshStatus = async (opts?: { silent?: boolean }) => {
     ensureSubscribed();
     const api = getApi();
-    if (!api) return;
-    setCheckingStatus(true);
-    try {
-      const next = await api.getStatus();
+    if (!api || disposed) return;
+    if (statusProbeInflight) return statusProbeInflight;
+
+    const silent = Boolean(opts?.silent && status() !== null);
+    const myTransportEpoch = transportEpoch;
+    if (!silent) {
+      setCheckingStatus(true);
+    }
+
+    const run = (async () => {
+      let next: OrcaStatusResult;
+      try {
+        next = await api.getStatus();
+      } catch (err) {
+        next = {
+          state: "error",
+          available: false,
+          running: false,
+          cliCommand: null,
+          bots: [],
+          defaultBot: "Life",
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      if (disposed || myTransportEpoch !== transportEpoch) return;
+
       setStatus(next);
+      if (!silent) {
+        setCheckingStatus(false);
+      }
+
       if (next.running) {
         const currentBot = selectedBot();
         const botExists =
@@ -1570,19 +1644,18 @@ export function createOrcaController(
         clearWorkPollTimer();
         setBotResolution(null);
       }
-    } catch (err) {
-      clearPollTimer();
-      clearWorkPollTimer();
-      setStatus({
-        available: false,
-        running: false,
-        cliCommand: null,
-        bots: [],
-        defaultBot: "Life",
-        error: err instanceof Error ? err.message : String(err),
-      });
+    })();
+
+    statusProbeInflight = run;
+    try {
+      await run;
     } finally {
-      setCheckingStatus(false);
+      if (statusProbeInflight === run) {
+        statusProbeInflight = null;
+      }
+      if (!silent && !disposed && myTransportEpoch === transportEpoch) {
+        setCheckingStatus(false);
+      }
     }
   };
 
@@ -1593,12 +1666,30 @@ export function createOrcaController(
     void refreshStatus();
   };
 
+  const maybeAutoReprobeOffline = () => {
+    if (disposed || !initialized || !viewActive || !pageVisible) return;
+    const state = connectionState();
+    if (state !== "not_running" && state !== "error") return;
+    if (statusProbeInflight) return;
+    const now = Date.now();
+    if (
+      offlineProbeThrottleMs > 0 &&
+      now - lastOfflineAutoProbeAt < offlineProbeThrottleMs
+    ) {
+      return;
+    }
+    lastOfflineAutoProbeAt = now;
+    void refreshStatus({ silent: true });
+  };
+
   const notifyWindowFocus = () => {
     const now = Date.now();
     if (now - lastFocusSyncAt < focusSyncDebounceMs) return;
     lastFocusSyncAt = now;
     if (canBackgroundPoll()) {
       void syncActiveSession({ silent: true });
+    } else {
+      maybeAutoReprobeOffline();
     }
     if (canWorkPoll()) {
       void refreshBotWork();
@@ -1615,6 +1706,8 @@ export function createOrcaController(
     }
     if (initialized && canBackgroundPoll()) {
       void syncActiveSession({ silent: true });
+    } else if (initialized && !status()?.running) {
+      maybeAutoReprobeOffline();
     } else {
       scheduleNextPoll();
     }
@@ -2327,20 +2420,6 @@ export function createOrcaController(
     }
   };
 
-  const openOrcaApp = async () => {
-    const api = getApi();
-    if (!api) return;
-    setError(null);
-    const res = await api.openApp();
-    if (!res.ok) {
-      setError(res.error ?? "Failed to launch Orca");
-      return;
-    }
-    setTimeout(() => {
-      void refreshStatus();
-    }, 1_500);
-  };
-
   const openInOrca = async () => {
     const api = getApi();
     const sid = activeSessionId();
@@ -2468,6 +2547,10 @@ export function createOrcaController(
     unsubCardCreated = null;
     initialized = false;
     syncEpoch += 1;
+    transportEpoch += 1;
+    statusProbeInflight = null;
+    allBotChatsInflight = null;
+    lastOfflineAutoProbeAt = 0;
     localWaitActive = false;
     lastConfirmedServerMessages = [];
     pendingOptimisticMessages = [];
@@ -2475,6 +2558,8 @@ export function createOrcaController(
     lastTurnFinishedAt = 0;
     sendInFlight = false;
     setSending(false);
+    setCheckingStatus(false);
+    setLoadingAllBotChats(false);
     wokenSessionIds.clear();
     lastSentContextBySession.clear();
     setStatus(null);
@@ -2517,6 +2602,7 @@ export function createOrcaController(
   return {
     status,
     checkingStatus,
+    connectionState,
     selectedBot,
     botResolution,
     mcpBusy,
@@ -2584,7 +2670,6 @@ export function createOrcaController(
     createNewSession,
     createAndPinSession,
     sendMessage,
-    openOrcaApp,
     openInOrca,
     registerMcpBridge,
     unregisterMcpBridge,

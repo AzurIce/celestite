@@ -1292,7 +1292,20 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
   );
 
   const botOptions = createMemo(() => {
-    const list = controller.status()?.bots ?? [];
+    const seen = new Set<string>();
+    const list: OrcaBotSummary[] = [];
+    for (const bot of controller.status()?.bots ?? []) {
+      if (bot.name && !seen.has(bot.name)) {
+        seen.add(bot.name);
+        list.push(bot);
+      }
+    }
+    for (const pin of controller.pinnedChats()) {
+      if (pin.botName && !seen.has(pin.botName)) {
+        seen.add(pin.botName);
+        list.push({ name: pin.botName });
+      }
+    }
     if (list.length > 0) return list;
     return [{ name: controller.selectedBot() }];
   });
@@ -1319,7 +1332,8 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
     }),
   );
 
-  const isRunning = () => Boolean(controller.status()?.running);
+  const connectionState = () => controller.connectionState();
+  const isRunning = () => connectionState() === "ready";
   const canSend = () =>
     Boolean(controller.draft().trim()) || controller.attachments().length > 0;
 
@@ -1579,26 +1593,40 @@ export function MobileOrcaView(props: MobileOrcaViewProps) {
       <Show
         when={isRunning()}
         fallback={
-          <div class="mobile-orca-offline">
+          <div
+            class={{
+              "mobile-orca-offline": true,
+              "is-connecting": connectionState() === "connecting",
+            }}
+            data-orca-connection-state={connectionState()}
+          >
             <p class="orca-offline-title">
-              {controller.checkingStatus()
+              {connectionState() === "connecting"
                 ? "正在连接 Orca…"
-                : controller.status()?.available === false
+                : connectionState() === "cli_missing"
                   ? "未检测到 Orca CLI"
-                  : "Orca 未运行"}
+                  : connectionState() === "error"
+                    ? "连接 Orca 失败"
+                    : "Orca 未运行"}
             </p>
-            <p class="orca-offline-desc">
-              {controller.status()?.error ||
-                "请确认宿主机上的 Orca 正在运行，然后点击重试。"}
-            </p>
-            <button
-              type="button"
-              class="mobile-retry-btn"
-              disabled={controller.checkingStatus()}
-              onClick={() => void controller.refreshStatus()}
-            >
-              重试连接
-            </button>
+            <Show when={connectionState() !== "connecting"}>
+              <p class="orca-offline-desc">
+                {connectionState() === "cli_missing"
+                  ? "请在宿主机安装 Orca 并将 `orca-ide` 或 `orca` 加入 PATH。"
+                  : connectionState() === "error"
+                    ? controller.status()?.error ||
+                      "Orca CLI 探测异常，请检查宿主机状态后重试。"
+                    : "请确认宿主机上的 Orca 正在运行，返回页面时将自动重连。"}
+              </p>
+              <button
+                type="button"
+                class="mobile-retry-btn"
+                disabled={controller.checkingStatus()}
+                onClick={() => void controller.refreshStatus()}
+              >
+                重试连接
+              </button>
+            </Show>
           </div>
         }
       >

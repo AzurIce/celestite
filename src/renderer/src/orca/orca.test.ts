@@ -32,6 +32,7 @@ import {
   matchWorkersForChat,
   reconcileChatMessages,
   resolveCreateTargetBot,
+  resolveOrcaConnectionState,
   shouldSendOnComposerKeyDown,
   type OrcaBridgeApi,
 } from "./controller";
@@ -316,7 +317,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life", agent: "antigravity" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -483,7 +483,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life", agent: "antigravity" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -600,7 +599,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -878,7 +876,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life", agent: "antigravity" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -1152,7 +1149,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life", agent: "antigravity" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -1464,7 +1460,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -1783,7 +1778,6 @@ describe("Keep-alive OrcaController", () => {
         bots: [{ name: "Life" }, { name: "运营" }],
         defaultBot: "Life",
       }),
-      openApp: async () => ({ ok: true }),
       resolveBot: async (botName) => ({
         botName,
         agent: "antigravity",
@@ -1969,6 +1963,311 @@ describe("Keep-alive OrcaController", () => {
     expect(ctrl.pinnedChats()).toHaveLength(1);
     expect(ctrl.selectedBot()).toBe("运营");
     expect(ctrl.activeSessionId()).toBe("sess-ops-1");
+
+    ctrl.dispose();
+  });
+
+  test("cold-start fast path renders pinned chats and active messages before slow listAllBotChats finishes, and deduplicates in-flight listAllBotChats", async () => {
+    let allBotChatsCalls = 0;
+    let releaseAllBotChats!: () => void;
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        state: "ready",
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [],
+        defaultBot: "Life",
+      }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: `folder:${botName}`,
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [],
+      listPinnedChats: async (vaultRoot) => ({
+        vaultRoot,
+        pinnedChats: [
+          {
+            botName: "Life",
+            sessionId: "sess-fast-1",
+            title: "Cached Title",
+            addedAt: 1000,
+          },
+        ],
+        activeChat: { botName: "Life", sessionId: "sess-fast-1" },
+      }),
+      listAllBotChats: async () => {
+        allBotChatsCalls += 1;
+        await new Promise<void>((resolve) => {
+          releaseAllBotChats = resolve;
+        });
+        return [
+          {
+            botName: "Life",
+            sessionId: "sess-fast-1",
+            title: "Fresh Title From Orca",
+            updatedAt: 9000,
+            isHome: false,
+            isWorking: true,
+          },
+          {
+            botName: "运营",
+            sessionId: "sess-ops-2",
+            title: "Campaign",
+            updatedAt: 8000,
+            isHome: false,
+            isWorking: false,
+          },
+        ];
+      },
+      listBotWork: async () => [],
+      createSession: async () => {
+        throw new Error("unused");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [
+          { id: "m1", role: "user", text: "Hello" },
+          { id: "m2", role: "assistant", text: "Fast path reply" },
+        ],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId) => ({ sessionId }),
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({ api: () => mockApi });
+    ctrl.setVaultRoot("/vault/fast");
+
+    // Initial state before probe resolves is cleanly 'connecting' with zero error
+    expect(ctrl.connectionState()).toBe("connecting");
+    expect(ctrl.error()).toBeNull();
+
+    // refreshStatus resolves as soon as pinned chats + active session history finish,
+    // without waiting for the slow background listAllBotChats!
+    await ctrl.refreshStatus();
+
+    expect(ctrl.connectionState()).toBe("ready");
+    expect(ctrl.checkingStatus()).toBe(false);
+    expect(ctrl.pinnedChats()).toHaveLength(1);
+    expect(ctrl.activeSessionId()).toBe("sess-fast-1");
+    expect(ctrl.messages()).toHaveLength(2);
+    expect(ctrl.messages()[1]?.text).toBe("Fast path reply");
+    expect(ctrl.getPinnedChatTitle(ctrl.pinnedChats()[0]!)).toBe(
+      "Cached Title",
+    );
+    expect(ctrl.loadingAllBotChats()).toBe(true);
+    expect(allBotChatsCalls).toBe(1);
+
+    // Opening the '+' popover while background listAllBotChats is still in-flight
+    // reuses the same promise instead of triggering a duplicate CLI call
+    const dedupedCall = ctrl.refreshAllBotChats();
+    expect(allBotChatsCalls).toBe(1);
+
+    // Release slow background metadata fetch -> title & working state update seamlessly
+    const msgRefBefore = ctrl.messages();
+    releaseAllBotChats();
+    await dedupedCall;
+
+    expect(ctrl.loadingAllBotChats()).toBe(false);
+    expect(ctrl.allBotChats()).toHaveLength(2);
+    expect(ctrl.getPinnedChatTitle(ctrl.pinnedChats()[0]!)).toBe(
+      "Fresh Title From Orca",
+    );
+    expect(ctrl.isPinnedChatWorking(ctrl.pinnedChats()[0]!)).toBe(true);
+    expect(ctrl.messages()).toBe(msgRefBefore);
+
+    ctrl.dispose();
+  });
+
+  test("connection state machine covers connecting/not_running/cli_missing/error and auto-reprobes on window focus when not_running", async () => {
+    expect(resolveOrcaConnectionState(null, false)).toBe("connecting");
+    expect(resolveOrcaConnectionState(null, true)).toBe("connecting");
+    expect(
+      resolveOrcaConnectionState(
+        {
+          state: "cli_missing",
+          available: false,
+          running: false,
+          cliCommand: null,
+          bots: [],
+          defaultBot: "Life",
+        },
+        false,
+      ),
+    ).toBe("cli_missing");
+    expect(
+      resolveOrcaConnectionState(
+        {
+          state: "error",
+          available: true,
+          running: false,
+          cliCommand: "orca-ide",
+          bots: [],
+          defaultBot: "Life",
+          error: "timeout",
+        },
+        false,
+      ),
+    ).toBe("error");
+    expect(
+      resolveOrcaConnectionState(
+        {
+          state: "not_running",
+          available: true,
+          running: false,
+          cliCommand: "orca-ide",
+          bots: [],
+          defaultBot: "Life",
+        },
+        true,
+      ),
+    ).toBe("connecting");
+
+    let statusCalls = 0;
+    let orcaStarted = false;
+    let releaseFirstStatus!: () => void;
+
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstStatus = resolve;
+          });
+        }
+        return orcaStarted
+          ? {
+              state: "ready",
+              available: true,
+              running: true,
+              cliCommand: "orca-ide",
+              bots: [],
+              defaultBot: "Life",
+            }
+          : {
+              state: "not_running",
+              available: true,
+              running: false,
+              cliCommand: "orca-ide",
+              bots: [],
+              defaultBot: "Life",
+              error: "Orca is not running",
+            };
+      },
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [],
+      listPinnedChats: async (vaultRoot) => ({
+        vaultRoot,
+        pinnedChats: [
+          {
+            botName: "Life",
+            sessionId: "sess-reconnected",
+            title: "Main Chat",
+            addedAt: 1000,
+          },
+        ],
+        activeChat: { botName: "Life", sessionId: "sess-reconnected" },
+      }),
+      listAllBotChats: async () => [],
+      listBotWork: async () => [],
+      createSession: async () => {
+        throw new Error("unused");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [{ id: "m1", role: "assistant", text: "Back online" }],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId) => ({ sessionId }),
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    const ctrl = createOrcaController({
+      api: () => mockApi,
+      focusSyncDebounceMs: 0,
+      offlineProbeThrottleMs: 40,
+    });
+    ctrl.setVaultRoot("/vault/reconnect");
+    ctrl.setViewActive(true);
+    ctrl.setPageVisible(true);
+    ctrl.ensureInitialized();
+
+    // While initial probe is pending: connecting with zero error banner
+    expect(ctrl.connectionState()).toBe("connecting");
+    expect(ctrl.checkingStatus()).toBe(true);
+    expect(ctrl.error()).toBeNull();
+
+    releaseFirstStatus();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ctrl.connectionState()).toBe("not_running");
+    expect(ctrl.checkingStatus()).toBe(false);
+    expect(statusCalls).toBe(1);
+
+    // Window focus triggers silent auto-reprobe when not_running
+    ctrl.notifyWindowFocus();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(statusCalls).toBe(2);
+    expect(ctrl.connectionState()).toBe("not_running");
+
+    // Immediate second focus within throttle window is skipped
+    ctrl.notifyWindowFocus();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(statusCalls).toBe(2);
+
+    // After throttle expires and Orca starts, returning to window auto-connects
+    await new Promise((r) => setTimeout(r, 45));
+    orcaStarted = true;
+    ctrl.setPageVisible(false);
+    ctrl.setPageVisible(true);
+    await new Promise((r) => setTimeout(r, 25));
+
+    expect(statusCalls).toBe(3);
+    expect(ctrl.connectionState()).toBe("ready");
+    expect(ctrl.activeSessionId()).toBe("sess-reconnected");
+    expect(ctrl.messages()[0]?.text).toBe("Back online");
 
     ctrl.dispose();
   });

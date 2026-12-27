@@ -6,7 +6,13 @@ export interface OrcaBotSummary {
   online?: boolean;
 }
 
+export type OrcaBridgeConnectionState =
+  "ready" | "not_running" | "cli_missing" | "error";
+
+export type OrcaConnectionState = "connecting" | OrcaBridgeConnectionState;
+
 export interface OrcaStatusResult {
+  state?: OrcaBridgeConnectionState;
   available: boolean;
   running: boolean;
   cliCommand: string | null;

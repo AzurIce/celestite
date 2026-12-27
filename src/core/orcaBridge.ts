@@ -94,7 +94,7 @@ export interface CliExecResult {
 export type CliRunner = (
   command: string,
   args: readonly string[],
-  options?: { timeoutMs?: number; detached?: boolean },
+  options?: { timeoutMs?: number },
 ) => Promise<CliExecResult>;
 
 export interface OrcaBridgeDeps {
@@ -1182,20 +1182,13 @@ export function formatMcpBridgeCommand(scriptPath: string): string {
 export function defaultRunCli(
   command: string,
   args: readonly string[],
-  options?: { timeoutMs?: number; detached?: boolean },
+  options?: { timeoutMs?: number },
 ): Promise<CliExecResult> {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, [...args], {
-      stdio: options?.detached ? "ignore" : ["ignore", "pipe", "pipe"],
-      detached: Boolean(options?.detached),
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
-
-    if (options?.detached) {
-      child.unref();
-      resolvePromise({ stdout: "", stderr: "", exitCode: 0 });
-      return;
-    }
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -1405,6 +1398,90 @@ function deriveLegacyVaultPins(
   };
 }
 
+export function classifyOrcaStatusResponse(val: unknown): {
+  state: "ready" | "not_running";
+  error?: string;
+} {
+  const resultObj =
+    (getNestedValue(val, ["result"]) as Record<string, unknown> | undefined) ??
+    (val && typeof val === "object" && !Array.isArray(val)
+      ? (val as Record<string, unknown>)
+      : {});
+
+  const rawApp = getNestedValue(resultObj, ["app"]);
+  const appObj =
+    rawApp && typeof rawApp === "object" && !Array.isArray(rawApp)
+      ? (rawApp as Record<string, unknown>)
+      : undefined;
+  const rawRuntime = getNestedValue(resultObj, ["runtime"]);
+  const runtimeObj =
+    rawRuntime && typeof rawRuntime === "object" && !Array.isArray(rawRuntime)
+      ? (rawRuntime as Record<string, unknown>)
+      : undefined;
+
+  if (appObj || runtimeObj) {
+    const appRunning =
+      typeof appObj?.running === "boolean" ? appObj.running : undefined;
+    const appRestarting = appObj?.restarting === true;
+    const runtimeReachable =
+      typeof runtimeObj?.reachable === "boolean"
+        ? runtimeObj.reachable
+        : undefined;
+    const runtimeState =
+      typeof runtimeObj?.state === "string"
+        ? runtimeObj.state.trim().toLowerCase()
+        : undefined;
+    const runtimeConnectionState =
+      typeof runtimeObj?.connectionState === "string"
+        ? runtimeObj.connectionState.trim().toLowerCase()
+        : undefined;
+
+    if (appRunning === false) {
+      return {
+        state: "not_running",
+        error: appRestarting ? "Orca is restarting" : "Orca is not running",
+      };
+    }
+    if (runtimeReachable === false) {
+      return {
+        state: "not_running",
+        error: appRestarting
+          ? "Orca is restarting"
+          : "Orca runtime is not reachable",
+      };
+    }
+    if (
+      runtimeState === "stopped" ||
+      runtimeState === "offline" ||
+      runtimeState === "disconnected" ||
+      runtimeState === "unavailable" ||
+      runtimeConnectionState === "disconnected" ||
+      runtimeConnectionState === "offline"
+    ) {
+      return {
+        state: "not_running",
+        error: "Orca is not running",
+      };
+    }
+    return { state: "ready" };
+  }
+
+  const legacyStatus =
+    typeof resultObj.status === "string"
+      ? resultObj.status.trim().toLowerCase()
+      : undefined;
+  const legacyRunning =
+    resultObj.running !== false &&
+    resultObj.connected !== false &&
+    legacyStatus !== "stopped" &&
+    legacyStatus !== "offline" &&
+    legacyStatus !== "disconnected";
+
+  return legacyRunning
+    ? { state: "ready" }
+    : { state: "not_running", error: "Orca is not running" };
+}
+
 interface ActivePollHandle {
   cancelled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -1431,6 +1508,7 @@ export class OrcaBridgeService {
   private sessionWriteQueue: Promise<void> = Promise.resolve();
   private activePolls = new Map<string, ActivePollHandle>();
   private wokenSessions = new Set<string>();
+  private listAllBotChatsInflight: Promise<OrcaAllBotChatItem[]> | null = null;
 
   constructor(deps: OrcaBridgeDeps = {}) {
     this.runCli = deps.runCli ?? defaultRunCli;
@@ -1517,6 +1595,7 @@ export class OrcaBridgeService {
     const cli = await this.getCliCommand(true);
     if (!cli) {
       return {
+        state: "cli_missing",
         available: false,
         running: false,
         cliCommand: null,
@@ -1530,73 +1609,40 @@ export class OrcaBridgeService {
       const { json } = await this.runJson(["status", "--json"], {
         timeoutMs: 8_000,
       });
-      const resultObj =
-        (getNestedValue(json, ["result"]) as
-          Record<string, unknown> | undefined) ?? json;
-      const running =
-        resultObj.running !== false &&
-        resultObj.connected !== false &&
-        resultObj.status !== "stopped" &&
-        resultObj.status !== "offline";
-      if (!running) {
+      const classified = classifyOrcaStatusResponse(json);
+      if (classified.state !== "ready") {
         return {
+          state: "not_running",
           available: true,
           running: false,
           cliCommand: cli,
           bots: [],
           defaultBot: DEFAULT_BOT_NAME,
-          error: "Orca is not running",
+          error: classified.error ?? "Orca is not running",
         };
       }
-    } catch (err) {
       return {
+        state: "ready",
+        available: true,
+        running: true,
+        cliCommand: cli,
+        bots: [],
+        defaultBot: DEFAULT_BOT_NAME,
+      };
+    } catch (err) {
+      const code =
+        err instanceof OrcaBridgeError ? err.code?.trim().toLowerCase() : "";
+      const isExplicitNotRunning =
+        code === "not_running" ||
+        code === "app_not_running" ||
+        code === "orca_not_running";
+      return {
+        state: isExplicitNotRunning ? "not_running" : "error",
         available: true,
         running: false,
         cliCommand: cli,
         bots: [],
         defaultBot: DEFAULT_BOT_NAME,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    let bots: OrcaBotSummary[] = [];
-    try {
-      const { json } = await this.runJson(["bot", "list", "--json"], {
-        timeoutMs: 10_000,
-      });
-      bots = extractBotsFromBotListResponse(json);
-    } catch {
-      // Keep running=true even if bot list failed transiently
-    }
-
-    const lifeBot = bots.find(
-      (b) => b.name.toLowerCase() === DEFAULT_BOT_NAME.toLowerCase(),
-    );
-    const defaultBot = lifeBot?.name ?? bots[0]?.name ?? DEFAULT_BOT_NAME;
-
-    return {
-      available: true,
-      running: true,
-      cliCommand: cli,
-      bots,
-      defaultBot,
-    };
-  }
-
-  async openApp(): Promise<{ ok: boolean; error?: string }> {
-    const cli = await this.getCliCommand(true);
-    if (!cli) {
-      return {
-        ok: false,
-        error: "Orca CLI (orca-ide / orca) not found in PATH",
-      };
-    }
-    try {
-      await this.runCli(cli, ["open"], { detached: true });
-      return { ok: true };
-    } catch (err) {
-      return {
-        ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
     }
@@ -1989,64 +2035,79 @@ export class OrcaBridgeService {
     });
   }
 
-  async listAllBotChats(): Promise<OrcaAllBotChatItem[]> {
-    let bots: OrcaBotSummary[] = [];
-    try {
-      const { json } = await this.runJson(["bot", "list", "--json"], {
-        timeoutMs: 10_000,
-      });
-      bots = extractBotsFromBotListResponse(json);
-    } catch {
-      bots = [{ name: DEFAULT_BOT_NAME }];
+  listAllBotChats(): Promise<OrcaAllBotChatItem[]> {
+    if (this.listAllBotChatsInflight) {
+      return this.listAllBotChatsInflight;
     }
 
-    if (bots.length === 0) {
-      bots = [{ name: DEFAULT_BOT_NAME }];
-    }
-
-    const settled = await Promise.allSettled(
-      bots.map(async (bot) => {
-        const chats = await this.listBotChats(bot.name);
-        return { botName: bot.name, chats };
-      }),
-    );
-
-    const items: OrcaAllBotChatItem[] = [];
-    const seen = new Set<string>();
-
-    for (const outcome of settled) {
-      if (outcome.status !== "fulfilled") continue;
-      const { botName, chats } = outcome.value;
-      for (const chat of chats) {
-        if (chat.closed) continue;
-        const key = makeChatPinKey(botName, chat.id);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        items.push({
-          botName,
-          sessionId: chat.id,
-          title: chat.title,
-          updatedAt: chat.lastActivityAt,
-          isHome: chat.home,
-          isWorking: Boolean(chat.working) || this.activePolls.has(chat.id),
-          ...(chat.lastAsked !== undefined
-            ? { lastAsked: chat.lastAsked }
-            : {}),
-          ...(chat.lastSaid !== undefined ? { lastSaid: chat.lastSaid } : {}),
-          closed: chat.closed,
+    const run = (async () => {
+      let bots: OrcaBotSummary[] = [];
+      try {
+        const { json } = await this.runJson(["bot", "list", "--json"], {
+          timeoutMs: 10_000,
         });
+        bots = extractBotsFromBotListResponse(json);
+      } catch {
+        bots = [{ name: DEFAULT_BOT_NAME }];
       }
-    }
 
-    items.sort((a, b) => {
-      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
-      if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
-      const botCmp = a.botName.localeCompare(b.botName);
-      if (botCmp !== 0) return botCmp;
-      return a.title.localeCompare(b.title);
+      if (bots.length === 0) {
+        bots = [{ name: DEFAULT_BOT_NAME }];
+      }
+
+      const settled = await Promise.allSettled(
+        bots.map(async (bot) => {
+          const chats = await this.listBotChats(bot.name);
+          return { botName: bot.name, chats };
+        }),
+      );
+
+      const items: OrcaAllBotChatItem[] = [];
+      const seen = new Set<string>();
+
+      for (const outcome of settled) {
+        if (outcome.status !== "fulfilled") continue;
+        const { botName, chats } = outcome.value;
+        for (const chat of chats) {
+          if (chat.closed) continue;
+          const key = makeChatPinKey(botName, chat.id);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          items.push({
+            botName,
+            sessionId: chat.id,
+            title: chat.title,
+            updatedAt: chat.lastActivityAt,
+            isHome: chat.home,
+            isWorking: Boolean(chat.working) || this.activePolls.has(chat.id),
+            ...(chat.lastAsked !== undefined
+              ? { lastAsked: chat.lastAsked }
+              : {}),
+            ...(chat.lastSaid !== undefined ? { lastSaid: chat.lastSaid } : {}),
+            closed: chat.closed,
+          });
+        }
+      }
+
+      items.sort((a, b) => {
+        if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+        if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
+        const botCmp = a.botName.localeCompare(b.botName);
+        if (botCmp !== 0) return botCmp;
+        return a.title.localeCompare(b.title);
+      });
+
+      return items;
+    })();
+
+    let tracked: Promise<OrcaAllBotChatItem[]>;
+    tracked = run.finally(() => {
+      if (this.listAllBotChatsInflight === tracked) {
+        this.listAllBotChatsInflight = null;
+      }
     });
-
-    return items;
+    this.listAllBotChatsInflight = tracked;
+    return tracked;
   }
 
   async listBotWork(botName: string): Promise<OrcaBotWorkItem[]> {

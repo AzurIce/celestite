@@ -1514,7 +1514,8 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     };
   });
 
-  const isRunning = () => Boolean(controller.status()?.running);
+  const connectionState = () => controller.connectionState();
+  const isRunning = () => connectionState() === "ready";
 
   createEffect(
     () => isRunning(),
@@ -1630,7 +1631,20 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   );
 
   const botOptions = createMemo(() => {
-    const list = controller.status()?.bots ?? [];
+    const seen = new Set<string>();
+    const list: OrcaBotSummary[] = [];
+    for (const bot of controller.status()?.bots ?? []) {
+      if (bot.name && !seen.has(bot.name)) {
+        seen.add(bot.name);
+        list.push(bot);
+      }
+    }
+    for (const pin of controller.pinnedChats()) {
+      if (pin.botName && !seen.has(pin.botName)) {
+        seen.add(pin.botName);
+        list.push({ name: pin.botName });
+      }
+    }
     if (list.length > 0) return list;
     return [{ name: controller.selectedBot() }];
   });
@@ -2170,38 +2184,42 @@ export function OrcaBotView(props: OrcaBotViewProps) {
       <Show
         when={isRunning()}
         fallback={
-          <div class="orca-offline-card">
+          <div
+            class={{
+              "orca-offline-card": true,
+              "is-connecting": connectionState() === "connecting",
+            }}
+            data-orca-connection-state={connectionState()}
+          >
             <p class="orca-offline-title">
-              {controller.checkingStatus()
+              {connectionState() === "connecting"
                 ? "Connecting to Orca…"
-                : controller.status()?.available === false
+                : connectionState() === "cli_missing"
                   ? "Orca CLI not found"
-                  : "Orca is not running"}
+                  : connectionState() === "error"
+                    ? "Unable to connect to Orca"
+                    : "Orca is not running"}
             </p>
-            <p class="orca-offline-desc">
-              {controller.status()?.available === false
-                ? "Install or add `orca-ide` / `orca` to PATH to chat with your Orca bots."
-                : "Launch Orca to chat with Life and share live editor, LSP, and Notist context."}
-            </p>
-            <div class="orca-offline-actions">
-              <Show when={controller.status()?.available !== false}>
+            <Show when={connectionState() !== "connecting"}>
+              <p class="orca-offline-desc">
+                {connectionState() === "cli_missing"
+                  ? "Install Orca and add `orca-ide` or `orca` to PATH."
+                  : connectionState() === "error"
+                    ? controller.status()?.error ||
+                      "Orca CLI probe failed. Check Orca status and retry."
+                    : "Start Orca to chat with your bots. Celestite will reconnect automatically when you return."}
+              </p>
+              <div class="orca-offline-actions">
                 <button
                   type="button"
-                  class="orca-btn is-primary"
-                  onClick={() => void controller.openOrcaApp()}
+                  class="orca-btn"
+                  disabled={controller.checkingStatus()}
+                  onClick={() => void controller.refreshStatus()}
                 >
-                  Launch Orca
+                  Retry
                 </button>
-              </Show>
-              <button
-                type="button"
-                class="orca-btn"
-                disabled={controller.checkingStatus()}
-                onClick={() => void controller.refreshStatus()}
-              >
-                Retry
-              </button>
-            </div>
+              </div>
+            </Show>
           </div>
         }
       >

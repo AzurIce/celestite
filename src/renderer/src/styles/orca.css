@@ -1052,11 +1052,25 @@
   gap: 8px;
 }
 
+.orca-offline-card.is-connecting {
+  border-color: transparent;
+  background: transparent;
+  padding: 16px 8px;
+  align-items: center;
+  text-align: center;
+}
+
 .orca-offline-title {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-primary);
   margin: 0;
+}
+
+.orca-offline-card.is-connecting .orca-offline-title {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
 }
 
 .orca-offline-desc {

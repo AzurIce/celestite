@@ -52,7 +52,6 @@ export function registerOrcaIpc(service: CoreOrcaBridgeService): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.ORCA_GET_STATUS, () => service.getStatus());
-  ipcMain.handle(IPC_CHANNELS.ORCA_OPEN_APP, () => service.openApp());
   ipcMain.handle(IPC_CHANNELS.ORCA_RESOLVE_BOT, (_event, botName: string) =>
     service.resolveBot(botName),
   );

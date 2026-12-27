@@ -194,7 +194,6 @@ export const IPC_CHANNELS = {
   TERMINAL_EXIT: "terminal:exit",
   TERMINAL_HOST_STATUS: "terminal:host-status",
   ORCA_GET_STATUS: "orca:get-status",
-  ORCA_OPEN_APP: "orca:open-app",
   ORCA_RESOLVE_BOT: "orca:resolve-bot",
   ORCA_LIST_SESSIONS: "orca:list-sessions",
   ORCA_LIST_BOT_CHATS: "orca:list-bot-chats",
@@ -675,7 +674,6 @@ export interface CelestiteApi {
   };
   orca: {
     getStatus: () => Promise<OrcaStatusResult>;
-    openApp: () => Promise<{ ok: boolean; error?: string }>;
     resolveBot: (botName: string) => Promise<OrcaBotResolution>;
     listSessions: (
       botName: string,

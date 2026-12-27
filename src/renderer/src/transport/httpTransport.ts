@@ -1291,6 +1291,7 @@ export function createHttpWsTransport(
       getStatus: async (): Promise<OrcaStatusResult> => {
         if (!capabilities.orca) {
           return {
+            state: "error",
             available: false,
             running: false,
             cliCommand: null,
@@ -1301,11 +1302,6 @@ export function createHttpWsTransport(
         }
         return requestJson<OrcaStatusResult>("/api/orca/status");
       },
-      openApp: async () => ({
-        ok: false,
-        error:
-          "Launching the desktop Orca app is not available in remote mode.",
-      }),
       resolveBot: (botName: string) =>
         requestJson<OrcaBotResolution>(
           `/api/orca/bot?name=${encodeURIComponent(botName)}`,

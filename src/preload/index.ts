@@ -245,7 +245,6 @@ const api: CelestiteApi = {
   },
   orca: {
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.ORCA_GET_STATUS),
-    openApp: () => ipcRenderer.invoke(IPC_CHANNELS.ORCA_OPEN_APP),
     resolveBot: (botName) =>
       ipcRenderer.invoke(IPC_CHANNELS.ORCA_RESOLVE_BOT, botName),
     listSessions: (botName, vaultRoot) =>

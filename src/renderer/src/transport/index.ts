@@ -160,7 +160,6 @@ function createNodeFallbackTransport(): CelestiteTransport {
     },
     orca: {
       getStatus: noop,
-      openApp: noop,
       resolveBot: noop,
       listSessions: async () => [],
       listBotChats: async () => [],
