@@ -11,8 +11,8 @@ import {
 } from "./protocol";
 import type {
   EvaluateDocumentResponse,
+  EvalWidgetsResponse,
   InspectDocumentResponse,
-  PreviewWidgetsOutput,
   RequiredComponent,
 } from "./types";
 
@@ -29,7 +29,6 @@ describe("extractNotistLivePreviewCaps", () => {
             protocolVersion: 1,
             editorDecor: true,
             evalWidgets: true,
-            evalWidgetsIr: true,
             evaluateDocument: true,
             inspectDocument: true,
             readPackageAsset: true,
@@ -43,7 +42,6 @@ describe("extractNotistLivePreviewCaps", () => {
       protocolVersion: 1,
       editorDecor: true,
       evalWidgets: true,
-      evalWidgetsIr: true,
       evaluateDocument: true,
       inspectDocument: true,
       readPackageAsset: true,
@@ -72,7 +70,6 @@ describe("extractNotistLivePreviewCaps", () => {
       protocolVersion: 1,
       editorDecor: true,
       evalWidgets: true,
-      evalWidgetsIr: false,
       evaluateDocument: false,
       inspectDocument: false,
       readPackageAsset: false,
@@ -199,7 +196,7 @@ describe("NotistClient hot-reload lifecycle", () => {
       null;
     let statusListener: ((status: LspServerStatus) => void) | null = null;
 
-    let evalWidgetsResult: PreviewWidgetsOutput | null = null;
+    let evalWidgetsResult: EvalWidgetsResponse | null = null;
     let evaluateDocResult: EvaluateDocumentResponse | null = null;
     let inspectDocResult: InspectDocumentResponse | null = null;
 
@@ -227,7 +224,6 @@ describe("NotistClient hot-reload lifecycle", () => {
             protocolVersion: 1,
             editorDecor: true,
             evalWidgets: true,
-            evalWidgetsIr: true,
             evaluateDocument: true,
             inspectDocument: opts?.inspectDocumentCap ?? true,
             readPackageAsset: true,
@@ -296,7 +292,7 @@ describe("NotistClient hot-reload lifecycle", () => {
       emitWorkspaceChanged: (event?: WorkspaceChangeEvent) => {
         workspaceListener?.(event);
       },
-      setEvalWidgetsResult: (res: PreviewWidgetsOutput | null) => {
+      setEvalWidgetsResult: (res: EvalWidgetsResponse | null) => {
         evalWidgetsResult = res;
       },
       setInspectDocumentResult: (res: InspectDocumentResponse | null) => {
@@ -368,7 +364,6 @@ describe("NotistClient hot-reload lifecycle", () => {
           isBlock: true,
           from: 0,
           to: 10,
-          html: null,
           ir: makeComponentWidgetIr(pacingComp, [
             [
               "speed",
@@ -383,18 +378,19 @@ describe("NotistClient hot-reload lifecycle", () => {
           isBlock: true,
           from: 11,
           to: 20,
-          html: null,
           ir: makeComponentWidgetIr(contentIrComp),
           error: null,
         },
       ],
-      components: [pacingComp, contentIrComp],
       manifest: makeManifest([pacingComp, contentIrComp]),
     });
 
     // 1. Initial load: registers original tags without rev prefix, awaits registration
     const first = await env.client.evalWidgets("/vault", "note.not");
     expect(first).not.toBeNull();
+    expect(
+      env.lspRequests.find((r) => r.method === "notist/evalWidgets")?.params,
+    ).toEqual({ uri: "file:///vault/note.not" });
     expect(env.definedTags).toEqual([
       "notist-vault-components-pacing",
       "notist-vault-components-content-ir",
@@ -502,7 +498,7 @@ describe("NotistClient hot-reload lifecycle", () => {
     const makeTwoWidgetOutput = (
       pHash: string,
       cHash: string,
-    ): PreviewWidgetsOutput => {
+    ): EvalWidgetsResponse => {
       const comps = [
         { ...pacingComp, assetHash: pHash },
         { ...contentIrComp, assetHash: cHash },
@@ -515,7 +511,6 @@ describe("NotistClient hot-reload lifecycle", () => {
             isBlock: true,
             from: 0,
             to: 5,
-            html: null,
             ir: makeComponentWidgetIr(pacingComp),
             error: null,
           },
@@ -525,12 +520,10 @@ describe("NotistClient hot-reload lifecycle", () => {
             isBlock: true,
             from: 6,
             to: 10,
-            html: null,
             ir: makeComponentWidgetIr(contentIrComp),
             error: null,
           },
         ],
-        components: comps,
         manifest: makeManifest(comps),
       };
     };
@@ -591,12 +584,10 @@ describe("NotistClient hot-reload lifecycle", () => {
           isBlock: true,
           from: 0,
           to: 5,
-          html: null,
           ir: makeComponentWidgetIr(pacingComp),
           error: null,
         },
       ],
-      components: [pacingComp],
       manifest: makeManifest([pacingComp]),
     });
 

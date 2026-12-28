@@ -36,6 +36,7 @@ import type {
   EditorDocument,
   EvaluateDocumentOptions,
   EvaluateDocumentResponse,
+  EvalWidgetsResponse,
   InspectDocumentOptions,
   InspectDocumentResponse,
   NotistLspLivePreviewCaps,
@@ -44,6 +45,7 @@ import type {
   ReadVirtualDocumentResponse,
   RenderDocumentOptions,
   RenderDocumentResponse,
+  RenderedPreviewWidgetItem,
   RequiredComponent,
 } from "./types";
 import {
@@ -807,9 +809,7 @@ export class NotistClient {
 
   supportsLivePreview(): boolean {
     const caps = this.getLivePreviewCaps();
-    return Boolean(
-      caps?.editorDecor && (caps?.evalWidgets || caps?.evalWidgetsIr),
-    );
+    return Boolean(caps?.editorDecor && caps?.evalWidgets);
   }
 
   supportsEvaluateDocument(): boolean {
@@ -914,12 +914,10 @@ export class NotistClient {
   }
 
   /**
-   * Evaluates live-preview widgets via `notist/evalWidgets`.
-   * When the LSP server advertises `evalWidgetsIr`, requests lossless IR
-   * (`format: "ir"`) + merged `RenderManifest` (including `wikilinkHrefs`)
-   * and renders each widget locally via `@notist/html-wasm` with hot-reload
+   * Evaluates live-preview widgets via `notist/evalWidgets`, receiving lossless
+   * Wire IR payloads plus a merged `RenderManifest` (including `wikilinkHrefs`)
+   * and rendering each widget locally via `@notist/html-wasm` with hot-reload
    * custom element tags injected directly via `hooks.webComponentTag`.
-   * Falls back to legacy HTML widget responses for older `notist` builds.
    */
   async evalWidgets(
     rootPath: string,
@@ -929,7 +927,7 @@ export class NotistClient {
     if (!rootPath || !relPath || typeof window === "undefined") return null;
     const status = getLspClient().getStatus(NOTIST_SERVER_ID);
     const caps = extractNotistLivePreviewCaps(status);
-    if (!caps?.evalWidgets && !caps?.evalWidgetsIr) return null;
+    if (!caps?.evalWidgets) return null;
 
     const uri = relPathToFileUri(rootPath, relPath);
     try {
@@ -945,9 +943,8 @@ export class NotistClient {
         {
           uri,
           ...(content !== undefined ? { text: content } : {}),
-          format: "ir",
         },
-      )) as PreviewWidgetsOutput | null;
+      )) as EvalWidgetsResponse | null;
       // `notist/evalWidgets` narrows the LSP's per-document package asset
       // allowlist (`doc_authorized_assets`) to widget-only assets; drop any
       // cached full-document evaluation for this path so the next
@@ -956,7 +953,8 @@ export class NotistClient {
       this.invalidateEvalCacheForPath(relPath);
       if (!res) return null;
 
-      const components = res.manifest?.components ?? res.components ?? [];
+      const manifest = res.manifest ?? {};
+      const components = manifest.components ?? [];
       const tagMap =
         components.length > 0
           ? await this.ensureComponentsRegistered(components)
@@ -964,15 +962,15 @@ export class NotistClient {
       this.recordDocumentComponents(relPath, components, "widgets");
 
       const assetBaseUrl = getWorkspaceAssetBaseUrl();
-      const renderedWidgets = await Promise.all(
-        res.widgets.map(async (w) => {
+      const renderedWidgets: RenderedPreviewWidgetItem[] = await Promise.all(
+        res.widgets.map(async (w): Promise<RenderedPreviewWidgetItem> => {
           if (!w.ir) {
-            return w;
+            return { ...w, html: null };
           }
           try {
             const html = await renderEvaluatedWidgetWithWasm({
               ir: w.ir,
-              manifest: res.manifest,
+              manifest,
               docPath: relPath,
               assetBaseUrl,
               mathMode: "raw",
@@ -992,8 +990,9 @@ export class NotistClient {
       );
 
       return {
-        ...res,
-        components,
+        version: res.version,
+        irVersion: res.irVersion,
+        manifest,
         widgets: renderedWidgets,
       };
     } catch {

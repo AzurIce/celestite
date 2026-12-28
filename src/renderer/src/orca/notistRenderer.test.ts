@@ -80,7 +80,6 @@ function createNotistTestEnv(options?: { evaluateDocumentCap?: boolean }) {
           protocolVersion: 1,
           editorDecor: true,
           evalWidgets: true,
-          evalWidgetsIr: true,
           evaluateDocument: options?.evaluateDocumentCap ?? true,
           readPackageAsset: true,
           readVirtualDocument: true,

@@ -253,7 +253,7 @@ export function IrInspectorView(props: IrInspectorViewProps) {
       supportsInspect: Boolean(caps?.inspectDocument),
       supportsEvaluate: Boolean(caps?.evaluateDocument),
       supportsEditorDecor: Boolean(caps?.editorDecor),
-      supportsEvalWidgets: Boolean(caps?.evalWidgets || caps?.evalWidgetsIr),
+      supportsEvalWidgets: Boolean(caps?.evalWidgets),
     };
   });
 

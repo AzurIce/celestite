@@ -27,7 +27,7 @@ import {
 } from "../../highlighting/client";
 import type {
   EditorDecor,
-  PreviewWidgetItem,
+  RenderedPreviewWidgetItem,
   Utf16Range,
   WidgetSlotKind,
 } from "../../notist/types";
@@ -106,7 +106,7 @@ const setFocusEffect = StateEffect.define<boolean>();
 const setDecorsEffect = StateEffect.define<DecorFieldState>();
 const setWidgetsEffect = StateEffect.define<{
   version: number;
-  widgets: PreviewWidgetItem[];
+  widgets: RenderedPreviewWidgetItem[];
 }>();
 
 interface ScrollAnchor {

@@ -1878,45 +1878,6 @@
   padding: 0;
 }
 
-/* Quiet semantic syntax tokens for Notist syntect code spans */
-.orca-notist-prose pre code .z-comment {
-  color: var(--syn-comment);
-  font-style: italic;
-}
-
-.orca-notist-prose pre code .z-keyword,
-.orca-notist-prose pre code .z-storage {
-  color: var(--syn-keyword);
-}
-
-.orca-notist-prose pre code .z-keyword.z-operator {
-  color: var(--syn-operator);
-}
-
-.orca-notist-prose pre code .z-string {
-  color: var(--syn-string);
-}
-
-.orca-notist-prose pre code .z-constant.z-numeric,
-.orca-notist-prose pre code .z-constant.z-language {
-  color: var(--syn-number);
-}
-
-.orca-notist-prose pre code .z-entity.z-name.z-function,
-.orca-notist-prose pre code .z-support.z-function {
-  color: var(--syn-function);
-}
-
-.orca-notist-prose pre code .z-entity.z-name.z-type,
-.orca-notist-prose pre code .z-entity.z-name.z-class,
-.orca-notist-prose pre code .z-support.z-type {
-  color: var(--syn-type);
-}
-
-.orca-notist-prose pre code .z-variable.z-parameter {
-  color: var(--syn-parameter);
-}
-
 /* Tree-sitter syntax highlight tokens (shared vocabulary with CodeMirror) */
 .orca-notist-prose pre code .cm-hl-comment {
   color: var(--syn-comment);

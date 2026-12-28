@@ -3,8 +3,8 @@ import { getFileExtension, noteExtensions } from "../../../shared/languages";
 import type {
   EditorDecor,
   EditorDocument,
-  PreviewWidgetItem,
   PreviewWidgetsOutput,
+  RenderedPreviewWidgetItem,
   WidgetSlot,
   WidgetSlotKind,
 } from "../notist/types";
@@ -2166,7 +2166,7 @@ function computeEditorMapListItems(
   return items;
 }
 
-function summarizeWidgetIr(ir: PreviewWidgetItem["ir"]): string {
+function summarizeWidgetIr(ir: RenderedPreviewWidgetItem["ir"]): string {
   if (!ir || !ir.value || typeof ir.value !== "object") return "";
   const val = ir.value;
   if (val.kind === "custom") {
@@ -2177,7 +2177,7 @@ function summarizeWidgetIr(ir: PreviewWidgetItem["ir"]): string {
   return `ir:${ir.level}:${val.kind}`;
 }
 
-function summarizeWidgetEval(widget: PreviewWidgetItem | undefined): {
+function summarizeWidgetEval(widget: RenderedPreviewWidgetItem | undefined): {
   summary: string;
   tone: IrBadgeTone | null;
 } {
@@ -2276,7 +2276,7 @@ export function buildEditorMapTree(input: EditorMapInput): IrTreeNode[] {
   }
 
   // 2. Widget slots merged with evalWidgets output
-  const widgetById = new Map<number, PreviewWidgetItem>();
+  const widgetById = new Map<number, RenderedPreviewWidgetItem>();
   for (const w of widgets?.widgets ?? []) {
     widgetById.set(w.slotId, w);
   }

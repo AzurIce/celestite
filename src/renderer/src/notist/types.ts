@@ -128,11 +128,6 @@ export interface EditorDocument {
 
 export type MathRenderMode = "raw" | "html";
 
-export interface WidgetRenderOptions {
-  assetBaseUrl?: string;
-  mathMode?: MathRenderMode;
-}
-
 export type WidgetIrPayload =
   { level: "block"; value: BlockWire } | { level: "inline"; value: InlineWire };
 
@@ -143,8 +138,11 @@ export interface PreviewWidgetItem {
   from: number;
   to: number;
   ir?: WidgetIrPayload | null;
-  html: string | null;
   error: string | null;
+}
+
+export interface RenderedPreviewWidgetItem extends PreviewWidgetItem {
+  html: string | null;
 }
 
 export interface RequiredComponent {
@@ -157,12 +155,18 @@ export interface RequiredComponent {
   assetHash?: string | null;
 }
 
-export interface PreviewWidgetsOutput {
+export interface EvalWidgetsResponse {
   version?: number | null;
   irVersion?: number;
   widgets: PreviewWidgetItem[];
-  manifest?: RenderManifest;
-  components: RequiredComponent[];
+  manifest: RenderManifest;
+}
+
+export interface PreviewWidgetsOutput {
+  version?: number | null;
+  irVersion?: number;
+  widgets: RenderedPreviewWidgetItem[];
+  manifest: RenderManifest;
 }
 
 export interface EvaluateDocumentOptions {
@@ -289,7 +293,6 @@ export interface NotistLspLivePreviewCaps {
   protocolVersion: number;
   editorDecor: boolean;
   evalWidgets: boolean;
-  evalWidgetsIr: boolean;
   evaluateDocument: boolean;
   inspectDocument: boolean;
   readPackageAsset: boolean;

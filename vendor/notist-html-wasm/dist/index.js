@@ -556,10 +556,10 @@ async function __wbg_init_once(module_or_path) {
   return __wbg_finalize_init(instance, module);
 }
 
-// ts/types.ts
+// src/types.ts
 var WIRE_IR_VERSION = 1;
 
-// ts/index.ts
+// src/index.ts
 var initialized = false;
 var initPromise = null;
 async function initNotistHtml(input) {
@@ -747,4 +747,4 @@ export {
   webComponentTag
 };
 
-//# debugId=53781AE14C05B22E64756E2164756E21
+//# debugId=34A5AAEDEAA0642A64756E2164756E21

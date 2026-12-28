@@ -276,26 +276,6 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
               notistClient.ensureComponentsRegistered(components),
             readPackageAsset: (assetPath) =>
               notistClient.readPackageAsset(assetPath),
-            inspectDocument: (opts) => {
-              const currentRoot = props.ctx.workspace.rootPath();
-              const currentDoc = props.ctx.workspace.getDocument(targetDocId);
-              if (!currentRoot || !currentDoc) return Promise.resolve(null);
-              return notistClient.inspectDocument(
-                currentRoot,
-                getDocPath(currentDoc),
-                opts,
-              );
-            },
-            renderDocument: (opts) => {
-              const currentRoot = props.ctx.workspace.rootPath();
-              const currentDoc = props.ctx.workspace.getDocument(targetDocId);
-              if (!currentRoot || !currentDoc) return Promise.resolve(null);
-              return notistClient.renderDocument(
-                currentRoot,
-                getDocPath(currentDoc),
-                opts,
-              );
-            },
             openLocation: (relPath, line, character, opts) => {
               props.ctx.openLocation(relPath, line, character, opts);
             },

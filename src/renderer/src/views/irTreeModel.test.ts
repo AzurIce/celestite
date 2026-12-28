@@ -766,7 +766,7 @@ describe("buildEditorMapTree", () => {
           error: null,
         },
       ],
-      components: [],
+      manifest: {},
     };
 
     const diagnostics: LspDiagnostic[] = [

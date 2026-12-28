@@ -549,7 +549,6 @@ function summarizeCapabilities(caps?: LspServerCapabilities): string {
   if (notistExp && typeof notistExp === "object") {
     if (notistExp.editorDecor) parts.push("notist/editorDecor");
     if (notistExp.evalWidgets) parts.push("notist/evalWidgets");
-    if (notistExp.evalWidgetsIr) parts.push("notist/evalWidgets(ir)");
     if (notistExp.evaluateDocument) parts.push("notist/evaluateDocument");
     if (notistExp.readPackageAsset) parts.push("notist/readPackageAsset");
     if (notistExp.readVirtualDocument) parts.push("notist/readVirtualDocument");
@@ -650,9 +649,14 @@ function summarizeRpcResult(method: string, result: unknown): string {
     return `${Array.isArray(data) ? Math.floor(data.length / 5) : 0} tokens`;
   }
   if (method === "notist/evalWidgets") {
-    const rec = result as { widgets?: unknown[]; components?: unknown[] };
+    const rec = result as {
+      widgets?: unknown[];
+      manifest?: { components?: unknown[] };
+    };
     const w = Array.isArray(rec.widgets) ? rec.widgets.length : 0;
-    const c = Array.isArray(rec.components) ? rec.components.length : 0;
+    const c = Array.isArray(rec.manifest?.components)
+      ? rec.manifest.components.length
+      : 0;
     return `${w} widgets, ${c} components`;
   }
   if (method === "notist/evaluateDocument") {

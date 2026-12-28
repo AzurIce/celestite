@@ -30,12 +30,10 @@ import type {
   InlineWire,
   InspectDependencies,
   InspectDependencyEntry,
-  InspectDocumentOptions,
   InspectDocumentResponse,
   InspectPackageAsset,
   PackageMountEntry,
   ReadPackageAssetResponse,
-  RenderDocumentOptions,
   RenderManifest,
   RequiredComponent,
   ResourcePathWire,
@@ -109,12 +107,6 @@ export interface CelestiteViewHost {
   ): Promise<Map<string, string>>;
   resolveResourcePath(path: ResourcePathWire): string;
   readPackageAsset(assetPath: string): Promise<ReadPackageAssetResponse | null>;
-  inspectDocument(options?: {
-    stages?: ("ast" | "lowered" | "evaluated")[];
-    maxNodes?: number;
-    selector?: string;
-  }): Promise<unknown>;
-  renderDocument(options?: { sourceMap?: boolean }): Promise<unknown>;
   resolveAssetUrl(path: string, options?: { relativeToDoc?: boolean }): string;
   revealSource(span: SourceSpan): void;
   hoverSource(span: SourceSpan | null): void;
@@ -1143,8 +1135,6 @@ export interface CreateCelestiteViewHostOptions {
   highlightBlocks?: (
     blocks: ReadonlyArray<{ lang: string; text: string }>,
   ) => Promise<Record<string, string>>;
-  inspectDocument: (options: InspectDocumentOptions) => Promise<unknown>;
-  renderDocument: (options: RenderDocumentOptions) => Promise<unknown>;
   openLocation: (
     relPath: string,
     line: number,
@@ -1177,9 +1167,6 @@ export interface CelestiteViewHostController {
   dispose(): void;
 }
 
-export const DEFAULT_PACKAGE_VIEW_INSPECT_STAGES: (
-  "ast" | "lowered" | "evaluated"
-)[] = ["evaluated"];
 export const DEFAULT_PACKAGE_VIEW_INSPECT_MAX_NODES = 100_000;
 
 function requireWasmModule(
@@ -1365,65 +1352,6 @@ export function createCelestiteViewHost(
     readPackageAsset(assetPath) {
       if (!options.readPackageAsset) return Promise.resolve(null);
       return options.readPackageAsset(assetPath);
-    },
-    inspectDocument(inspectOpts) {
-      return options.inspectDocument({
-        text: options.getDocumentText(),
-        stages:
-          inspectOpts?.stages && inspectOpts.stages.length > 0
-            ? inspectOpts.stages
-            : [...DEFAULT_PACKAGE_VIEW_INSPECT_STAGES],
-        maxNodes:
-          inspectOpts?.maxNodes ?? DEFAULT_PACKAGE_VIEW_INSPECT_MAX_NODES,
-        ...(inspectOpts?.selector !== undefined
-          ? { selector: inspectOpts.selector }
-          : {}),
-      });
-    },
-    async renderDocument(renderOpts) {
-      const wasm = options.wasmModule ?? getNotistHtmlWasmSync();
-      if (options.evaluateDocument && wasm) {
-        const evalRes = await evaluateDocumentImpl();
-        if (evalRes) {
-          if (evalRes.error || !evalRes.ir) {
-            return {
-              version: evalRes.version,
-              html: null,
-              title: evalRes.title,
-              headings: [],
-              components: evalRes.manifest?.components ?? [],
-              error: evalRes.error,
-              missingImports: evalRes.missingImports ?? [],
-              missingData: evalRes.missingData ?? [],
-              missingAssets: evalRes.manifest?.missingAssets ?? [],
-              packageAssets: evalRes.manifest?.packageAssets ?? [],
-            };
-          }
-          const rendered = htmlRenderer.renderDocument(evalRes.ir, {
-            manifest: evalRes.manifest,
-            source: options.getDocumentText(),
-            sourceMap: Boolean(renderOpts?.sourceMap),
-          });
-          return {
-            version: evalRes.version,
-            html: rendered.html,
-            title: evalRes.title,
-            headings: rendered.headings,
-            components: evalRes.manifest?.components ?? [],
-            error: null,
-            missingImports: evalRes.missingImports ?? [],
-            missingData: evalRes.missingData ?? [],
-            missingAssets: evalRes.manifest?.missingAssets ?? [],
-            packageAssets: evalRes.manifest?.packageAssets ?? [],
-          };
-        }
-      }
-      return options.renderDocument({
-        text: options.getDocumentText(),
-        ...(renderOpts?.sourceMap !== undefined
-          ? { sourceMap: renderOpts.sourceMap }
-          : {}),
-      });
     },
     resolveAssetUrl(path, assetOpts) {
       return resolvePackageViewAssetUrl(

@@ -276,7 +276,7 @@ describe("extractDeclaredViewsFromEvaluate (notist/view::View + legacy celestite
 });
 
 describe("CelestiteViewHost v2", () => {
-  test("exposes evaluateDocument, pre-bound htmlRenderer, resolveResourcePath, ensureComponents, and v1 renderDocument synthesis", async () => {
+  test("exposes evaluateDocument, pre-bound htmlRenderer, resolveResourcePath, ensureComponents, and readPackageAsset", async () => {
     const wasmModule = await getNotistHtmlWasm();
     const ir = sampleDocWire();
     const manifest: RenderManifest = {
@@ -332,12 +332,6 @@ describe("CelestiteViewHost v2", () => {
         encoding: "base64",
         content: "Ym9keSB7fQ==",
       }),
-      inspectDocument: async () => null,
-      renderDocument: async () => {
-        throw new Error(
-          "Should synthesize via evaluateDocument + wasmRenderer",
-        );
-      },
       openLocation: () => {},
       setHoverHighlight: () => {},
       subscribeDocumentChange: () => () => {},
@@ -371,13 +365,6 @@ describe("CelestiteViewHost v2", () => {
     // readPackageAsset delegates cleanly
     const asset = await host.readPackageAsset("_notist/pkgs/x/a.css");
     expect(asset?.mimeType).toBe("text/css");
-
-    // Legacy v1 renderDocument() synthesizes via evaluateDocument + htmlRenderer
-    const legacyRendered = (await host.renderDocument({
-      sourceMap: true,
-    })) as { html: string; headings: Array<{ text: string }> };
-    expect(legacyRendered.html).toContain("<notist-components-card-r5");
-    expect(legacyRendered.headings[0]?.text).toBe("Hello World");
 
     controller.dispose();
   });

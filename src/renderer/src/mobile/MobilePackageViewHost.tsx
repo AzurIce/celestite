@@ -205,18 +205,6 @@ export function MobilePackageViewHost(props: MobilePackageViewHostProps) {
               notistClient.ensureComponentsRegistered(components),
             readPackageAsset: (assetPath) =>
               notistClient.readPackageAsset(assetPath),
-            inspectDocument: (opts) =>
-              notistClient.inspectDocument(
-                target.vaultRoot,
-                target.relPath,
-                opts,
-              ),
-            renderDocument: (opts) =>
-              notistClient.renderDocument(
-                target.vaultRoot,
-                target.relPath,
-                opts,
-              ),
             openLocation: (relPath, line) => {
               props.onSwitchToReader();
               props.onOpenLocation(relPath, line + 1);

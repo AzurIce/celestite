@@ -167,7 +167,6 @@ describe("CelestiteMcpServer HTTP protocol & 5 core tools", () => {
           notist: {
             editorDecor: true,
             evalWidgets: true,
-            evalWidgetsIr: true,
             evaluateDocument: true,
             readVirtualDocument: true,
             inspectDocument: inspectCapEnabled,

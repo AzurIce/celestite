@@ -166,7 +166,7 @@ describe("notistPreview live text & offset alignment", () => {
         const range = findFormulaRange(source, formula);
         return {
           version: 1,
-          components: [],
+          manifest: {},
           widgets: [
             {
               slotId: "math-1",
@@ -324,7 +324,7 @@ describe("notistPreview live text & offset alignment", () => {
         const range = findFormulaRange(content ?? "", "$x$");
         return {
           version: 2,
-          components: [],
+          manifest: {},
           widgets: [
             {
               slotId: "math-v2",
@@ -405,7 +405,7 @@ describe("notistPreview live text & offset alignment", () => {
     // Now resolve stale V1 response — must be ignored!
     resolveV1({
       version: 1,
-      components: [],
+      manifest: {},
       widgets: [
         {
           slotId: "stale-v1",

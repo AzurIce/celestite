@@ -1112,7 +1112,6 @@ describe("Headless server — workspace/didChangeWatchedFiles invalidation for n
         "            notist: {",
         "              evaluateDocument: true,",
         "              evalWidgets: true,",
-        "              evalWidgetsIr: true,",
         "              editorDecor: true,",
         "            },",
         "          },",

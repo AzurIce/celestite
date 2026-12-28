@@ -327,44 +327,6 @@
   padding: 0;
 }
 
-.notist-doc-prose pre code .z-comment {
-  color: var(--syn-comment);
-  font-style: italic;
-}
-
-.notist-doc-prose pre code .z-keyword,
-.notist-doc-prose pre code .z-storage {
-  color: var(--syn-keyword);
-}
-
-.notist-doc-prose pre code .z-keyword.z-operator {
-  color: var(--syn-operator);
-}
-
-.notist-doc-prose pre code .z-string {
-  color: var(--syn-string);
-}
-
-.notist-doc-prose pre code .z-constant.z-numeric,
-.notist-doc-prose pre code .z-constant.z-language {
-  color: var(--syn-number);
-}
-
-.notist-doc-prose pre code .z-entity.z-name.z-function,
-.notist-doc-prose pre code .z-support.z-function {
-  color: var(--syn-function);
-}
-
-.notist-doc-prose pre code .z-entity.z-name.z-type,
-.notist-doc-prose pre code .z-entity.z-name.z-class,
-.notist-doc-prose pre code .z-support.z-type {
-  color: var(--syn-type);
-}
-
-.notist-doc-prose pre code .z-variable.z-parameter {
-  color: var(--syn-parameter);
-}
-
 /* Tree-sitter syntax highlight tokens (shared vocabulary with CodeMirror) */
 .notist-doc-prose pre code .cm-hl-comment {
   color: var(--syn-comment);

@@ -35,7 +35,6 @@ import { generateStableCardId, OrcaCardStore } from "./orcaCardStore";
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 const MAX_HTTP_BODY_BYTES = 2 * 1024 * 1024;
 const RENDERER_BRIDGE_TIMEOUT_MS = 3_000;
-const WORKSPACE_ASSET_BASE_URL = "celestite-file://workspace/";
 export const DEFAULT_RENDER_CARD_REL_PATH = ".celestite-chat-card.md";
 
 export interface McpRegistryInstance {
@@ -1294,10 +1293,6 @@ export class CelestiteMcpServer {
       }
       const res = await this.lsp.request("notist", "notist/evalWidgets", {
         uri,
-        render: {
-          assetBaseUrl: WORKSPACE_ASSET_BASE_URL,
-          mathMode: "raw",
-        },
       });
       return { supported: true, mode, relPath: cleanRelPath, result: res };
     }

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 const sourceDir = resolve(
   process.argv[2] ||
     process.env.NOTIST_HTML_WASM_DIR ||
-    resolve("..", "notist", "crates", "notist-html-wasm"),
+    resolve("..", "notist", "bindings", "wasm"),
 );
 const distDir = join(sourceDir, "dist");
 const targetDir = resolve("vendor/notist-html-wasm");
@@ -21,7 +21,7 @@ const requiredFiles = [
 
 if (!existsSync(join(sourceDir, "package.json"))) {
   throw new Error(
-    `Missing package.json in ${sourceDir}. Pass the path to notist/crates/notist-html-wasm or set NOTIST_HTML_WASM_DIR.`,
+    `Missing package.json in ${sourceDir}. Pass the path to notist/bindings/wasm or set NOTIST_HTML_WASM_DIR.`,
   );
 }
 for (const file of requiredFiles) {

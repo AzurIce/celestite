@@ -35,8 +35,8 @@ import {
 } from "./packageViews";
 import type {
   EvaluateDocumentResponse,
+  EvalWidgetsResponse,
   InspectDocumentResponse,
-  PreviewWidgetsOutput,
   RequiredComponent,
 } from "./types";
 
@@ -295,13 +295,12 @@ describe("resolvePackageViewAssetUrl", () => {
 });
 
 describe("createCelestiteViewHost", () => {
-  test("wires protocolVersion, inspectDocument defaults, source sync, cursor utf8Offset, theme, and disposal cleanup", async () => {
+  test("wires protocolVersion 2, evaluateDocument, source sync, cursor utf8Offset, theme, and disposal cleanup", async () => {
     let docText = "Hello 世界\nLine 2\n";
     let theme: CelestiteThemeMode = "light";
     const docListeners = new Set<(text: string) => void>();
     const themeListeners = new Set<(next: CelestiteThemeMode) => void>();
-    const inspectCalls: unknown[] = [];
-    const renderCalls: unknown[] = [];
+    let evalCallCount = 0;
     const revealedLocations: unknown[] = [];
     const hoverTargets: unknown[] = [];
 
@@ -310,13 +309,9 @@ describe("createCelestiteViewHost", () => {
       getDocPath: () => "notes/demo.md",
       getDocumentText: () => docText,
       componentModulePath: "pkg:demo-kit/lib.not",
-      inspectDocument: async (opts) => {
-        inspectCalls.push(opts);
-        return { stages: { evaluated: [] } };
-      },
-      renderDocument: async (opts) => {
-        renderCalls.push(opts);
-        return { html: "<div />" };
+      evaluateDocument: async () => {
+        evalCallCount += 1;
+        return null;
       },
       openLocation: (relPath, line, character, opts) => {
         revealedLocations.push({ relPath, line, character, opts });
@@ -344,29 +339,8 @@ describe("createCelestiteViewHost", () => {
     expect(host.theme).toBe("light");
     expect(host.getDocumentText()).toBe(docText);
 
-    // inspectDocument defaults: stages=["evaluated"], maxNodes=100000, unsaved buffer text
-    await host.inspectDocument();
-    expect(inspectCalls[0]).toEqual({
-      text: docText,
-      stages: ["evaluated"],
-      maxNodes: 100000,
-    });
-
-    await host.inspectDocument({
-      stages: ["lowered", "evaluated"],
-      maxNodes: 500,
-      selector: "ctor:list",
-    });
-    expect(inspectCalls[1]).toEqual({
-      text: docText,
-      stages: ["lowered", "evaluated"],
-      maxNodes: 500,
-      selector: "ctor:list",
-    });
-
-    // renderDocument forwards sourceMap + unsaved text
-    await host.renderDocument({ sourceMap: true });
-    expect(renderCalls[0]).toEqual({ text: docText, sourceMap: true });
+    await host.evaluateDocument();
+    expect(evalCallCount).toBe(1);
 
     // resolveAssetUrl
     expect(host.resolveAssetUrl("audio/clip.wav")).toBe(
@@ -472,7 +446,7 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
     let workspaceListener: ((event?: WorkspaceChangeEvent) => void) | null =
       null;
     let evaluateResult: EvaluateDocumentResponse | null = null;
-    let evalResult: PreviewWidgetsOutput | null = null;
+    let evalResult: EvalWidgetsResponse | null = null;
     let inspectHandler:
       | ((
           params: Record<string, unknown>,
@@ -501,7 +475,6 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
             protocolVersion: 1,
             editorDecor: true,
             evalWidgets: true,
-            evalWidgetsIr: true,
             evaluateDocument: opts?.evaluateDocumentCap ?? true,
             inspectDocument: true,
             readPackageAsset: true,
@@ -571,7 +544,7 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       setRenderResult: (res: EvaluateDocumentResponse | null) => {
         evaluateResult = res;
       },
-      setEvalResult: (res: PreviewWidgetsOutput | null) => {
+      setEvalResult: (res: EvalWidgetsResponse | null) => {
         evalResult = res;
       },
       setInspectHandler: (
@@ -1171,26 +1144,25 @@ describe("NotistClient dynamic package view discovery, hot-reload, resolver & sp
       },
     });
 
-    // If evalWidgets / renderDocument also records a legacy [[component]] pointing to the
+    // If evalWidgets also records a legacy [[component]] pointing to the
     // same entry script & view id, `@!View` keeps priority and no duplicate appears.
-    env.setRenderResult({
-      html: "<notist-tl></notist-tl>",
-      title: null,
-      headings: [],
-      components: [
-        {
-          tag: "notist-tl",
-          modulePath: "pkg:timeline/lib.not",
-          name: "timeline",
-          entryPath: "scripts/timeline.js",
-          scriptCandidates: ["scripts/timeline.js"],
-        },
-      ],
-      error: null,
-      missingImports: [],
-      missingData: [],
+    env.setEvalResult({
+      version: 1,
+      irVersion: 1,
+      widgets: [],
+      manifest: {
+        components: [
+          {
+            tag: "notist-tl",
+            modulePath: "pkg:timeline/lib.not",
+            name: "timeline",
+            entryPath: "scripts/timeline.js",
+            scriptCandidates: ["scripts/timeline.js"],
+          },
+        ],
+      },
     });
-    await env.client.renderDocument("/vault", "notes/legacy-and-new.md");
+    await env.client.evalWidgets("/vault", "notes/legacy-and-new.md");
 
     const merged = env.client.getDocumentPackageViews(
       "notes/legacy-and-new.md",
