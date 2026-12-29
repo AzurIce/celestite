@@ -63,6 +63,18 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     defaultBinding: DEFAULT_SHORTCUTS.switchEditorView,
   },
   {
+    id: "quickOpen",
+    label: "Quick open file",
+    description: "Fuzzy search and open files across the vault",
+    defaultBinding: DEFAULT_SHORTCUTS.quickOpen,
+  },
+  {
+    id: "searchInVault",
+    label: "Search in vault",
+    description: "Full-text search across files in the vault",
+    defaultBinding: DEFAULT_SHORTCUTS.searchInVault,
+  },
+  {
     id: "goToSymbol",
     label: "Go to symbol in workspace",
     description: "Search headings, functions, and symbols across the vault",

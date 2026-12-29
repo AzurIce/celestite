@@ -6,22 +6,53 @@ export interface MarkdownListItem {
   text: string;
   checked?: boolean;
   children?: MarkdownBlock[];
+  /** 0-based inclusive source line start */
+  startLine?: number;
+  /** 0-based inclusive source line end */
+  endLine?: number;
 }
 
 export type MarkdownBlock =
-  | { kind: "code"; lang: string; text: string }
-  | { kind: "math"; tex: string }
-  | { kind: "heading"; level: number; text: string }
-  | { kind: "list"; ordered: boolean; start: number; items: MarkdownListItem[] }
-  | { kind: "blockquote"; lines: string[]; blocks: MarkdownBlock[] }
+  | {
+      kind: "code";
+      lang: string;
+      text: string;
+      startLine?: number;
+      endLine?: number;
+    }
+  | { kind: "math"; tex: string; startLine?: number; endLine?: number }
+  | {
+      kind: "heading";
+      level: number;
+      text: string;
+      startLine?: number;
+      endLine?: number;
+    }
+  | {
+      kind: "list";
+      ordered: boolean;
+      start: number;
+      items: MarkdownListItem[];
+      startLine?: number;
+      endLine?: number;
+    }
+  | {
+      kind: "blockquote";
+      lines: string[];
+      blocks: MarkdownBlock[];
+      startLine?: number;
+      endLine?: number;
+    }
   | {
       kind: "table";
       headers: string[];
       alignments: MarkdownTableAlign[];
       rows: string[][];
+      startLine?: number;
+      endLine?: number;
     }
-  | { kind: "hr" }
-  | { kind: "paragraph"; text: string };
+  | { kind: "hr"; startLine?: number; endLine?: number }
+  | { kind: "paragraph"; text: string; startLine?: number; endLine?: number };
 
 export type MarkdownInlineToken =
   | { kind: "text"; text: string }
@@ -305,6 +336,7 @@ function parseListAt(
   lines: readonly string[],
   startIndex: number,
   ordered: boolean,
+  lineOffset = 0,
 ): { block: Extract<MarkdownBlock, { kind: "list" }>; nextIndex: number } {
   const firstMatch = ordered
     ? ORDERED_ITEM_RE.exec(lines[startIndex]!)!
@@ -338,6 +370,7 @@ function parseListAt(
       break;
     }
 
+    const itemStart = i;
     const rawText = ordered ? itemMatch[4]! : itemMatch[3]!;
     const markerContentIndent = ordered
       ? itemMatch[1]!.length + itemMatch[2]!.length + itemMatch[3]!.length + 1
@@ -354,6 +387,7 @@ function parseListAt(
     }
 
     i += 1;
+    const childStart = i;
     const childLines: string[] = [];
 
     while (i < lines.length) {
@@ -386,7 +420,11 @@ function parseListAt(
       break;
     }
 
-    const item: MarkdownListItem = { text: itemText.trim() };
+    const item: MarkdownListItem = {
+      text: itemText.trim(),
+      startLine: lineOffset + itemStart,
+      endLine: lineOffset + Math.max(itemStart, i - 1),
+    };
     if (checked !== undefined) {
       item.checked = checked;
     }
@@ -401,7 +439,10 @@ function parseListAt(
           l.trim().startsWith("\\["),
       );
       if (hasStructuredChild) {
-        item.children = parseMarkdownBlocks(childLines.join("\n"));
+        item.children = parseMarkdownBlocks(
+          childLines.join("\n"),
+          lineOffset + childStart,
+        );
       } else {
         const cont = childLines.join("\n").trim();
         if (cont) {
@@ -413,12 +454,22 @@ function parseListAt(
   }
 
   return {
-    block: { kind: "list", ordered, start: startNum, items },
+    block: {
+      kind: "list",
+      ordered,
+      start: startNum,
+      items,
+      startLine: lineOffset + startIndex,
+      endLine: lineOffset + Math.max(startIndex, i - 1),
+    },
     nextIndex: i,
   };
 }
 
-export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
+export function parseMarkdownBlocks(
+  source: string,
+  lineOffset = 0,
+): MarkdownBlock[] {
   const lines = source.split(/\r?\n/);
   const blocks: MarkdownBlock[] = [];
   let i = 0;
@@ -430,6 +481,7 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
       continue;
     }
 
+    const blockStart = i;
     const fenceMatch = FENCE_OPEN_RE.exec(line);
     if (fenceMatch) {
       const fenceChars = fenceMatch[1]!;
@@ -444,14 +496,25 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
         i += 1;
       }
       if (i < lines.length) i += 1;
-      blocks.push({ kind: "code", lang, text: codeLines.join("\n") });
+      blocks.push({
+        kind: "code",
+        lang,
+        text: codeLines.join("\n"),
+        startLine: lineOffset + blockStart,
+        endLine: lineOffset + Math.max(blockStart, i - 1),
+      });
       continue;
     }
 
     const mathBlock = parseMathBlockAt(lines, i);
     if (mathBlock) {
       if (mathBlock.tex) {
-        blocks.push({ kind: "math", tex: mathBlock.tex });
+        blocks.push({
+          kind: "math",
+          tex: mathBlock.tex,
+          startLine: lineOffset + blockStart,
+          endLine: lineOffset + Math.max(blockStart, mathBlock.nextIndex - 1),
+        });
       }
       i = mathBlock.nextIndex;
       continue;
@@ -463,13 +526,19 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
         kind: "heading",
         level: headingMatch[1]!.length,
         text: headingMatch[2]!.trim(),
+        startLine: lineOffset + blockStart,
+        endLine: lineOffset + blockStart,
       });
       i += 1;
       continue;
     }
 
     if (HR_RE.test(line)) {
-      blocks.push({ kind: "hr" });
+      blocks.push({
+        kind: "hr",
+        startLine: lineOffset + blockStart,
+        endLine: lineOffset + blockStart,
+      });
       i += 1;
       continue;
     }
@@ -489,7 +558,14 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
           rows.push(splitTableRow(lines[i]!));
           i += 1;
         }
-        blocks.push({ kind: "table", headers, alignments, rows });
+        blocks.push({
+          kind: "table",
+          headers,
+          alignments,
+          rows,
+          startLine: lineOffset + blockStart,
+          endLine: lineOffset + Math.max(blockStart, i - 1),
+        });
         continue;
       }
     }
@@ -504,20 +580,25 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
       blocks.push({
         kind: "blockquote",
         lines: quoteLines,
-        blocks: parseMarkdownBlocks(quoteLines.join("\n")),
+        blocks: parseMarkdownBlocks(
+          quoteLines.join("\n"),
+          lineOffset + blockStart,
+        ),
+        startLine: lineOffset + blockStart,
+        endLine: lineOffset + Math.max(blockStart, i - 1),
       });
       continue;
     }
 
     if (UNORDERED_ITEM_RE.test(line)) {
-      const parsed = parseListAt(lines, i, false);
+      const parsed = parseListAt(lines, i, false, lineOffset);
       blocks.push(parsed.block);
       i = parsed.nextIndex;
       continue;
     }
 
     if (ORDERED_ITEM_RE.test(line)) {
-      const parsed = parseListAt(lines, i, true);
+      const parsed = parseListAt(lines, i, true, lineOffset);
       blocks.push(parsed.block);
       i = parsed.nextIndex;
       continue;
@@ -532,7 +613,12 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
       paraLines.push(lines[i]!);
       i += 1;
     }
-    blocks.push({ kind: "paragraph", text: paraLines.join("\n") });
+    blocks.push({
+      kind: "paragraph",
+      text: paraLines.join("\n"),
+      startLine: lineOffset + blockStart,
+      endLine: lineOffset + Math.max(blockStart, i - 1),
+    });
   }
 
   return blocks;

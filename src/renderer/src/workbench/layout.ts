@@ -5,10 +5,11 @@ import type { DockSide, DockSlotState, WorkbenchViewDefinition } from "./types";
 
 export function filterWorkbenchViews(
   views: readonly WorkbenchViewDefinition[],
-  capabilities: Pick<TransportCapabilities, "orca">,
+  capabilities: Pick<TransportCapabilities, "orca"> & { search?: boolean },
 ): WorkbenchViewDefinition[] {
   return views.filter((view) => {
     if (view.id === "orca" && !capabilities.orca) return false;
+    if (view.id === "search" && capabilities.search === false) return false;
     return true;
   });
 }

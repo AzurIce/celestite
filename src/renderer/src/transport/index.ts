@@ -76,6 +76,7 @@ function createNodeFallbackTransport(): CelestiteTransport {
     searchVault: async (query) => ({
       query,
       matches: [],
+      fileCount: 0,
       truncated: false,
       engine: "node",
     }),

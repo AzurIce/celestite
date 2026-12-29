@@ -107,6 +107,13 @@ interface FallbackRenderContext {
   headings: RenderedHeading[];
 }
 
+function lineAttrs(startLine?: number, endLine?: number): string {
+  if (typeof startLine !== "number" || startLine < 0) return "";
+  const end =
+    typeof endLine === "number" && endLine >= startLine ? endLine : startLine;
+  return ` data-notist-line="${startLine}" data-notist-line-end="${end}"`;
+}
+
 function renderListItems(
   items: readonly MarkdownListItem[],
   ctx: FallbackRenderContext,
@@ -121,7 +128,7 @@ function renderListItems(
       const children = item.children?.length
         ? renderBlocks(item.children, ctx)
         : "";
-      return `<li>${checkbox}${body}${children}</li>`;
+      return `<li${lineAttrs(item.startLine, item.endLine)}>${checkbox}${body}${children}</li>`;
     })
     .join("");
 }
@@ -132,6 +139,7 @@ function renderBlocks(
 ): string {
   return blocks
     .map((block) => {
+      const attrs = lineAttrs(block.startLine, block.endLine);
       switch (block.kind) {
         case "heading": {
           const level = Math.max(1, Math.min(6, block.level));
@@ -145,28 +153,32 @@ function renderBlocks(
           const count = ctx.usedIds.get(baseId) ?? 0;
           ctx.usedIds.set(baseId, count + 1);
           const id = count === 0 ? baseId : `${baseId}-${count}`;
-          ctx.headings.push({ level, id, text: plain || block.text });
-          return `<h${level} id="${escapeHtml(id)}">${renderInlineText(block.text, ctx.docRelPath)}</h${level}>`;
+          ctx.headings.push({
+            level,
+            id,
+            text: plain || block.text,
+          });
+          return `<h${level} id="${escapeHtml(id)}"${attrs}>${renderInlineText(block.text, ctx.docRelPath)}</h${level}>`;
         }
         case "paragraph":
-          return `<p>${renderInlineText(block.text, ctx.docRelPath)}</p>`;
+          return `<p${attrs}>${renderInlineText(block.text, ctx.docRelPath)}</p>`;
         case "code": {
           const langAttr = block.lang
             ? ` class="language-${escapeHtml(block.lang)}"`
             : "";
-          return `<pre><code${langAttr}>${escapeHtml(block.text)}</code></pre>`;
+          return `<pre${attrs}><code${langAttr}>${escapeHtml(block.text)}</code></pre>`;
         }
         case "math": {
           const rendered = renderLatexMathToHtml(block.tex, true);
-          return `<div class="katex-display">${rendered.html}</div>`;
+          return `<div class="katex-display"${attrs}>${rendered.html}</div>`;
         }
         case "blockquote":
-          return `<blockquote>${renderBlocks(block.blocks, ctx)}</blockquote>`;
+          return `<blockquote${attrs}>${renderBlocks(block.blocks, ctx)}</blockquote>`;
         case "list": {
           const tag = block.ordered ? "ol" : "ul";
           const startAttr =
             block.ordered && block.start !== 1 ? ` start="${block.start}"` : "";
-          return `<${tag}${startAttr}>${renderListItems(block.items, ctx)}</${tag}>`;
+          return `<${tag}${startAttr}${attrs}>${renderListItems(block.items, ctx)}</${tag}>`;
         }
         case "table": {
           const headCells = block.headers
@@ -177,7 +189,11 @@ function renderBlocks(
             })
             .join("");
           const bodyRows = block.rows
-            .map((row) => {
+            .map((row, rowIdx) => {
+              const rowLine =
+                typeof block.startLine === "number"
+                  ? block.startLine + 2 + rowIdx
+                  : undefined;
               const cells = block.headers
                 .map((_, i) => {
                   const align = block.alignments[i];
@@ -185,13 +201,13 @@ function renderBlocks(
                   return `<td${style}>${renderInlineText(row[i] ?? "", ctx.docRelPath)}</td>`;
                 })
                 .join("");
-              return `<tr>${cells}</tr>`;
+              return `<tr${lineAttrs(rowLine, rowLine)}>${cells}</tr>`;
             })
             .join("");
-          return `<table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+          return `<table${attrs}><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
         }
         case "hr":
-          return "<hr />";
+          return `<hr${attrs} />`;
       }
     })
     .join("\n");
@@ -199,11 +215,17 @@ function renderBlocks(
 
 /**
  * Strips YAML frontmatter (`--- ... ---`) at the top of a Markdown file
- * before passing the body to the fallback Markdown parser.
+ * and returns the remaining body plus its 0-based line offset in the original source.
  */
-function stripFrontmatter(source: string): string {
+function stripFrontmatterWithOffset(source: string): {
+  body: string;
+  lineOffset: number;
+} {
   const match = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(source);
-  return match ? source.slice(match[0].length) : source;
+  if (!match) return { body: source, lineOffset: 0 };
+  const stripped = match[0];
+  const lineOffset = (stripped.match(/\n/g) ?? []).length;
+  return { body: source.slice(stripped.length), lineOffset };
 }
 
 /**
@@ -220,7 +242,8 @@ export function renderMarkdownFallbackDocument(
     usedIds: new Map(),
     headings: [],
   };
-  const blocks = parseMarkdownBlocks(stripFrontmatter(source));
+  const { body, lineOffset } = stripFrontmatterWithOffset(source);
+  const blocks = parseMarkdownBlocks(body, lineOffset);
   const html = renderBlocks(blocks, ctx);
   return { html, headings: ctx.headings };
 }

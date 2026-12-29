@@ -634,8 +634,9 @@ export default function MobileReaderApp() {
 
   const ensureFileIndex = (force = false) => {
     if (!force && fileIndexLoaded()) return;
+    const includeHidden = workspace()?.settings?.showHiddenFiles ?? false;
     void transport
-      .listAllFiles()
+      .listAllFiles({ includeHidden, respectGitignore: true })
       .then((files) => {
         setAllFiles(files);
         setFileIndexLoaded(true);
@@ -1666,6 +1667,7 @@ export default function MobileReaderApp() {
                       pendingAnchor={pendingAnchor()}
                       targetLine={targetLine()}
                       onConsumeAnchor={() => setPendingAnchor(null)}
+                      onConsumeTargetLine={() => setTargetLine(null)}
                       onHeadingsChange={setHeadings}
                       onAvailableViewsChange={(views) => {
                         setAvailablePackageViews(views);
@@ -1990,6 +1992,8 @@ export default function MobileReaderApp() {
           activeScopePath={activeScopePath()}
           activeScopeName={activeScopeName()}
           allFiles={allFiles()}
+          recentReads={recentReads()}
+          showHiddenFiles={workspace()?.settings?.showHiddenFiles ?? false}
           onEnsureFileIndex={() => ensureFileIndex(false)}
           onOpenFile={(path, line) => openFile(path, { line: line ?? null })}
           onAuthRequired={handleAuthRequired}

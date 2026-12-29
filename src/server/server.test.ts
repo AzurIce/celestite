@@ -234,11 +234,24 @@ describe("Headless server — token auth, cookie exchange, read-only & sensitive
     }
 
     // 7. Search, file index, and 206 Range streaming
+    await mkdir(join(vault, ".hidden"), { recursive: true });
+    await writeFile(
+      join(vault, ".hidden/secret-note.md"),
+      "HiddenNeedle456 cat category\n",
+    );
+
     const indexRes = await fetch(`${srv.baseUrl}/api/fs/index`, {
       headers: authHeaders,
     });
     expect(indexRes.status).toBe(200);
     expect(await indexRes.json()).toEqual(["docs/data.txt", "docs/hello.md"]);
+
+    const indexHiddenRes = await fetch(
+      `${srv.baseUrl}/api/fs/index?includeHidden=1`,
+      { headers: authHeaders },
+    );
+    expect(indexHiddenRes.status).toBe(200);
+    expect(await indexHiddenRes.json()).toContain(".hidden/secret-note.md");
 
     const searchRes = await fetch(
       `${srv.baseUrl}/api/search?q=SearchableNeedle123`,
@@ -247,9 +260,45 @@ describe("Headless server — token auth, cookie exchange, read-only & sensitive
     expect(searchRes.status).toBe(200);
     const searchJson = (await searchRes.json()) as {
       matches: Array<{ path: string; line: number }>;
+      fileCount: number;
     };
     expect(searchJson.matches.length).toBe(1);
+    expect(searchJson.fileCount).toBe(1);
     expect(searchJson.matches[0]?.path).toBe("docs/hello.md");
+
+    const hiddenSearchRes = await fetch(
+      `${srv.baseUrl}/api/search?q=HiddenNeedle456&includeHidden=1`,
+      { headers: authHeaders },
+    );
+    expect(hiddenSearchRes.status).toBe(200);
+    const hiddenSearchJson = (await hiddenSearchRes.json()) as {
+      matches: Array<{ path: string }>;
+    };
+    expect(hiddenSearchJson.matches.map((m) => m.path)).toEqual([
+      ".hidden/secret-note.md",
+    ]);
+
+    const wordSearchRes = await fetch(
+      `${srv.baseUrl}/api/search?q=cat&includeHidden=1&wholeWord=1`,
+      { headers: authHeaders },
+    );
+    expect(wordSearchRes.status).toBe(200);
+    const wordSearchJson = (await wordSearchRes.json()) as {
+      matches: Array<{ path: string }>;
+    };
+    expect(wordSearchJson.matches.length).toBe(1);
+
+    const invalidRxRes = await fetch(
+      `${srv.baseUrl}/api/search?q=${encodeURIComponent("[bad")}&regex=1`,
+      { headers: authHeaders },
+    );
+    expect(invalidRxRes.status).toBe(200);
+    const invalidRxJson = (await invalidRxRes.json()) as {
+      invalidRegex?: string;
+      matches: unknown[];
+    };
+    expect(typeof invalidRxJson.invalidRegex).toBe("string");
+    expect(invalidRxJson.matches).toEqual([]);
 
     const rangeRes = await fetch(`${srv.baseUrl}/api/files/docs/data.txt`, {
       headers: { ...authHeaders, Range: "bytes=4-9" },

@@ -7,6 +7,7 @@ import {
 } from "../notist/documentHost";
 import { NotistDocumentHost } from "../notist/NotistDocumentHost";
 import type { RenderedHeading } from "../notist/types";
+import { findNotistElementForLine } from "../search/searchModel";
 import { getTransport, isAuthStatusError } from "../transport";
 import { renderMarkdownFallbackDocument } from "./markdownFallback";
 import { getCachedRenderedDoc, putCachedRenderedDoc } from "./offlineCache";
@@ -18,7 +19,9 @@ export interface NotistReaderViewProps {
   /** Optional preloaded raw text used for client-side `sourceMap` span computation. */
   sourceText?: string | null;
   pendingAnchor: string | null;
+  targetLine?: number | null;
   onConsumeAnchor: () => void;
+  onConsumeTargetLine?: () => void;
   onHeadingsChange: (headings: RenderedHeading[]) => void;
   onNavigateLink: (rawTarget: string) => void;
   onAuthRequired: () => void;
@@ -47,13 +50,63 @@ export function NotistReaderView(props: NotistReaderViewProps) {
   const [error, setError] = createSignal<string | null>(null);
   let hostEl: HTMLDivElement | undefined;
   let reqSeq = 0;
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+  let flashedEl: HTMLElement | null = null;
+
+  const clearFlash = () => {
+    if (flashTimer !== null) {
+      clearTimeout(flashTimer);
+      flashTimer = null;
+    }
+    if (flashedEl) {
+      flashedEl.classList.remove("mobile-line-flash");
+      flashedEl = null;
+    }
+  };
 
   onSettled(() => {
     setHotReloadVersion(notistClient.getHotReloadVersion());
-    return notistClient.onHotReload(() => {
+    const unsub = notistClient.onHotReload(() => {
       setHotReloadVersion(notistClient.getHotReloadVersion());
     });
+    return () => {
+      unsub();
+      clearFlash();
+    };
   });
+
+  const scrollToTargetLine = (
+    line: number | null | undefined,
+    preferInstant = false,
+  ) => {
+    if (!line || line < 1 || !hostEl) return;
+    requestAnimationFrame(() => {
+      if (!hostEl) return;
+      const targetEl = findNotistElementForLine(hostEl, line);
+      if (targetEl) {
+        const rect = targetEl.getBoundingClientRect();
+        const farAway = Math.abs(rect.top) > window.innerHeight * 1.25;
+        targetEl.scrollIntoView({
+          behavior: preferInstant || farAway ? "auto" : "smooth",
+          block: "center",
+        });
+        clearFlash();
+        // Force reflow so re-jumping to the same block restarts the animation
+        targetEl.classList.remove("mobile-line-flash");
+        void targetEl.offsetWidth;
+        targetEl.classList.add("mobile-line-flash");
+        flashedEl = targetEl;
+        flashTimer = setTimeout(() => {
+          flashTimer = null;
+          if (flashedEl === targetEl) {
+            targetEl.classList.remove("mobile-line-flash");
+            flashedEl = null;
+          }
+        }, 1500);
+      }
+      props.onConsumeTargetLine?.();
+    });
+  };
 
   const scrollToPendingAnchor = () => {
     const anchor = props.pendingAnchor;
@@ -94,6 +147,8 @@ export function NotistReaderView(props: NotistReaderViewProps) {
             const scroller = props.getScrollContainer();
             if (scroller) scroller.scrollTop = savedScrollTop;
           });
+        } else if (props.targetLine && props.targetLine >= 1) {
+          scrollToTargetLine(props.targetLine, true);
         } else {
           scrollToPendingAnchor();
         }
@@ -243,6 +298,20 @@ export function NotistReaderView(props: NotistReaderViewProps) {
     ({ anchor, hasDoc }) => {
       if (anchor && hasDoc) {
         scrollToPendingAnchor();
+      }
+    },
+  );
+
+  // Respond when targetLine changes while same file is already loaded (or right after load)
+  createEffect(
+    () => ({
+      line: props.targetLine,
+      renderedPath: rendered()?.path ?? null,
+      relPath: props.relPath,
+    }),
+    ({ line, renderedPath, relPath }) => {
+      if (line && line >= 1 && renderedPath === relPath) {
+        scrollToTargetLine(line);
       }
     },
   );

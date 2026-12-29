@@ -75,10 +75,12 @@ const api: CelestiteApi = {
     ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WATCH_DIRS, relDirs),
   listDir: (relFolder) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, relFolder),
-  listAllFiles: (scope) =>
-    ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_ALL_FILES, scope),
+  listAllFiles: (scopeOrOptions) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_ALL_FILES, scopeOrOptions),
   searchVault: (query, options) =>
     ipcRenderer.invoke(IPC_CHANNELS.FS_SEARCH_VAULT, query, options),
+  cancelSearch: (queryId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FS_SEARCH_CANCEL, queryId),
   statFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_STAT_FILE, relPath),
   readFile: (relPath) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, relPath),
   savePastedImage: (rootPath, folder, mime, bytes) =>

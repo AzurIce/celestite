@@ -11,6 +11,7 @@ import type {
   FileStatInfo,
   GitStatusSnapshot,
   ImportExternalResult,
+  ListAllFilesOptions,
   PickVaultIconResult,
   VaultRailSnapshot,
   VaultSearchOptions,
@@ -938,14 +939,33 @@ export function createHttpWsTransport(
       requestJson<WorkspaceEntry[]>(
         `/api/fs/list?path=${encodeURIComponent(relFolder)}`,
       ),
-    listAllFiles: (scope?: string) => {
-      const qs = scope ? `?scope=${encodeURIComponent(scope)}` : "";
-      return requestJson<string[]>(`/api/fs/index${qs}`);
+    listAllFiles: (
+      scopeOrOptions?: string | ListAllFilesOptions,
+      signal?: AbortSignal,
+    ) => {
+      const opts: ListAllFilesOptions =
+        typeof scopeOrOptions === "string"
+          ? { scope: scopeOrOptions }
+          : (scopeOrOptions ?? {});
+      const params = new URLSearchParams();
+      if (opts.scope) params.set("scope", opts.scope);
+      if (opts.includeHidden) params.set("includeHidden", "1");
+      if (opts.respectGitignore === false) params.set("respectGitignore", "0");
+      const qs = params.toString();
+      return requestJson<string[]>(`/api/fs/index${qs ? `?${qs}` : ""}`, {
+        ...(signal ? { signal } : {}),
+      });
     },
-    searchVault: (query: string, searchOpts?: VaultSearchOptions) => {
+    searchVault: (
+      query: string,
+      searchOpts?: VaultSearchOptions,
+      signal?: AbortSignal,
+    ) => {
       const params = new URLSearchParams({ q: query });
       if (searchOpts?.scope) params.set("scope", searchOpts.scope);
       if (searchOpts?.caseSensitive) params.set("caseSensitive", "1");
+      if (searchOpts?.wholeWord) params.set("wholeWord", "1");
+      if (searchOpts?.regex) params.set("regex", "1");
       if (searchOpts?.maxResults !== undefined) {
         params.set("maxResults", String(searchOpts.maxResults));
       }
@@ -953,7 +973,28 @@ export function createHttpWsTransport(
         params.set("maxMatchesPerFile", String(searchOpts.maxMatchesPerFile));
       }
       if (searchOpts?.includeHidden) params.set("includeHidden", "1");
-      return requestJson<VaultSearchResult>(`/api/search?${params.toString()}`);
+      if (searchOpts?.respectGitignore === false) {
+        params.set("respectGitignore", "0");
+      }
+      if (searchOpts?.includeGlobs) {
+        for (const glob of searchOpts.includeGlobs) {
+          const clean = glob.trim();
+          if (clean) params.append("include", clean);
+        }
+      }
+      if (searchOpts?.excludeGlobs) {
+        for (const glob of searchOpts.excludeGlobs) {
+          const clean = glob.trim();
+          if (clean) params.append("exclude", clean);
+        }
+      }
+      if (searchOpts?.queryId) params.set("queryId", searchOpts.queryId);
+      return requestJson<VaultSearchResult>(
+        `/api/search?${params.toString()}`,
+        {
+          ...(signal ? { signal } : {}),
+        },
+      );
     },
     statFile: (relPath: string) =>
       requestJson<FileStatInfo>(

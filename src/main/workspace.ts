@@ -5,6 +5,7 @@ import {
   IPC_CHANNELS,
   type ExternalMemoryFileInput,
   type ImportExternalOptions,
+  type ListAllFilesOptions,
   type PickVaultIconResult,
   type VaultAppearance,
   type VaultRailItem,
@@ -216,14 +217,19 @@ export function registerWorkspaceIpc(service: WorkspaceService): void {
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, (_event, relFolder: string) =>
     service.listDir(relFolder),
   );
-  ipcMain.handle(IPC_CHANNELS.FS_LIST_ALL_FILES, (_event, scope?: string) =>
-    service.listAllFiles(scope),
+  ipcMain.handle(
+    IPC_CHANNELS.FS_LIST_ALL_FILES,
+    (_event, scopeOrOptions?: string | ListAllFilesOptions) =>
+      service.listAllFiles(scopeOrOptions),
   );
   ipcMain.handle(
     IPC_CHANNELS.FS_SEARCH_VAULT,
     (_event, query: string, options?: VaultSearchOptions) =>
       service.searchVault(query, options),
   );
+  ipcMain.handle(IPC_CHANNELS.FS_SEARCH_CANCEL, (_event, queryId: string) => {
+    service.cancelSearch(queryId);
+  });
   ipcMain.handle(IPC_CHANNELS.FS_STAT_FILE, (_event, relPath: string) =>
     service.statFile(relPath),
   );

@@ -85,6 +85,7 @@ import {
   ReadOnlyWorkspaceError,
 } from "./pathSecurity";
 import {
+  isAbortError,
   listAllFilesInRoot,
   searchVaultInRoot,
   type InternalSearchOptions,
@@ -1005,6 +1006,8 @@ export class WorkspaceCore {
     promise: Promise<GitStatusSnapshot>;
   } | null = null;
   private readonly writeLocks = new Map<string, Promise<void>>();
+  private readonly fileIndexCache = new Map<string, string[]>();
+  private readonly activeSearchControllers = new Map<string, AbortController>();
 
   constructor(options: WorkspaceCoreOptions = {}) {
     this.lspManager = options.lspManager ?? null;
@@ -1185,6 +1188,19 @@ export class WorkspaceCore {
             }))
           : [{ uri: pathToFileURL(this.rootRealPath).href, type: 2 }];
       this.lspManager.notifyWatchedFilesChanged(lspEvents);
+    }
+
+    if (
+      event.hasUnknownChanges ||
+      event.changes.some(
+        (c) =>
+          c.kind === "created" ||
+          c.kind === "deleted" ||
+          c.path === ".gitignore" ||
+          c.path.endsWith("/.gitignore"),
+      )
+    ) {
+      this.invalidateFileIndexCache();
     }
 
     const filteredEvent: WorkspaceChangeEvent = this.blockSensitivePaths
@@ -1568,6 +1584,8 @@ export class WorkspaceCore {
 
     const real = await realpath(abs);
     const changed = this.rootRealPath !== real;
+    this.invalidateFileIndexCache();
+    this.abortAllActiveSearches();
     this.rootRealPath = real;
     if (changed) this.onRootChange?.();
     this.startWatcher(real);
@@ -1641,6 +1659,8 @@ export class WorkspaceCore {
 
   async closeWorkspace(): Promise<void> {
     this.stopWatcher();
+    this.invalidateFileIndexCache();
+    this.abortAllActiveSearches();
     this.rootRealPath = null;
     this.onRootChange?.();
     await this.lspManager?.clearWorkspace();
@@ -1786,18 +1806,118 @@ export class WorkspaceCore {
     );
   }
 
+  invalidateFileIndexCache(): void {
+    this.fileIndexCache.clear();
+  }
+
+  cancelSearch(queryId: string): void {
+    const key = queryId.trim();
+    if (!key) return;
+    const ctrl = this.activeSearchControllers.get(key);
+    if (ctrl) {
+      this.activeSearchControllers.delete(key);
+      ctrl.abort();
+    }
+  }
+
+  private abortAllActiveSearches(): void {
+    for (const ctrl of this.activeSearchControllers.values()) {
+      ctrl.abort();
+    }
+    this.activeSearchControllers.clear();
+  }
+
   async listAllFiles(
-    scope?: string,
-    options?: ListAllFilesOptions,
+    scopeOrOptions?: string | ListAllFilesOptions,
+    extraOptions?: ListAllFilesOptions,
   ): Promise<string[]> {
-    return listAllFilesInRoot(this.requireRoot(), scope, options);
+    const root = this.requireRoot();
+    const opts: ListAllFilesOptions =
+      typeof scopeOrOptions === "string"
+        ? { ...(extraOptions ?? {}), scope: scopeOrOptions }
+        : { ...(scopeOrOptions ?? {}), ...(extraOptions ?? {}) };
+
+    const canUseCache =
+      !opts.forceNodeFallback &&
+      !opts.rgBin &&
+      !opts.signal &&
+      opts.maxFiles === undefined;
+    const normalizedScope = (opts.scope ?? "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    const cacheKey = `${root}\0${normalizedScope}\0${opts.includeHidden ? 1 : 0}\0${opts.respectGitignore === false ? 0 : 1}`;
+
+    if (canUseCache) {
+      const cached = this.fileIndexCache.get(cacheKey);
+      if (cached) return [...cached];
+    }
+
+    const files = await listAllFilesInRoot(root, opts);
+    if (canUseCache && this.rootRealPath === root) {
+      if (this.fileIndexCache.size >= 32) {
+        const oldest = this.fileIndexCache.keys().next().value;
+        if (oldest !== undefined) this.fileIndexCache.delete(oldest);
+      }
+      this.fileIndexCache.set(cacheKey, files);
+    }
+    return [...files];
   }
 
   async searchVault(
     query: string,
     options?: VaultSearchOptions & InternalSearchOptions,
   ): Promise<VaultSearchResult> {
-    return searchVaultInRoot(this.requireRoot(), query, options);
+    const root = this.requireRoot();
+    const streamKey = options?.queryId?.trim() || "";
+    if (!streamKey) {
+      return searchVaultInRoot(root, query, options);
+    }
+
+    const prev = this.activeSearchControllers.get(streamKey);
+    if (prev) {
+      prev.abort();
+    }
+    const ctrl = new AbortController();
+    this.activeSearchControllers.set(streamKey, ctrl);
+
+    const externalSignal = options?.signal;
+    const onExternalAbort = () => ctrl.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        ctrl.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, {
+          once: true,
+        });
+      }
+    }
+
+    try {
+      return await searchVaultInRoot(root, query, {
+        ...options,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      if (isAbortError(err) && !externalSignal?.aborted) {
+        return {
+          query: query.trim(),
+          matches: [],
+          fileCount: 0,
+          truncated: false,
+          engine: options?.forceNodeFallback ? "node" : "rg",
+          elapsedMs: 0,
+        };
+      }
+      throw err;
+    } finally {
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+      if (this.activeSearchControllers.get(streamKey) === ctrl) {
+        this.activeSearchControllers.delete(streamKey);
+      }
+    }
   }
 
   async getGitStatus(): Promise<GitStatusSnapshot> {
@@ -2101,6 +2221,7 @@ export class WorkspaceCore {
     this.watcher.recordSelfMutation(relPath);
     await mkdir(dirname(abs), { recursive: true });
     await writeFile(abs, "", { encoding: "utf8", flag: "wx" });
+    this.invalidateFileIndexCache();
     this.lspManager?.notifyWatchedFilesChanged([
       { uri: pathToFileURL(abs).href, type: 1 },
     ]);
@@ -2142,6 +2263,7 @@ export class WorkspaceCore {
     this.watcher.recordSelfMutation(newRelPath);
     await mkdir(dirname(newAbs), { recursive: true });
     await rename(oldAbs, newAbs);
+    this.invalidateFileIndexCache();
     this.lspManager?.notifyWatchedFilesChanged([
       { uri: pathToFileURL(oldAbs).href, type: 3 },
       { uri: pathToFileURL(newAbs).href, type: 1 },
@@ -2169,6 +2291,7 @@ export class WorkspaceCore {
     } else {
       await rm(abs, { recursive: true });
     }
+    this.invalidateFileIndexCache();
     this.lspManager?.notifyWatchedFilesChanged([
       { uri: pathToFileURL(abs).href, type: 3 },
     ]);
@@ -2179,6 +2302,8 @@ export class WorkspaceCore {
 
   dispose(): void {
     this.stopWatcher();
+    this.invalidateFileIndexCache();
+    this.abortAllActiveSearches();
   }
 }
 

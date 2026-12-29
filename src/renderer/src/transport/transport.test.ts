@@ -185,14 +185,36 @@ describe("HttpTransport fetch & EventSource behavior", () => {
     const searchRes = await transport.searchVault("hello", {
       scope: "notes",
       caseSensitive: true,
+      wholeWord: true,
+      regex: true,
+      includeHidden: true,
+      respectGitignore: false,
+      includeGlobs: ["*.md"],
+      excludeGlobs: ["archive/**"],
+      queryId: "q-1",
     });
     expect(searchRes.matches.length).toBe(1);
-    expect(calls[1]?.url).toContain(
-      "https://notes.local/api/search?q=hello&scope=notes&caseSensitive=1",
-    );
+    const searchUrl = calls[1]?.url ?? "";
+    expect(searchUrl).toContain("https://notes.local/api/search?q=hello");
+    expect(searchUrl).toContain("scope=notes");
+    expect(searchUrl).toContain("caseSensitive=1");
+    expect(searchUrl).toContain("wholeWord=1");
+    expect(searchUrl).toContain("regex=1");
+    expect(searchUrl).toContain("includeHidden=1");
+    expect(searchUrl).toContain("respectGitignore=0");
+    expect(searchUrl).toContain("include=*.md");
+    expect(searchUrl).toContain("exclude=archive%2F**");
+    expect(searchUrl).toContain("queryId=q-1");
 
-    const files = await transport.listAllFiles("notes");
+    const files = await transport.listAllFiles({
+      scope: "notes",
+      includeHidden: true,
+      respectGitignore: false,
+    });
     expect(files).toEqual(["notes/a.md"]);
+    expect(calls[2]?.url).toContain(
+      "https://notes.local/api/fs/index?scope=notes&includeHidden=1&respectGitignore=0",
+    );
 
     const text = await transport.readFile("notes/a.md");
     expect(text).toBe("# Content");
@@ -463,6 +485,7 @@ describe("ElectronTransport with contextBridge-frozen window.celestite", () => {
       searchVault: async (query: string) => ({
         query,
         matches: [],
+        fileCount: 0,
         truncated: false,
         engine: "rg" as const,
       }),

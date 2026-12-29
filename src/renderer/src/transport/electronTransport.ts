@@ -4,6 +4,7 @@ import {
 } from "../../../shared/capabilities";
 import type {
   CelestiteApi,
+  ListAllFilesOptions,
   VaultSearchOptions,
   VaultSearchResult,
 } from "../../../shared/ipc";
@@ -23,9 +24,17 @@ export function createElectronTransport(api: CelestiteApi): CelestiteTransport {
     return { ...capabilities };
   };
 
-  const listAllFiles = async (scope?: string): Promise<string[]> => {
+  const listAllFiles = async (
+    scopeOrOptions?: string | ListAllFilesOptions,
+    signal?: AbortSignal,
+  ): Promise<string[]> => {
+    if (signal?.aborted) {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      throw err;
+    }
     if (api.listAllFiles) {
-      return api.listAllFiles(scope);
+      return api.listAllFiles(scopeOrOptions);
     }
     return [];
   };
@@ -33,11 +42,45 @@ export function createElectronTransport(api: CelestiteApi): CelestiteTransport {
   const searchVault = async (
     query: string,
     options?: VaultSearchOptions,
+    signal?: AbortSignal,
   ): Promise<VaultSearchResult> => {
-    if (api.searchVault) {
-      return api.searchVault(query, options);
+    if (signal?.aborted) {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      throw err;
     }
-    return { query, matches: [], truncated: false, engine: "node" };
+    if (!api.searchVault) {
+      return {
+        query,
+        matches: [],
+        fileCount: 0,
+        truncated: false,
+        engine: "node",
+      };
+    }
+
+    const queryId = options?.queryId;
+    const onAbort = () => {
+      if (queryId && api.cancelSearch) {
+        void api.cancelSearch(queryId).catch(() => undefined);
+      }
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      const result = await api.searchVault(query, options);
+      if (signal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+      return result;
+    } finally {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
   };
 
   const overrides: Record<PropertyKey, unknown> = {

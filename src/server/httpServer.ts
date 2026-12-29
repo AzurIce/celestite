@@ -24,6 +24,7 @@ import {
 } from "../core/orcaBridge";
 import { isValidCardId, OrcaCardStore } from "../core/orcaCardStore";
 import { findPtyHostBinary, TerminalManager } from "../core/terminal";
+import { isAbortError } from "../core/search";
 import {
   EMPTY_GIT_STATUS,
   FileConflictError,
@@ -1308,8 +1309,35 @@ export async function startCelestiteServer(
 
       if (pathname === "/api/fs/index" && method === "GET") {
         const scope = url.searchParams.get("scope") ?? undefined;
-        const files = await workspace.listAllFiles(scope);
-        sendJson(res, 200, files);
+        const includeHidden =
+          url.searchParams.get("includeHidden") === "1" ||
+          url.searchParams.get("includeHidden") === "true";
+        const respectGitignoreParam = url.searchParams.get("respectGitignore");
+        const respectGitignore =
+          respectGitignoreParam === "0" || respectGitignoreParam === "false"
+            ? false
+            : true;
+        const ac = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) ac.abort();
+        };
+        req.on("close", onClose);
+        try {
+          const files = await workspace.listAllFiles({
+            scope,
+            includeHidden,
+            respectGitignore,
+            signal: ac.signal,
+          });
+          if (!res.writableEnded) {
+            sendJson(res, 200, files);
+          }
+        } catch (err) {
+          if (isAbortError(err) || res.writableEnded) return;
+          throw err;
+        } finally {
+          req.off("close", onClose);
+        }
         return;
       }
 
@@ -1319,6 +1347,31 @@ export async function startCelestiteServer(
         const caseSensitive =
           url.searchParams.get("caseSensitive") === "1" ||
           url.searchParams.get("caseSensitive") === "true";
+        const wholeWord =
+          url.searchParams.get("wholeWord") === "1" ||
+          url.searchParams.get("wholeWord") === "true";
+        const regex =
+          url.searchParams.get("regex") === "1" ||
+          url.searchParams.get("regex") === "true";
+        const includeHidden =
+          url.searchParams.get("includeHidden") === "1" ||
+          url.searchParams.get("includeHidden") === "true";
+        const respectGitignoreParam = url.searchParams.get("respectGitignore");
+        const respectGitignore =
+          respectGitignoreParam === "0" || respectGitignoreParam === "false"
+            ? false
+            : true;
+        const includeGlobs = url.searchParams
+          .getAll("include")
+          .flatMap((v) => v.split(","))
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const excludeGlobs = url.searchParams
+          .getAll("exclude")
+          .flatMap((v) => v.split(","))
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const queryId = url.searchParams.get("queryId") ?? undefined;
         const maxResultsRaw = url.searchParams.get("maxResults");
         const maxMatchesRaw = url.searchParams.get("maxMatchesPerFile");
         const maxResults = maxResultsRaw
@@ -1327,15 +1380,40 @@ export async function startCelestiteServer(
         const maxMatchesPerFile = maxMatchesRaw
           ? Number.parseInt(maxMatchesRaw, 10)
           : undefined;
-        const result = await workspace.searchVault(q, {
-          scope,
-          caseSensitive,
-          ...(maxResults && Number.isFinite(maxResults) ? { maxResults } : {}),
-          ...(maxMatchesPerFile && Number.isFinite(maxMatchesPerFile)
-            ? { maxMatchesPerFile }
-            : {}),
-        });
-        sendJson(res, 200, result);
+
+        const ac = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) ac.abort();
+        };
+        req.on("close", onClose);
+        try {
+          const result = await workspace.searchVault(q, {
+            scope,
+            caseSensitive,
+            wholeWord,
+            regex,
+            includeHidden,
+            respectGitignore,
+            ...(includeGlobs.length > 0 ? { includeGlobs } : {}),
+            ...(excludeGlobs.length > 0 ? { excludeGlobs } : {}),
+            ...(queryId ? { queryId } : {}),
+            ...(maxResults && Number.isFinite(maxResults)
+              ? { maxResults }
+              : {}),
+            ...(maxMatchesPerFile && Number.isFinite(maxMatchesPerFile)
+              ? { maxMatchesPerFile }
+              : {}),
+            signal: ac.signal,
+          });
+          if (!res.writableEnded) {
+            sendJson(res, 200, result);
+          }
+        } catch (err) {
+          if (isAbortError(err) || res.writableEnded) return;
+          throw err;
+        } finally {
+          req.off("close", onClose);
+        }
         return;
       }
 

@@ -58,6 +58,7 @@ export interface MobileDocumentViewProps {
   pendingAnchor: string | null;
   targetLine: number | null;
   onConsumeAnchor: () => void;
+  onConsumeTargetLine?: () => void;
   onHeadingsChange: (headings: RenderedHeading[]) => void;
   onAvailableViewsChange?: (views: DiscoveredPackageView[]) => void;
   onSelectView?: (viewId: string) => void;
@@ -267,7 +268,9 @@ export function MobileDocumentView(props: MobileDocumentViewProps) {
               refreshTick={props.refreshTick}
               sourceText={props.sourceText}
               pendingAnchor={props.pendingAnchor}
+              targetLine={props.targetLine}
               onConsumeAnchor={props.onConsumeAnchor}
+              onConsumeTargetLine={props.onConsumeTargetLine}
               onHeadingsChange={props.onHeadingsChange}
               onNavigateLink={props.onNavigateLink}
               onAuthRequired={props.onAuthRequired}

@@ -224,9 +224,11 @@ describe("Mobile reader document classification, search, outline, and link resol
     ].join("\n");
     const res = renderMarkdownFallbackDocument(md, "notes/demo.md");
     expect(res.headings).toEqual([{ level: 1, id: "intro", text: "Intro" }]);
-    expect(res.html).toContain('<h1 id="intro">Intro</h1>');
+    expect(res.html).toContain(
+      '<h1 id="intro" data-notist-line="3" data-notist-line-end="3">Intro</h1>',
+    );
     expect(res.html).toContain("katex");
-    expect(res.html).toContain("<table>");
+    expect(res.html).toContain('<table data-notist-line="7"');
     expect(res.html).toContain('data-notist-href="OtherNote"');
     expect(res.html).not.toContain("title: Demo");
   });

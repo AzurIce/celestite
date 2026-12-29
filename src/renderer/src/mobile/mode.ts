@@ -12,6 +12,12 @@ import {
 } from "../editors/extensions";
 import { slugifyHeadingId } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
+import {
+  fuzzyFilterFilePaths,
+  type FuzzyFileMatch,
+} from "../search/searchModel";
+
+export { fuzzyFilterFilePaths, type FuzzyFileMatch };
 
 export type ShellMode = "reader" | "workbench";
 
@@ -28,13 +34,6 @@ export interface RecentReadEntry {
   path: string;
   name: string;
   visitedAt: number;
-}
-
-export interface FuzzyFileMatch {
-  path: string;
-  name: string;
-  dir: string;
-  score: number;
 }
 
 export type MobileDocumentKind =
@@ -333,91 +332,6 @@ export function renameRecentReadsByPrefix(
     });
   }
   return writeRecentReadsList(vaultKey, next);
-}
-
-/**
- * Fast, case-insensitive fuzzy file matcher for quick mobile file jumping.
- */
-export function fuzzyFilterFilePaths(
-  files: readonly string[],
-  rawQuery: string,
-  limit = 60,
-): FuzzyFileMatch[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) {
-    return files.slice(0, limit).map((path) => ({
-      path,
-      name: getFileBaseName(path),
-      dir: getParentDir(path),
-      score: 0,
-    }));
-  }
-
-  const tokens = q.split(/\s+/).filter(Boolean);
-  const matches: FuzzyFileMatch[] = [];
-
-  for (const path of files) {
-    const name = getFileBaseName(path);
-    const dir = getParentDir(path);
-    const lowerPath = path.toLowerCase();
-    const lowerName = name.toLowerCase();
-
-    let totalScore = 0;
-    let allMatched = true;
-
-    for (const token of tokens) {
-      let tokenScore = 0;
-      if (lowerName === token) {
-        tokenScore = 200;
-      } else if (lowerName.startsWith(token)) {
-        tokenScore = 150 - Math.min(30, lowerName.length - token.length);
-      } else {
-        const nameIdx = lowerName.indexOf(token);
-        if (nameIdx >= 0) {
-          tokenScore = 110 - Math.min(40, nameIdx);
-        } else {
-          const pathIdx = lowerPath.indexOf(token);
-          if (pathIdx >= 0) {
-            tokenScore = 70 - Math.min(30, pathIdx / 4);
-          } else {
-            // Subsequence check on path
-            let pi = 0;
-            let gaps = 0;
-            for (let ti = 0; ti < token.length; ti += 1) {
-              const found = lowerPath.indexOf(token[ti]!, pi);
-              if (found === -1) {
-                pi = -1;
-                break;
-              }
-              if (ti > 0 && found > pi) {
-                gaps += found - pi;
-              }
-              pi = found + 1;
-            }
-            if (pi === -1) {
-              allMatched = false;
-              break;
-            }
-            tokenScore = Math.max(10, 45 - Math.min(35, gaps));
-          }
-        }
-      }
-      totalScore += tokenScore;
-    }
-
-    if (allMatched) {
-      // Slight tie-breaker preference for shorter paths
-      matches.push({
-        path,
-        name,
-        dir,
-        score: totalScore - path.length * 0.01,
-      });
-    }
-  }
-
-  matches.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return matches.slice(0, limit);
 }
 
 /**

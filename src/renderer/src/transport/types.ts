@@ -1,6 +1,7 @@
 import type { TransportCapabilities } from "../../../shared/capabilities";
 import type {
   CelestiteApi,
+  ListAllFilesOptions,
   VaultSearchOptions,
   VaultSearchResult,
 } from "../../../shared/ipc";
@@ -49,10 +50,14 @@ export interface CelestiteTransport extends CelestiteApi {
   /** Current real-time connection state ("connected" for desktop-local) */
   readonly connectionState?: TransportConnectionState;
   getCapabilities: () => Promise<TransportCapabilities>;
-  listAllFiles: (scope?: string) => Promise<string[]>;
+  listAllFiles: (
+    scopeOrOptions?: string | ListAllFilesOptions,
+    signal?: AbortSignal,
+  ) => Promise<string[]>;
   searchVault: (
     query: string,
     options?: VaultSearchOptions,
+    signal?: AbortSignal,
   ) => Promise<VaultSearchResult>;
   refreshCapabilities?: () => Promise<TransportCapabilities>;
   /** Subscribe to reactive capability updates (e.g. after /api/capabilities or ws:hello). */

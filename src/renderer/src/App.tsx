@@ -17,6 +17,11 @@ import { getAssetHotReload } from "./store/assetHotReload";
 import { getOrcaController } from "./orca/controller";
 import { activeEditorSnapshot } from "./orca/editorSnapshot";
 import {
+  recordDesktopRecentFile,
+  requestVaultSearchFocus,
+  resetDesktopRecentFiles,
+} from "./search/desktopSearchState";
+import {
   createWorkspaceState,
   getDocPath,
   getParentFolder,
@@ -47,6 +52,7 @@ import {
 } from "./workbench/layout";
 import { createEditorResolver } from "./workbench/resolver";
 import { LspLogModal } from "./workbench/LspLogModal";
+import { QuickOpenModal } from "./workbench/QuickOpenModal";
 import { RemoteVaultModal } from "./workbench/RemoteVaultModal";
 import { SettingsModal, type SettingsSection } from "./workbench/SettingsModal";
 import { matchShortcutAction } from "./workbench/shortcuts";
@@ -132,6 +138,7 @@ export default function App() {
     createSignal<SettingsSection>("appearance");
   const [lspLogServerId, setLspLogServerId] = createSignal<string | null>(null);
   const [lspLogOpen, setLspLogOpen] = createSignal(false);
+  const [quickOpenOpen, setQuickOpenOpen] = createSignal(false);
   const [symbolPickerOpen, setSymbolPickerOpen] = createSignal(false);
   const [remoteVaults, setRemoteVaults] = createSignal<RemoteVaultProfile[]>(
     [],
@@ -314,6 +321,18 @@ export default function App() {
     (payload) => {
       if (!payload) return;
       void payload.t.setWatchedDirs?.(payload.dirs);
+    },
+  );
+
+  // Track recently focused files for Quick Open ordering
+  createEffect(
+    () => tabs.activeDocId(),
+    (docId) => {
+      if (!docId) return;
+      const doc = workspace.getDocument(docId);
+      if (doc && !doc.virtualUri) {
+        recordDesktopRecentFile(getDocPath(doc));
+      }
     },
   );
 
@@ -692,6 +711,7 @@ export default function App() {
         getAssetHotReload().resetWorkspace();
         getNotistClient().resetWorkspace();
         getLspClient().resetWorkspace();
+        resetDesktopRecentFiles();
         orca.setVaultRoot(switchedRoot);
         tabs.closeAllTabs();
         layout.restoreLayout(sessionState.layout);
@@ -736,6 +756,7 @@ export default function App() {
     );
     const unsubClosed = workspace.onWorkspaceClosed(() => {
       setSessionReady(false);
+      resetDesktopRecentFiles();
       getAssetHotReload().resetWorkspace();
       getNotistClient().resetWorkspace();
       getLspClient().resetWorkspace();
@@ -891,10 +912,43 @@ export default function App() {
           e.stopPropagation();
           tabs.cycleActiveTabEditor();
           break;
+        case "quickOpen":
+          if (!caps().search) break;
+          e.preventDefault();
+          e.stopPropagation();
+          if (workspace.rootPath()) {
+            setSymbolPickerOpen(false);
+            setQuickOpenOpen((open) => !open);
+          }
+          break;
+        case "searchInVault": {
+          if (!caps().search) break;
+          e.preventDefault();
+          e.stopPropagation();
+          if (workspace.rootPath()) {
+            setQuickOpenOpen(false);
+            setSymbolPickerOpen(false);
+            const snap = activeEditorSnapshot();
+            const firstSel = snap?.selections[0];
+            const rawSelText =
+              firstSel && !firstSel.isEmpty ? firstSel.text.trim() : "";
+            const singleLinePrefill =
+              rawSelText &&
+              !rawSelText.includes("\n") &&
+              !rawSelText.includes("\r") &&
+              rawSelText.length <= 200
+                ? rawSelText
+                : undefined;
+            layout.openView("search");
+            requestVaultSearchFocus(singleLinePrefill);
+          }
+          break;
+        }
         case "goToSymbol":
           e.preventDefault();
           e.stopPropagation();
           if (workspace.rootPath()) {
+            setQuickOpenOpen(false);
             setSymbolPickerOpen((open) => !open);
           }
           break;
@@ -1107,6 +1161,14 @@ export default function App() {
           initialServerId={lspLogServerId()}
           onOpenSettings={() => openSettings("lsp")}
           onClose={() => setLspLogOpen(false)}
+        />
+      </Show>
+
+      <Show when={quickOpenOpen()}>
+        <QuickOpenModal
+          workspace={workspace}
+          tabs={tabs}
+          onClose={() => setQuickOpenOpen(false)}
         />
       </Show>
 

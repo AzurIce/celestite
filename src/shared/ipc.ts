@@ -141,6 +141,7 @@ export const IPC_CHANNELS = {
   FS_LIST_DIR: "fs:list-dir",
   FS_LIST_ALL_FILES: "fs:list-all-files",
   FS_SEARCH_VAULT: "fs:search-vault",
+  FS_SEARCH_CANCEL: "fs:search-cancel",
   FS_STAT_FILE: "fs:stat-file",
   FS_READ_FILE: "fs:read-file",
   FS_SAVE_PASTED_IMAGE: "fs:save-pasted-image",
@@ -228,6 +229,8 @@ export type ShortcutActionId =
   | "toggleTerminal"
   | "toggleMinimap"
   | "switchEditorView"
+  | "quickOpen"
+  | "searchInVault"
   | "goToSymbol"
   | "askBot";
 
@@ -243,6 +246,8 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   toggleTerminal: "Ctrl+`",
   toggleMinimap: "",
   switchEditorView: "Mod+E",
+  quickOpen: "Mod+P",
+  searchInVault: "Mod+Shift+F",
   goToSymbol: "Mod+T",
   askBot: "Mod+Shift+L",
 };
@@ -450,17 +455,38 @@ export interface WriteFileOptions {
   expectedSha256?: string;
 }
 
+export interface ListAllFilesOptions {
+  /** Optional vault-relative subdirectory to restrict listing to */
+  scope?: string;
+  /** Include dotfiles other than blocked sensitive paths (defaults to false) */
+  includeHidden?: boolean;
+  /** Respect .gitignore / .ignore / .rgignore rules (defaults to true) */
+  respectGitignore?: boolean;
+}
+
 export interface VaultSearchOptions {
   /** Optional vault-relative subdirectory to restrict search to */
   scope?: string;
-  /** Case-sensitive literal match (defaults to false) */
+  /** Case-sensitive match (defaults to false) */
   caseSensitive?: boolean;
+  /** Match whole words only (defaults to false) */
+  wholeWord?: boolean;
+  /** Treat query as regular expression instead of literal text (defaults to false) */
+  regex?: boolean;
+  /** Include glob patterns (e.g. ["*.md", "notes/**"]) */
+  includeGlobs?: string[];
+  /** Exclude glob patterns (e.g. ["*.lock", "drafts/**"]) */
+  excludeGlobs?: string[];
   /** Maximum total matches returned (defaults to 200) */
   maxResults?: number;
   /** Maximum matches per file (defaults to 20) */
   maxMatchesPerFile?: number;
   /** Include dotfiles other than blocked sensitive paths (defaults to false) */
   includeHidden?: boolean;
+  /** Respect .gitignore / .ignore / .rgignore rules (defaults to true) */
+  respectGitignore?: boolean;
+  /** Optional logical stream ID so newer queries supersede older in-flight searches */
+  queryId?: string;
 }
 
 export interface VaultSearchMatch {
@@ -481,8 +507,11 @@ export interface VaultSearchMatch {
 export interface VaultSearchResult {
   query: string;
   matches: VaultSearchMatch[];
+  fileCount: number;
   truncated: boolean;
   engine: "rg" | "node";
+  elapsedMs?: number;
+  invalidRegex?: string;
 }
 
 export const MAX_EXTERNAL_MEMORY_FILE_BYTES = 50 * 1024 * 1024;
@@ -571,11 +600,14 @@ export interface CelestiteApi {
   onGitChanged: (listener: () => void) => () => void;
   setWatchedDirs: (relDirs: string[]) => Promise<void>;
   listDir: (relFolder: string) => Promise<WorkspaceEntry[]>;
-  listAllFiles?: (scope?: string) => Promise<string[]>;
+  listAllFiles?: (
+    scopeOrOptions?: string | ListAllFilesOptions,
+  ) => Promise<string[]>;
   searchVault?: (
     query: string,
     options?: VaultSearchOptions,
   ) => Promise<VaultSearchResult>;
+  cancelSearch?: (queryId: string) => Promise<void>;
   statFile: (relPath: string) => Promise<FileStatInfo>;
   readFile: (relPath: string) => Promise<string>;
   savePastedImage: (

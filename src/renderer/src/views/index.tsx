@@ -5,6 +5,7 @@ import {
   OutlineRailIcon,
   ProblemsRailIcon,
   ReferencesRailIcon,
+  SearchIcon,
 } from "../components/Icons";
 import { getLspClient } from "../lsp/client";
 import { getOrcaController } from "../orca/controller";
@@ -15,6 +16,7 @@ import { OrcaBotView } from "./OrcaBotView";
 import { OutlineView } from "./OutlineView";
 import { ProblemsView } from "./ProblemsView";
 import { ReferencesView } from "./ReferencesView";
+import { SearchView } from "./SearchView";
 
 /**
  * Central registry of workbench dock views.
@@ -29,6 +31,13 @@ export const WORKBENCH_VIEWS: readonly WorkbenchViewDefinition[] = [
     render: (ctx) => (
       <FileExplorerView workspace={ctx.workspace} tabs={ctx.tabs} />
     ),
+  },
+  {
+    id: "search",
+    title: "Search",
+    defaultSide: "left",
+    icon: () => <SearchIcon size={16} />,
+    render: (ctx) => <SearchView workspace={ctx.workspace} tabs={ctx.tabs} />,
   },
   {
     id: "problems",

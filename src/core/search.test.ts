@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../shared/ipc";
 import { LspManager } from "./lsp";
-import { listAllFilesInRoot, searchVaultInRoot } from "./search";
+import { isAbortError, listAllFilesInRoot, searchVaultInRoot } from "./search";
 import {
   ForbiddenPathError,
   handleWorkspaceAssetRequest,
@@ -144,6 +144,151 @@ describe("searchVaultInRoot & listAllFilesInRoot", () => {
 
     const scoped = await listAllFilesInRoot(vault, "notes");
     expect(scoped).toEqual(["notes/binary.dat", "notes/intro.not"]);
+  });
+
+  for (const mode of ["rg", "node"] as const) {
+    test.skipIf(mode === "rg" && !hasRipgrep)(
+      `supports wholeWord, regex, invalidRegex, include/exclude globs, .gitignore, and includeHidden (${mode})`,
+      async () => {
+        const vault = await createTempVault();
+        await mkdir(join(vault, ".notes"), { recursive: true });
+        await mkdir(join(vault, "ignored_dir"), { recursive: true });
+        await writeFile(
+          join(vault, ".gitignore"),
+          "ignored_dir/\n*.ignored.md\n",
+        );
+        await writeFile(
+          join(vault, "ignored_dir/skip.md"),
+          "NeedleWord inside ignored dir\n",
+        );
+        await writeFile(
+          join(vault, "notes/temp.ignored.md"),
+          "NeedleWord inside ignored file\n",
+        );
+        await writeFile(
+          join(vault, ".notes/hidden.md"),
+          "NeedleWord inside hidden note\n",
+        );
+        await writeFile(
+          join(vault, "notes/words.md"),
+          "cat category concat\nSpec 42 ready\n",
+        );
+
+        const baseOpts =
+          mode === "node"
+            ? { forceNodeFallback: true }
+            : { forceNodeFallback: false };
+
+        // 1. Respect .gitignore by default in both listAllFilesInRoot and searchVaultInRoot
+        const indexedDefault = await listAllFilesInRoot(vault, baseOpts);
+        expect(indexedDefault).not.toContain("ignored_dir/skip.md");
+        expect(indexedDefault).not.toContain("notes/temp.ignored.md");
+        expect(indexedDefault).not.toContain(".notes/hidden.md");
+
+        const indexedNoIgnore = await listAllFilesInRoot(vault, {
+          ...baseOpts,
+          respectGitignore: false,
+          includeHidden: true,
+        });
+        expect(indexedNoIgnore).toContain("ignored_dir/skip.md");
+        expect(indexedNoIgnore).toContain("notes/temp.ignored.md");
+        expect(indexedNoIgnore).toContain(".notes/hidden.md");
+        // Sensitive paths remain hard-blocked even with includeHidden + no-ignore
+        expect(indexedNoIgnore).not.toContain(".env");
+        expect(indexedNoIgnore).not.toContain(".git/HEAD");
+        expect(indexedNoIgnore).not.toContain("notes/.env.local");
+
+        // 2. Whole word
+        const whole = await searchVaultInRoot(vault, "cat", {
+          ...baseOpts,
+          wholeWord: true,
+        });
+        expect(whole.matches.length).toBe(1);
+        expect(whole.fileCount).toBe(1);
+        expect(whole.matches[0]?.path).toBe("notes/words.md");
+
+        // 3. Regex & invalidRegex
+        const rx = await searchVaultInRoot(vault, "Spec\\s+\\d+", {
+          ...baseOpts,
+          regex: true,
+        });
+        expect(rx.invalidRegex).toBeUndefined();
+        expect(rx.matches.length).toBe(1);
+        expect(rx.matches[0]?.path).toBe("notes/words.md");
+
+        const badRx = await searchVaultInRoot(vault, "[unclosed", {
+          ...baseOpts,
+          regex: true,
+        });
+        expect(typeof badRx.invalidRegex).toBe("string");
+        expect(badRx.invalidRegex!.length).toBeGreaterThan(0);
+        expect(badRx.matches).toEqual([]);
+
+        // 4. Include / exclude globs
+        const onlyNot = await searchVaultInRoot(vault, "celestite", {
+          ...baseOpts,
+          includeGlobs: ["*.not"],
+        });
+        expect(onlyNot.matches.length).toBeGreaterThan(0);
+        expect(onlyNot.matches.every((m) => m.path.endsWith(".not"))).toBe(
+          true,
+        );
+
+        const excludeProjects = await searchVaultInRoot(vault, "celestite", {
+          ...baseOpts,
+          excludeGlobs: ["projects/**"],
+        });
+        expect(
+          excludeProjects.matches.some((m) => m.path.startsWith("projects/")),
+        ).toBe(false);
+
+        // 5. includeHidden & respectGitignore in searchVaultInRoot
+        const hiddenSearch = await searchVaultInRoot(vault, "NeedleWord", {
+          ...baseOpts,
+          includeHidden: true,
+          respectGitignore: true,
+        });
+        expect(hiddenSearch.matches.map((m) => m.path)).toEqual([
+          ".notes/hidden.md",
+        ]);
+
+        const noIgnoreSearch = await searchVaultInRoot(vault, "NeedleWord", {
+          ...baseOpts,
+          includeHidden: false,
+          respectGitignore: false,
+        });
+        expect(noIgnoreSearch.matches.map((m) => m.path).sort()).toEqual([
+          "ignored_dir/skip.md",
+          "notes/temp.ignored.md",
+        ]);
+      },
+    );
+  }
+
+  test("honors AbortSignal cancellation and WorkspaceCore file index cache invalidation", async () => {
+    const vault = await createTempVault();
+    const ac = new AbortController();
+    ac.abort();
+    let caught: unknown;
+    try {
+      await searchVaultInRoot(vault, "celestite", { signal: ac.signal });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isAbortError(caught)).toBe(true);
+
+    const core = new WorkspaceCore({ readOnly: false, enableGit: false });
+    try {
+      await core.openWorkspace(vault);
+      const first = await core.listAllFiles();
+      expect(first).not.toContain("notes/fresh.md");
+
+      await core.createEmptyFile("notes/fresh.md");
+      const second = await core.listAllFiles();
+      expect(second).toContain("notes/fresh.md");
+    } finally {
+      core.dispose();
+    }
   });
 });
 
