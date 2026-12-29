@@ -250,6 +250,43 @@ export function CollapseAllIcon(props: IconProps) {
   );
 }
 
+export function ChevronsDownUpIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5 2.5 8 5.5 11 2.5" />
+      <path d="M3.25 8h9.5" />
+      <path d="M5 13.5 8 10.5 11 13.5" />
+    </svg>
+  );
+}
+
+export function ChevronsUpDownIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5 5.75 8 2.75 11 5.75" />
+      <path d="M5 10.25 8 13.25 11 10.25" />
+    </svg>
+  );
+}
+
 export function CloseIcon(props: IconProps) {
   return (
     <svg

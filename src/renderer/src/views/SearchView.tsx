@@ -15,8 +15,9 @@ import { renderFileTypeIcon } from "../components/FileIcons";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
   CloseIcon,
-  CollapseAllIcon,
   ResetIcon,
 } from "../components/Icons";
 import { vaultSearchFocusRequest } from "../search/desktopSearchState";
@@ -25,6 +26,7 @@ import {
   groupSearchMatchesByFile,
   isSearchAbortError,
   parseGlobInput,
+  trimSnippetForNarrowSidebar,
   type DirtyBufferEntry,
 } from "../search/searchModel";
 import {
@@ -315,9 +317,14 @@ export function SearchView(props: SearchViewProps) {
   };
 
   const renderSnippet = (m: VaultSearchMatch) => {
-    const text = m.lineText;
-    const start = Math.max(0, Math.min(text.length, m.matchStart));
-    const end = Math.max(start, Math.min(text.length, m.matchEnd));
+    const trimmed = trimSnippetForNarrowSidebar(
+      m.lineText,
+      m.matchStart,
+      m.matchEnd,
+    );
+    const text = trimmed.lineText;
+    const start = Math.max(0, Math.min(text.length, trimmed.matchStart));
+    const end = Math.max(start, Math.min(text.length, trimmed.matchEnd));
     if (start >= end) return <span>{text}</span>;
     return (
       <>
@@ -350,7 +357,12 @@ export function SearchView(props: SearchViewProps) {
             }
             onClick={toggleCollapseAll}
           >
-            <CollapseAllIcon size={13} />
+            <Show
+              when={allCollapsed()}
+              fallback={<ChevronsDownUpIcon size={14} />}
+            >
+              <ChevronsUpDownIcon size={14} />
+            </Show>
           </button>
         </Show>
         <button

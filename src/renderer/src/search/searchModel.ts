@@ -72,6 +72,95 @@ export function isSearchAbortError(err: unknown): boolean {
   return (err as { name?: unknown }).name === "AbortError";
 }
 
+export interface TrimmedSearchSnippet {
+  lineText: string;
+  matchStart: number;
+  matchEnd: number;
+}
+
+/**
+ * Trims leading indentation and excessive prefix before the matched span so
+ * highlighted `<mark>` hits remain fully visible in narrow (~220px) sidebars.
+ */
+export function trimSnippetForNarrowSidebar(
+  rawLineText: string,
+  rawMatchStart: number,
+  rawMatchEnd: number,
+  leadLimit = 12,
+  targetLead = 9,
+): TrimmedSearchSnippet {
+  const safeStart = Math.max(0, Math.min(rawLineText.length, rawMatchStart));
+  const safeEnd = Math.max(
+    safeStart,
+    Math.min(rawLineText.length, rawMatchEnd),
+  );
+
+  // Strip leading whitespace without cutting into the match itself
+  let indent = 0;
+  while (
+    indent < safeStart &&
+    (rawLineText[indent] === " " || rawLineText[indent] === "\t")
+  ) {
+    indent += 1;
+  }
+
+  const trimmed = rawLineText.slice(indent);
+  const matchStart = safeStart - indent;
+  const matchEnd = safeEnd - indent;
+
+  if (matchStart <= leadLimit) {
+    return { lineText: trimmed, matchStart, matchEnd };
+  }
+
+  const idealCut = Math.max(0, matchStart - targetLead);
+  const minCut = Math.max(0, matchStart - leadLimit);
+  const maxCut = Math.max(minCut, matchStart - 4);
+  let cut = idealCut;
+
+  // Prefer snapping right after a whitespace boundary near idealCut
+  let bestSpaceCut = -1;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (let i = minCut; i <= maxCut; i += 1) {
+    if (i > 0 && /\s/.test(trimmed[i - 1]!) && !/\s/.test(trimmed[i] ?? "")) {
+      const dist = Math.abs(i - idealCut);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestSpaceCut = i;
+      }
+    }
+  }
+  if (bestSpaceCut >= 0) {
+    cut = bestSpaceCut;
+  }
+
+  // Avoid splitting a UTF-16 surrogate pair
+  if (cut > 0 && cut < trimmed.length) {
+    const code = trimmed.charCodeAt(cut);
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      cut += 1;
+    }
+  }
+
+  if (cut <= 0) {
+    return { lineText: trimmed, matchStart, matchEnd };
+  }
+
+  const tail = trimmed.slice(cut);
+  if (tail.startsWith("…")) {
+    return {
+      lineText: tail,
+      matchStart: Math.max(0, matchStart - cut),
+      matchEnd: Math.max(0, matchEnd - cut),
+    };
+  }
+
+  return {
+    lineText: `…${tail}`,
+    matchStart: Math.max(0, matchStart - cut + 1),
+    matchEnd: Math.max(0, matchEnd - cut + 1),
+  };
+}
+
 /**
  * Parses comma-separated glob input strings (e.g. `"*.md, notes/**"`).
  */

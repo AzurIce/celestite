@@ -11,6 +11,7 @@ import {
   groupSearchMatchesByFile,
   parseGlobInput,
   parseQuickOpenQuery,
+  trimSnippetForNarrowSidebar,
 } from "./searchModel";
 
 describe("searchModel pure logic", () => {
@@ -154,6 +155,52 @@ describe("searchModel pure logic", () => {
       "*.md",
       "notes/**",
     ]);
+  });
+
+  test("trimSnippetForNarrowSidebar keeps matches visible by trimming long prefixes cleanly", () => {
+    // Short prefix (<= 12) stays intact while stripping leading indentation
+    const shortLine = "    - Ship CelestiteNeedle unified search";
+    const shortStart = shortLine.indexOf("CelestiteNeedle");
+    const shortRes = trimSnippetForNarrowSidebar(
+      shortLine,
+      shortStart,
+      shortStart + "CelestiteNeedle".length,
+    );
+    expect(shortRes.lineText).toBe("- Ship CelestiteNeedle unified search");
+    expect(
+      shortRes.lineText.slice(shortRes.matchStart, shortRes.matchEnd),
+    ).toBe("CelestiteNeedle");
+
+    // Long prefix (> 12) snaps at word boundary with leading ellipsis
+    const deepLine =
+      "LiveDirtySearchToken777 Here is the deep CelestiteNeedle anchor paragraph";
+    const deepStart = deepLine.indexOf("CelestiteNeedle");
+    const deepRes = trimSnippetForNarrowSidebar(
+      deepLine,
+      deepStart,
+      deepStart + "CelestiteNeedle".length,
+    );
+    expect(deepRes.lineText.startsWith("…")).toBe(true);
+    expect(deepRes.matchStart).toBeLessThanOrEqual(13);
+    expect(deepRes.lineText.slice(deepRes.matchStart, deepRes.matchEnd)).toBe(
+      "CelestiteNeedle",
+    );
+
+    // README-style sentence preserves clean word lead before match
+    const readmeLine =
+      "Welcome to the unified CelestiteNeedle vault search verification workspace.";
+    const readmeStart = readmeLine.indexOf("CelestiteNeedle");
+    const readmeRes = trimSnippetForNarrowSidebar(
+      readmeLine,
+      readmeStart,
+      readmeStart + "CelestiteNeedle".length,
+    );
+    expect(readmeRes.lineText).toBe(
+      "…unified CelestiteNeedle vault search verification workspace.",
+    );
+    expect(
+      readmeRes.lineText.slice(readmeRes.matchStart, readmeRes.matchEnd),
+    ).toBe("CelestiteNeedle");
   });
 });
 
