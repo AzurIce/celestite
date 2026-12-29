@@ -287,6 +287,49 @@ export function ChevronsUpDownIcon(props: IconProps) {
   );
 }
 
+export function ListTreeIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M2.5 3.5h11" />
+      <path d="M4.5 3.5v8.5h2.5" />
+      <path d="M4.5 8h2.5" />
+      <path d="M9 8h4.5" />
+      <path d="M9 12h4.5" />
+    </svg>
+  );
+}
+
+export function ListViewIcon(props: IconProps) {
+  return (
+    <svg
+      width={props.size ?? defaultSize}
+      height={props.size ?? defaultSize}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d="M5.5 4h8" />
+      <path d="M5.5 8h8" />
+      <path d="M5.5 12h8" />
+      <circle cx="3" cy="4" r="0.65" fill="currentColor" stroke="none" />
+      <circle cx="3" cy="8" r="0.65" fill="currentColor" stroke="none" />
+      <circle cx="3" cy="12" r="0.65" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function CloseIcon(props: IconProps) {
   return (
     <svg

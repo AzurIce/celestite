@@ -6,6 +6,9 @@ import {
   buildFuzzyHighlightSegments,
   buildMobileFileJumpSections,
   buildQuickOpenCandidates,
+  buildSearchResultTree,
+  collectSearchTreeCollapsibleKeys,
+  collectVisibleTreeMatches,
   findNotistElementForLine,
   fuzzyFilterFilePaths,
   groupSearchMatchesByFile,
@@ -201,6 +204,92 @@ describe("searchModel pure logic", () => {
     expect(
       readmeRes.lineText.slice(readmeRes.matchStart, readmeRes.matchEnd),
     ).toBe("CelestiteNeedle");
+  });
+
+  test("buildSearchResultTree handles root files, compact single-child chains, multi-branch splits, counts, and collapsible keys", () => {
+    const makeHit = (path: string, line: number) => ({
+      path,
+      line,
+      column: 1,
+      lineText: `hit at ${path}:${line}`,
+      matchStart: 0,
+      matchEnd: 3,
+    });
+
+    const groups = groupSearchMatchesByFile([
+      makeHit("README.md", 3),
+      makeHit("scopes/default/projects/icexiv/docs/spec.md", 10),
+      makeHit("scopes/default/projects/icexiv/docs/spec.md", 22),
+      makeHit("scopes/default/projects/icexiv/notes/daily.md", 5),
+      makeHit("notes/alpha.md", 2),
+      makeHit("notes/beta.md", 8),
+    ]);
+
+    const tree = buildSearchResultTree(groups);
+    // Folders sorted alphabetically first, then root-level files
+    expect(tree.map((n) => [n.kind, n.name])).toEqual([
+      ["folder", "notes"],
+      ["folder", "scopes/default/projects/icexiv"],
+      ["file", "README.md"],
+    ]);
+
+    const notesNode = tree[0]!;
+    expect(notesNode.kind).toBe("folder");
+    if (notesNode.kind === "folder") {
+      expect(notesNode.path).toBe("notes");
+      expect(notesNode.matchCount).toBe(2);
+      expect(notesNode.fileCount).toBe(2);
+      expect(notesNode.children.map((c) => c.name)).toEqual([
+        "alpha.md",
+        "beta.md",
+      ]);
+    }
+
+    // Compacted single-child chain splits cleanly at icexiv into docs/ and notes/
+    const icexivNode = tree[1]!;
+    expect(icexivNode.kind).toBe("folder");
+    if (icexivNode.kind === "folder") {
+      expect(icexivNode.path).toBe("scopes/default/projects/icexiv");
+      expect(icexivNode.name).toBe("scopes/default/projects/icexiv");
+      expect(icexivNode.matchCount).toBe(3);
+      expect(icexivNode.fileCount).toBe(2);
+      expect(icexivNode.children.map((c) => [c.kind, c.name])).toEqual([
+        ["folder", "docs"],
+        ["folder", "notes"],
+      ]);
+      const docsChild = icexivNode.children[0]!;
+      expect(docsChild.kind).toBe("folder");
+      if (docsChild.kind === "folder") {
+        expect(docsChild.matchCount).toBe(2);
+        expect(docsChild.fileCount).toBe(1);
+        expect(docsChild.children[0]?.kind).toBe("file");
+        expect(docsChild.children[0]?.name).toBe("spec.md");
+      }
+    }
+
+    // Collapsible keys include every folder and file in depth-first order
+    const keys = collectSearchTreeCollapsibleKeys(tree);
+    expect(keys).toEqual([
+      "folder:notes",
+      "file:notes/alpha.md",
+      "file:notes/beta.md",
+      "folder:scopes/default/projects/icexiv",
+      "folder:scopes/default/projects/icexiv/docs",
+      "file:scopes/default/projects/icexiv/docs/spec.md",
+      "folder:scopes/default/projects/icexiv/notes",
+      "file:scopes/default/projects/icexiv/notes/daily.md",
+      "file:README.md",
+    ]);
+
+    // Visible tree matches skip collapsed folders and files
+    const visible = collectVisibleTreeMatches(tree, {
+      "folder:scopes/default/projects/icexiv": true,
+      "file:notes/beta.md": true,
+    });
+    expect(visible.map((m) => `${m.path}:${m.line}`)).toEqual([
+      "notes/alpha.md:2",
+      "README.md:3",
+    ]);
   });
 });
 

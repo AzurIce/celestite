@@ -11,23 +11,34 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { renderFileTypeIcon } from "../components/FileIcons";
+import {
+  renderFileTypeIcon,
+  renderFolderTypeIcon,
+} from "../components/FileIcons";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   CloseIcon,
+  ListTreeIcon,
+  ListViewIcon,
   ResetIcon,
 } from "../components/Icons";
 import { vaultSearchFocusRequest } from "../search/desktopSearchState";
 import {
   applyDirtyBufferOverrides,
+  buildSearchResultTree,
+  collectSearchTreeCollapsibleKeys,
   groupSearchMatchesByFile,
   isSearchAbortError,
   parseGlobInput,
+  readSearchViewMode,
   trimSnippetForNarrowSidebar,
+  writeSearchViewMode,
   type DirtyBufferEntry,
+  type SearchResultTreeNode,
+  type SearchResultViewMode,
 } from "../search/searchModel";
 import {
   getDocPath,
@@ -49,6 +60,133 @@ const LARGE_RESULT_COLLAPSE_THRESHOLD = 500;
 const DEFAULT_EXPANDED_GROUPS_ON_LARGE = 20;
 const SEARCH_DEBOUNCE_MS = 180;
 const DESKTOP_QUERY_ID = "desktop-search-view";
+const DESKTOP_VIEW_MODE_KEY = "celestite.search.viewMode.v1";
+
+interface SearchTreeBranchProps {
+  nodes: readonly SearchResultTreeNode[];
+  depth: number;
+  collapsedMap: Readonly<Record<string, boolean>>;
+  onToggleCollapse: (key: string) => void;
+  onOpenMatch: (match: VaultSearchMatch) => void;
+  renderSnippet: (m: VaultSearchMatch, depth: number) => unknown;
+}
+
+function SearchTreeBranch(props: SearchTreeBranchProps) {
+  const effectiveDepth = () => Math.min(props.depth, 5);
+  const rowIndentPx = () => 6 + effectiveDepth() * 12;
+  const guideLeftPx = () => 11 + effectiveDepth() * 12;
+  const hitIndentPx = () => 18 + effectiveDepth() * 12;
+
+  return (
+    <For each={props.nodes}>
+      {(node) => {
+        if (node.kind === "folder") {
+          const collapsed = () => Boolean(props.collapsedMap[node.key]);
+          return (
+            <div class="search-tree-node">
+              <button
+                type="button"
+                class="side-group-header search-tree-folder-row"
+                style={{ "padding-left": `${rowIndentPx()}px` }}
+                aria-expanded={collapsed() ? "false" : "true"}
+                title={node.path}
+                onClick={() => props.onToggleCollapse(node.key)}
+              >
+                <span class="side-group-chevron">
+                  <Show
+                    when={collapsed()}
+                    fallback={<ChevronDownIcon size={11} />}
+                  >
+                    <ChevronRightIcon size={11} />
+                  </Show>
+                </span>
+                <span class="side-group-icon">
+                  {renderFolderTypeIcon(!collapsed())}
+                </span>
+                <span class="search-tree-folder-name">{node.name}</span>
+                <span class="side-group-count">{node.matchCount}</span>
+              </button>
+
+              <Show when={!collapsed()}>
+                <div class="search-tree-children">
+                  <span
+                    class="search-tree-guide"
+                    style={{ left: `${guideLeftPx()}px` }}
+                    aria-hidden="true"
+                  />
+                  <SearchTreeBranch
+                    nodes={node.children}
+                    depth={props.depth + 1}
+                    collapsedMap={props.collapsedMap}
+                    onToggleCollapse={props.onToggleCollapse}
+                    onOpenMatch={props.onOpenMatch}
+                    renderSnippet={props.renderSnippet}
+                  />
+                </div>
+              </Show>
+            </div>
+          );
+        }
+
+        const collapsed = () => Boolean(props.collapsedMap[node.key]);
+        return (
+          <div class="search-tree-node">
+            <button
+              type="button"
+              class="side-group-header search-tree-file-row"
+              style={{ "padding-left": `${rowIndentPx()}px` }}
+              aria-expanded={collapsed() ? "false" : "true"}
+              title={node.path}
+              onClick={() => props.onToggleCollapse(node.key)}
+            >
+              <span class="side-group-chevron">
+                <Show
+                  when={collapsed()}
+                  fallback={<ChevronDownIcon size={11} />}
+                >
+                  <ChevronRightIcon size={11} />
+                </Show>
+              </span>
+              <span class="side-group-icon">
+                {renderFileTypeIcon(node.name)}
+              </span>
+              <span class="side-group-name search-tree-file-name">
+                {node.name}
+              </span>
+              <span class="side-group-count">{node.group.matches.length}</span>
+            </button>
+
+            <Show when={!collapsed()}>
+              <div class="search-tree-children">
+                <span
+                  class="search-tree-guide"
+                  style={{ left: `${guideLeftPx()}px` }}
+                  aria-hidden="true"
+                />
+                <For each={node.group.matches}>
+                  {(match) => (
+                    <button
+                      type="button"
+                      class="ref-item search-hit-item search-tree-hit-item"
+                      style={{ "padding-left": `${hitIndentPx()}px` }}
+                      title={match.lineText}
+                      onClick={() => props.onOpenMatch(match)}
+                    >
+                      <span class="ref-item-line">:{match.line}</span>
+                      <span class="ref-item-snippet">
+                        {props.renderSnippet(match, props.depth) as never}
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        );
+      }}
+    </For>
+  );
+}
 
 export function SearchView(props: SearchViewProps) {
   let inputEl: HTMLInputElement | undefined;
@@ -72,7 +210,10 @@ export function SearchView(props: SearchViewProps) {
   );
   const [searching, setSearching] = createSignal(false);
   const [searchError, setSearchError] = createSignal<string | null>(null);
-  const [collapsedFiles, setCollapsedFiles] = createSignal<
+  const [viewMode, setViewMode] = createSignal<SearchResultViewMode>(
+    readSearchViewMode(DESKTOP_VIEW_MODE_KEY),
+  );
+  const [collapsedItems, setCollapsedItems] = createSignal<
     Record<string, boolean>
   >({});
 
@@ -143,12 +284,26 @@ export function SearchView(props: SearchViewProps) {
     return groupSearchMatchesByFile(res.matches);
   });
 
+  const treeNodes = createMemo(() => buildSearchResultTree(groups()));
+
+  const collapsibleKeys = createMemo(() =>
+    viewMode() === "tree"
+      ? collectSearchTreeCollapsibleKeys(treeNodes())
+      : groups().map((g) => `file:${g.path}`),
+  );
+
   const allCollapsed = createMemo(() => {
-    const list = groups();
-    if (list.length === 0) return false;
-    const map = collapsedFiles();
-    return list.every((g) => Boolean(map[g.path]));
+    const keys = collapsibleKeys();
+    if (keys.length === 0) return false;
+    const map = collapsedItems();
+    return keys.every((k) => Boolean(map[k]));
   });
+
+  const toggleViewMode = () => {
+    const next: SearchResultViewMode = viewMode() === "tree" ? "list" : "tree";
+    setViewMode(next);
+    writeSearchViewMode(DESKTOP_VIEW_MODE_KEY, next);
+  };
 
   const executeSearch = (rawQ: string, opts: VaultSearchOptions) => {
     if (activeAbort) {
@@ -185,11 +340,11 @@ export function SearchView(props: SearchViewProps) {
             i < nextGroups.length;
             i++
           ) {
-            nextCollapsed[nextGroups[i]!.path] = true;
+            nextCollapsed[`file:${nextGroups[i]!.path}`] = true;
           }
-          setCollapsedFiles(nextCollapsed);
+          setCollapsedItems(nextCollapsed);
         } else {
-          setCollapsedFiles({});
+          setCollapsedItems({});
         }
       })
       .catch((err) => {
@@ -209,7 +364,7 @@ export function SearchView(props: SearchViewProps) {
       setIncludeHiddenOverride(null);
       setRawResult(null);
       setSearchError(null);
-      setCollapsedFiles({});
+      setCollapsedItems({});
     },
     { defer: true },
   );
@@ -287,22 +442,22 @@ export function SearchView(props: SearchViewProps) {
     executeSearch(query(), currentSearchOptions());
   };
 
-  const toggleGroupCollapsed = (path: string) => {
-    setCollapsedFiles((prev) => ({
+  const toggleItemCollapsed = (key: string) => {
+    setCollapsedItems((prev) => ({
       ...prev,
-      [path]: !prev[path],
+      [key]: !prev[key],
     }));
   };
 
   const toggleCollapseAll = () => {
-    const list = groups();
-    if (list.length === 0) return;
+    const keys = collapsibleKeys();
+    if (keys.length === 0) return;
     if (allCollapsed()) {
-      setCollapsedFiles({});
+      setCollapsedItems({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const g of list) next[g.path] = true;
-      setCollapsedFiles(next);
+      for (const k of keys) next[k] = true;
+      setCollapsedItems(next);
     }
   };
 
@@ -316,11 +471,16 @@ export function SearchView(props: SearchViewProps) {
     });
   };
 
-  const renderSnippet = (m: VaultSearchMatch) => {
+  const renderSnippet = (m: VaultSearchMatch, depth = 0) => {
+    const clampedDepth = Math.min(Math.max(0, depth), 4);
+    const leadLimit = Math.max(5, 12 - clampedDepth * 2);
+    const targetLead = Math.max(4, 9 - clampedDepth * 2);
     const trimmed = trimSnippetForNarrowSidebar(
       m.lineText,
       m.matchStart,
       m.matchEnd,
+      leadLimit,
+      targetLead,
     );
     const text = trimmed.lineText;
     const start = Math.max(0, Math.min(text.length, trimmed.matchStart));
@@ -347,14 +507,30 @@ export function SearchView(props: SearchViewProps) {
   return (
     <div class="side-list-view search-view">
       <DockViewHeader title="Search">
+        <button
+          type="button"
+          class={{
+            "icon-btn": true,
+            "is-active": viewMode() === "tree",
+          }}
+          title={viewMode() === "tree" ? "View as List" : "View as Tree"}
+          aria-label={viewMode() === "tree" ? "View as List" : "View as Tree"}
+          aria-pressed={viewMode() === "tree" ? "true" : "false"}
+          onClick={toggleViewMode}
+        >
+          <Show
+            when={viewMode() === "tree"}
+            fallback={<ListTreeIcon size={14} />}
+          >
+            <ListViewIcon size={14} />
+          </Show>
+        </button>
         <Show when={groups().length > 0}>
           <button
             type="button"
             class="icon-btn"
-            title={allCollapsed() ? "Expand all files" : "Collapse all files"}
-            aria-label={
-              allCollapsed() ? "Expand all files" : "Collapse all files"
-            }
+            title={allCollapsed() ? "Expand all" : "Collapse all"}
+            aria-label={allCollapsed() ? "Expand all" : "Collapse all"}
             onClick={toggleCollapseAll}
           >
             <Show
@@ -636,61 +812,83 @@ export function SearchView(props: SearchViewProps) {
             </Show>
 
             <Show when={groups().length > 0}>
-              <For each={groups()}>
-                {(group) => {
-                  const collapsed = () => Boolean(collapsedFiles()[group.path]);
-                  return (
-                    <div class="side-group">
-                      <button
-                        type="button"
-                        class="side-group-header"
-                        aria-expanded={collapsed() ? "false" : "true"}
-                        title={group.path}
-                        onClick={() => toggleGroupCollapsed(group.path)}
-                      >
-                        <span class="side-group-chevron">
-                          <Show
-                            when={collapsed()}
-                            fallback={<ChevronDownIcon size={11} />}
+              <Show
+                when={viewMode() === "tree"}
+                fallback={
+                  <For each={groups()}>
+                    {(group) => {
+                      const fileKey = `file:${group.path}`;
+                      const collapsed = () =>
+                        Boolean(collapsedItems()[fileKey]);
+                      return (
+                        <div class="side-group">
+                          <button
+                            type="button"
+                            class="side-group-header"
+                            aria-expanded={collapsed() ? "false" : "true"}
+                            title={group.path}
+                            onClick={() => toggleItemCollapsed(fileKey)}
                           >
-                            <ChevronRightIcon size={11} />
-                          </Show>
-                        </span>
-                        <span class="side-group-icon">
-                          {renderFileTypeIcon(group.fileName)}
-                        </span>
-                        <span class="side-group-name">{group.fileName}</span>
-                        <Show when={group.dir}>
-                          <span class="side-group-dir">{group.dir}</span>
-                        </Show>
-                        <span class="side-group-count">
-                          {group.matches.length}
-                        </span>
-                      </button>
-
-                      <Show when={!collapsed()}>
-                        <div class="side-group-items">
-                          <For each={group.matches}>
-                            {(match) => (
-                              <button
-                                type="button"
-                                class="ref-item search-hit-item"
-                                title={match.lineText}
-                                onClick={() => openMatch(match)}
+                            <span class="side-group-chevron">
+                              <Show
+                                when={collapsed()}
+                                fallback={<ChevronDownIcon size={11} />}
                               >
-                                <span class="ref-item-line">:{match.line}</span>
-                                <span class="ref-item-snippet">
-                                  {renderSnippet(match)}
-                                </span>
-                              </button>
-                            )}
-                          </For>
+                                <ChevronRightIcon size={11} />
+                              </Show>
+                            </span>
+                            <span class="side-group-icon">
+                              {renderFileTypeIcon(group.fileName)}
+                            </span>
+                            <span class="side-group-name">
+                              {group.fileName}
+                            </span>
+                            <Show when={group.dir}>
+                              <span class="side-group-dir">{group.dir}</span>
+                            </Show>
+                            <span class="side-group-count">
+                              {group.matches.length}
+                            </span>
+                          </button>
+
+                          <Show when={!collapsed()}>
+                            <div class="side-group-items">
+                              <For each={group.matches}>
+                                {(match) => (
+                                  <button
+                                    type="button"
+                                    class="ref-item search-hit-item"
+                                    title={match.lineText}
+                                    onClick={() => openMatch(match)}
+                                  >
+                                    <span class="ref-item-line">
+                                      :{match.line}
+                                    </span>
+                                    <span class="ref-item-snippet">
+                                      {renderSnippet(match, 0)}
+                                    </span>
+                                  </button>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
                         </div>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
+                      );
+                    }}
+                  </For>
+                }
+              >
+                <div class="search-tree-root" role="tree">
+                  <SearchTreeBranch
+                    nodes={treeNodes()}
+                    depth={0}
+                    collapsedMap={collapsedItems()}
+                    onToggleCollapse={toggleItemCollapsed}
+                    onOpenMatch={openMatch}
+                    renderSnippet={renderSnippet}
+                  />
+                </div>
+              </Show>
             </Show>
           </Show>
         </Show>

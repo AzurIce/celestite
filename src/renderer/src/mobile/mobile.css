@@ -1126,14 +1126,14 @@
 
 .mobile-scope-toggle {
   height: 28px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-canvas);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
-  max-width: 118px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1281,6 +1281,73 @@
 .mobile-search-group-items {
   display: flex;
   flex-direction: column;
+}
+
+.mobile-search-tree-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.mobile-search-tree-node {
+  min-width: 0;
+  width: 100%;
+}
+
+.mobile-search-tree-children {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+}
+
+.mobile-search-tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.mobile-search-tree-folder-row,
+.mobile-search-tree-file-row {
+  border-bottom: 1px solid var(--border-subtle);
+  padding-right: 12px;
+  box-sizing: border-box;
+}
+
+.mobile-search-tree-file-row {
+  background: var(--bg-canvas);
+}
+
+.mobile-search-tree-folder-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-search-tree-file-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-search-tree-hit-row {
+  box-sizing: border-box;
+  border-top: none;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .mobile-search-file-info {

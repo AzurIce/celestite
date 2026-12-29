@@ -903,3 +903,219 @@ export function findNotistElementForLine(
 
   return bestContaining?.el ?? bestNearest?.el ?? null;
 }
+
+export type SearchResultViewMode = "list" | "tree";
+
+export interface SearchResultTreeFolderNode {
+  kind: "folder";
+  /** Stable collapse key (`folder:<path>`) */
+  key: string;
+  /** Full vault-relative POSIX folder path */
+  path: string;
+  /** Compacted relative folder segment label (e.g. `scopes/default/projects`) */
+  name: string;
+  /** Total match count in this folder subtree */
+  matchCount: number;
+  /** Total matched file count in this folder subtree */
+  fileCount: number;
+  children: SearchResultTreeNode[];
+}
+
+export interface SearchResultTreeFileNode {
+  kind: "file";
+  /** Stable collapse key (`file:<path>`) */
+  key: string;
+  /** Full vault-relative POSIX file path */
+  path: string;
+  /** Basename of the file */
+  name: string;
+  group: SearchFileGroup;
+}
+
+export type SearchResultTreeNode =
+  SearchResultTreeFolderNode | SearchResultTreeFileNode;
+
+interface RawSearchFolder {
+  name: string;
+  path: string;
+  folders: Map<string, RawSearchFolder>;
+  files: SearchFileGroup[];
+}
+
+function buildCompactFolderNode(
+  raw: RawSearchFolder,
+): SearchResultTreeFolderNode {
+  let cur = raw;
+  let label = raw.name;
+
+  // VS Code-style Compact Folders: collapse single-child directory chains
+  // that contain no direct files (e.g. `a` -> `b` -> `c` becomes `a/b/c`).
+  while (cur.files.length === 0 && cur.folders.size === 1) {
+    const onlyChild = cur.folders.values().next().value!;
+    label = `${label}/${onlyChild.name}`;
+    cur = onlyChild;
+  }
+
+  const childFolders = Array.from(cur.folders.values())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(buildCompactFolderNode);
+
+  const childFiles: SearchResultTreeFileNode[] = [...cur.files]
+    .sort((a, b) => a.fileName.localeCompare(b.fileName))
+    .map((group) => ({
+      kind: "file",
+      key: `file:${group.path}`,
+      path: group.path,
+      name: group.fileName,
+      group,
+    }));
+
+  const children: SearchResultTreeNode[] = [...childFolders, ...childFiles];
+
+  let matchCount = 0;
+  let fileCount = 0;
+  for (const folder of childFolders) {
+    matchCount += folder.matchCount;
+    fileCount += folder.fileCount;
+  }
+  for (const file of childFiles) {
+    matchCount += file.group.matches.length;
+    fileCount += 1;
+  }
+
+  return {
+    kind: "folder",
+    key: `folder:${cur.path}`,
+    path: cur.path,
+    name: label,
+    matchCount,
+    fileCount,
+    children,
+  };
+}
+
+/**
+ * Builds a directory tree from file-grouped search results with VS Code-style
+ * Compact Folders (single-child directory chains without direct files merge
+ * into one `a/b/c` folder node). Root-level files stay at the top level.
+ */
+export function buildSearchResultTree(
+  groups: readonly SearchFileGroup[],
+): SearchResultTreeNode[] {
+  if (groups.length === 0) return [];
+
+  const root: RawSearchFolder = {
+    name: "",
+    path: "",
+    folders: new Map(),
+    files: [],
+  };
+
+  for (const group of groups) {
+    if (!group.dir) {
+      root.files.push(group);
+      continue;
+    }
+    const segments = group.dir.split("/").filter(Boolean);
+    let cur = root;
+    let curPath = "";
+    for (const seg of segments) {
+      curPath = curPath ? `${curPath}/${seg}` : seg;
+      let next = cur.folders.get(seg);
+      if (!next) {
+        next = {
+          name: seg,
+          path: curPath,
+          folders: new Map(),
+          files: [],
+        };
+        cur.folders.set(seg, next);
+      }
+      cur = next;
+    }
+    cur.files.push(group);
+  }
+
+  const topFolders = Array.from(root.folders.values())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(buildCompactFolderNode);
+
+  const topFiles: SearchResultTreeFileNode[] = [...root.files]
+    .sort((a, b) => a.fileName.localeCompare(b.fileName))
+    .map((group) => ({
+      kind: "file",
+      key: `file:${group.path}`,
+      path: group.path,
+      name: group.fileName,
+      group,
+    }));
+
+  return [...topFolders, ...topFiles];
+}
+
+/**
+ * Collects all collapsible folder & file keys from a search result tree
+ * (used by Collapse All / Expand All controls).
+ */
+export function collectSearchTreeCollapsibleKeys(
+  nodes: readonly SearchResultTreeNode[],
+): string[] {
+  const keys: string[] = [];
+  const visit = (list: readonly SearchResultTreeNode[]) => {
+    for (const node of list) {
+      keys.push(node.key);
+      if (node.kind === "folder") {
+        visit(node.children);
+      }
+    }
+  };
+  visit(nodes);
+  return keys;
+}
+
+/**
+ * Flattens currently visible (uncollapsed) search matches in rendered tree order
+ * (used for keyboard navigation in tree mode).
+ */
+export function collectVisibleTreeMatches(
+  nodes: readonly SearchResultTreeNode[],
+  collapsed: Readonly<Record<string, boolean>>,
+): VaultSearchMatch[] {
+  const out: VaultSearchMatch[] = [];
+  const visit = (list: readonly SearchResultTreeNode[]) => {
+    for (const node of list) {
+      if (collapsed[node.key]) continue;
+      if (node.kind === "folder") {
+        visit(node.children);
+      } else {
+        for (const m of node.group.matches) {
+          out.push(m);
+        }
+      }
+    }
+  };
+  visit(nodes);
+  return out;
+}
+
+export function readSearchViewMode(storageKey: string): SearchResultViewMode {
+  if (typeof localStorage === "undefined") return "list";
+  try {
+    const raw = localStorage.getItem(storageKey);
+    return raw === "tree" ? "tree" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+export function writeSearchViewMode(
+  storageKey: string,
+  mode: SearchResultViewMode,
+): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(storageKey, mode);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
