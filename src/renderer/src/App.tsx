@@ -102,12 +102,29 @@ export default function App() {
     },
   );
 
+  const resolveFreshEditorSnapshot = (
+    snapshotOverride?: ActiveEditorSnapshot | null,
+  ): ActiveEditorSnapshot | null => {
+    const raw = snapshotOverride ?? activeEditorSnapshot();
+    if (!raw || !raw.docId) return raw;
+    const doc = workspace.getDocument(raw.docId);
+    if (!doc) return raw;
+    const liveDirty = isDocDirty(doc);
+    const liveRelPath = getDocPath(doc);
+    if (raw.dirty === liveDirty && raw.relPath === liveRelPath) return raw;
+    return {
+      ...raw,
+      relPath: liveRelPath,
+      dirty: liveDirty,
+    };
+  };
+
   const openOrcaWithContext = (
     snapshotOverride?: ActiveEditorSnapshot | null,
   ) => {
     layout.openView("orca");
     const root = workspace.rootPath();
-    let snap = snapshotOverride ?? activeEditorSnapshot();
+    let snap = resolveFreshEditorSnapshot(snapshotOverride);
     if (!snap) {
       const doc = tabs.activeDoc();
       if (doc) {
@@ -641,7 +658,7 @@ export default function App() {
               vaultRoot: workspace.rootPath(),
               activeScope: workspace.activeScopePath(),
               activePaneId: tabs.activePaneId(),
-              activeEditor: activeEditorSnapshot(),
+              activeEditor: resolveFreshEditorSnapshot(),
               openTabs,
               activeOrcaSessionId: orca.activeSessionId(),
               activeOrcaTurnIndex: orca.currentTurnIndex(),

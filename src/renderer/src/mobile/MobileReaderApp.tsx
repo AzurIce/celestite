@@ -882,6 +882,24 @@ export default function MobileReaderApp() {
     },
   );
 
+  // Keep Orca context chips (auto-synced and pinned) in sync with mobile editor dirty state
+  createEffect(
+    () => ({
+      enabled: orcaEnabled(),
+      path: currentPath(),
+      isEditing: editing(),
+      dirty: editingDirty(),
+    }),
+    ({ enabled, path, isEditing, dirty }) => {
+      if (!enabled) return;
+      const dirtyPaths = new Set<string>();
+      if (isEditing && dirty && path) {
+        dirtyPaths.add(path);
+      }
+      orcaController.syncDirtyPaths(dirtyPaths);
+    },
+  );
+
   // Mode B: collect selectable blocks, apply highlight classes, and capture tap hits cleanly
   createEffect(
     () => ({

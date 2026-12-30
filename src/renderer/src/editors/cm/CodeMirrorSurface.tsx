@@ -14,6 +14,7 @@ import {
 import {
   buildActiveEditorSnapshot,
   clearActiveEditorSnapshotIfDoc,
+  syncActiveEditorSnapshotMeta,
   updateActiveEditorSnapshot,
   type EditorSnapshotMeta,
 } from "../../orca/editorSnapshot";
@@ -440,6 +441,28 @@ export function CodeMirrorSurface(props: CodeMirrorSurfaceProps) {
     (nextContent) => {
       if (!view || view.composing) return;
       applyExternalContent(nextContent, { force: true });
+    },
+  );
+
+  // Keep activeEditorSnapshot metadata (dirty, relPath, virtualUri, readOnly, language)
+  // in sync when document state changes outside CodeMirror transactions (e.g. Ctrl+S,
+  // auto-save, external disk reconcile, rename).
+  createEffect(
+    () => {
+      const meta = props.snapshotMeta?.();
+      if (!meta) return null;
+      return {
+        docId: props.docId,
+        relPath: meta.relPath,
+        virtualUri: meta.virtualUri ?? null,
+        language: meta.language,
+        dirty: meta.dirty,
+        readOnly: meta.readOnly,
+      };
+    },
+    (meta) => {
+      if (!meta) return;
+      syncActiveEditorSnapshotMeta(meta);
     },
   );
 

@@ -36,6 +36,7 @@ import {
   isSameFileContextFingerprint,
   parseUserMessagePayload,
   resolvePushContextForSend,
+  withChipDirtyState,
   type DiagnosticsSnapshotForChip,
   type FileContextChip,
   type OrcaContextChip,
@@ -2113,6 +2114,62 @@ export function createOrcaController(
   ): Promise<OrcaSessionRecord | null> =>
     createAndPinSession(selectedBot(), title);
 
+  const isSameContextChip = (
+    a: OrcaContextChip,
+    b: OrcaContextChip,
+  ): boolean => {
+    if (a === b) return true;
+    if (a.kind !== b.kind || a.id !== b.id || a.label !== b.label) return false;
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return false;
+    if (a.kind === "diagnostics" && b.kind === "diagnostics") {
+      return (
+        a.errors === b.errors &&
+        a.warnings === b.warnings &&
+        a.nearestSummary === b.nearestSummary
+      );
+    }
+    if (a.kind === "file" && b.kind === "file") {
+      return (
+        a.relPath === b.relPath &&
+        (a.virtualUri ?? null) === (b.virtualUri ?? null) &&
+        a.language === b.language &&
+        a.dirty === b.dirty &&
+        a.cursorLine === b.cursorLine &&
+        a.cursorColumn === b.cursorColumn &&
+        Boolean(a.autoSynced) === Boolean(b.autoSynced)
+      );
+    }
+    if (a.kind === "selection" && b.kind === "selection") {
+      return (
+        a.relPath === b.relPath &&
+        (a.virtualUri ?? null) === (b.virtualUri ?? null) &&
+        a.language === b.language &&
+        a.dirty === b.dirty &&
+        a.startLine === b.startLine &&
+        a.endLine === b.endLine &&
+        a.cursorLine === b.cursorLine &&
+        a.cursorColumn === b.cursorColumn &&
+        a.text === b.text &&
+        a.charCount === b.charCount &&
+        Boolean(a.autoSynced) === Boolean(b.autoSynced) &&
+        a.selectionSignature === b.selectionSignature
+      );
+    }
+    return false;
+  };
+
+  const areContextChipsEqual = (
+    a: readonly OrcaContextChip[],
+    b: readonly OrcaContextChip[],
+  ): boolean => {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!isSameContextChip(a[i]!, b[i]!)) return false;
+    }
+    return true;
+  };
+
   const syncFromActiveEditor = (snapshot: ActiveEditorSnapshot | null) => {
     lastEditorSnapshot = snapshot;
     const selSig = computeSelectionSignature(snapshot);
@@ -2125,26 +2182,36 @@ export function createOrcaController(
       dismissedAutoSelectionSig = null;
     }
 
+    const snapshotTarget = snapshot
+      ? snapshot.virtualUri || snapshot.relPath
+      : null;
+
     setChips((prev) => {
-      const kept = prev.filter(
-        (chip) => !(chip.kind !== "diagnostics" && chip.autoSynced),
-      );
+      const kept = prev
+        .filter((chip) => !(chip.kind !== "diagnostics" && chip.autoSynced))
+        .map((chip) => {
+          if (chip.kind === "diagnostics" || !snapshot || !snapshotTarget) {
+            return chip;
+          }
+          const chipTarget = chip.virtualUri || chip.relPath;
+          if (chipTarget !== snapshotTarget) return chip;
+          return withChipDirtyState(chip, snapshot.dirty);
+        });
       const hasPinnedOrExplicitSelection = kept.some(
         (c) => c.kind === "selection",
       );
       const hasPinnedOrExplicitFile = kept.some((c) => c.kind === "file");
 
+      let nextChips: OrcaContextChip[] = kept;
+
       if (selSig && selSig !== dismissedAutoSelectionSig) {
         if (!hasPinnedOrExplicitSelection) {
           const autoSel = createAutoSelectionChipFromEditor(snapshot);
           if (autoSel) {
-            return [...kept, autoSel];
+            nextChips = [...kept, autoSel];
           }
         }
-        return kept;
-      }
-
-      if (
+      } else if (
         followActiveFile() &&
         snapshot?.relPath &&
         !hasPinnedOrExplicitSelection &&
@@ -2152,11 +2219,39 @@ export function createOrcaController(
       ) {
         const autoFile = createAutoFileChipFromEditor(snapshot);
         if (autoFile) {
-          return [...kept, autoFile];
+          nextChips = [...kept, autoFile];
         }
       }
 
-      return kept;
+      return areContextChipsEqual(prev, nextChips) ? prev : nextChips;
+    });
+  };
+
+  const syncDirtyPaths = (dirtyPaths: ReadonlySet<string>) => {
+    if (lastEditorSnapshot && lastEditorSnapshot.relPath) {
+      const nextDirty =
+        !lastEditorSnapshot.virtualUri &&
+        dirtyPaths.has(lastEditorSnapshot.relPath);
+      if (lastEditorSnapshot.dirty !== nextDirty) {
+        lastEditorSnapshot = {
+          ...lastEditorSnapshot,
+          dirty: nextDirty,
+        };
+      }
+    }
+
+    setChips((prev) => {
+      let changed = false;
+      const next = prev.map((chip) => {
+        if (chip.kind === "diagnostics") return chip;
+        const nextDirty = !chip.virtualUri && dirtyPaths.has(chip.relPath);
+        const updated = withChipDirtyState(chip, nextDirty);
+        if (updated !== chip) {
+          changed = true;
+        }
+        return updated;
+      });
+      return changed ? next : prev;
     });
   };
 
@@ -2675,6 +2770,7 @@ export function createOrcaController(
     unregisterMcpBridge,
     attachFromEditor,
     syncFromActiveEditor,
+    syncDirtyPaths,
     togglePinChip,
     removeChip,
     clearChips,

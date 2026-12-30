@@ -19,6 +19,7 @@ import {
   splitPushContextPrefix,
   stripProtocolFromPreview,
   truncateSelectionText,
+  withChipDirtyState,
 } from "./contextBuilder";
 import {
   areToolActivitiesEqual,
@@ -41,6 +42,7 @@ import {
   buildActiveEditorSnapshot,
   clearActiveEditorSnapshotIfDoc,
   extractSelectionRanges,
+  syncActiveEditorSnapshotMeta,
   updateActiveEditorSnapshot,
 } from "./editorSnapshot";
 import { parseMarkdownBlocks } from "./markdown";
@@ -2268,6 +2270,259 @@ describe("Keep-alive OrcaController", () => {
     expect(ctrl.connectionState()).toBe("ready");
     expect(ctrl.activeSessionId()).toBe("sess-reconnected");
     expect(ctrl.messages()[0]?.text).toBe("Back online");
+
+    ctrl.dispose();
+  });
+
+  test("context chip dirty state syncs immediately on edit -> unsaved -> save -> clean for auto-synced and pinned chips", async () => {
+    const sentTexts: string[] = [];
+    const mockApi: OrcaBridgeApi = {
+      getStatus: async () => ({
+        available: true,
+        running: true,
+        cliCommand: "orca-ide",
+        bots: [{ name: "Life", agent: "antigravity" }],
+        defaultBot: "Life",
+      }),
+      resolveBot: async (botName) => ({
+        botName,
+        agent: "antigravity",
+        workspace: "folder:life-1",
+        mcpRegistered: true,
+        mcpMatchesCurrentBridge: true,
+      }),
+      listSessions: async () => [
+        {
+          sessionId: "sess-dirty-sync",
+          botName: "Life",
+          vaultRoot: "/vault",
+          title: "Dirty Sync",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      createSession: async () => {
+        throw new Error("unused");
+      },
+      deleteLocalSession: async () => {},
+      readSession: async (sessionId) => ({
+        sessionId,
+        state: "idle",
+        messages: [],
+        activeTools: [],
+        limited: false,
+      }),
+      sendMessage: async (sessionId, text) => {
+        sentTexts.push(text);
+        return { sessionId, requestId: "req-1", state: "working" };
+      },
+      openInOrca: async () => {},
+      registerMcpBridge: async () => ({
+        ok: true,
+        registered: true,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      unregisterMcpBridge: async () => ({
+        ok: true,
+        registered: false,
+        toolName: "celestite",
+        command: "bun bridge.mjs",
+      }),
+      onTurnUpdate: () => () => {},
+    };
+
+    // 1. syncActiveEditorSnapshotMeta updates dirty/relPath in place without losing cursor/selection
+    const state = EditorState.create({
+      doc: "# Roadmap\n\n- item 1\n- item 2",
+      selection: EditorSelection.single(11, 19),
+    });
+    const initialSnap = buildActiveEditorSnapshot(state, {
+      docId: "doc-roadmap",
+      relPath: "Roadmap.md",
+      language: "markdown",
+      dirty: true,
+      readOnly: false,
+    });
+    updateActiveEditorSnapshot(initialSnap);
+    expect(activeEditorSnapshot()?.dirty).toBe(true);
+
+    // Other docId does not clobber active snapshot
+    syncActiveEditorSnapshotMeta({
+      docId: "doc-other",
+      relPath: "Other.md",
+      language: "markdown",
+      dirty: false,
+      readOnly: false,
+    });
+    expect(activeEditorSnapshot()?.docId).toBe("doc-roadmap");
+    expect(activeEditorSnapshot()?.dirty).toBe(true);
+
+    // Matching docId clears dirty on save while preserving cursor & selection
+    syncActiveEditorSnapshotMeta({
+      docId: "doc-roadmap",
+      relPath: "Roadmap.md",
+      language: "markdown",
+      dirty: false,
+      readOnly: false,
+    });
+    const syncedSnap = activeEditorSnapshot();
+    expect(syncedSnap?.dirty).toBe(false);
+    expect(syncedSnap?.selections[0]?.text).toBe("- item 1");
+    expect(syncedSnap?.cursor).toEqual(initialSnap.cursor);
+
+    // No-op metadata call preserves exact snapshot reference
+    syncActiveEditorSnapshotMeta({
+      docId: "doc-roadmap",
+      relPath: "Roadmap.md",
+      language: "markdown",
+      dirty: false,
+      readOnly: false,
+    });
+    expect(activeEditorSnapshot()).toBe(syncedSnap);
+    clearActiveEditorSnapshotIfDoc("doc-roadmap");
+
+    // 2. withChipDirtyState preserves reference when unchanged and toggles suffix cleanly
+    const cleanChip = {
+      id: "auto-file:Roadmap.md",
+      kind: "file" as const,
+      label: "Roadmap.md",
+      relPath: "Roadmap.md",
+      language: "markdown",
+      dirty: false,
+      autoSynced: true,
+    };
+    expect(withChipDirtyState(cleanChip, false)).toBe(cleanChip);
+    const dirtyChip = withChipDirtyState(cleanChip, true);
+    expect(dirtyChip.dirty).toBe(true);
+    expect(dirtyChip.label).toBe("Roadmap.md · unsaved");
+    expect(withChipDirtyState(dirtyChip, false)).toEqual(cleanChip);
+
+    // 3. Auto-synced file chip: clean -> edit dirty -> save clean -> immediately clears unsaved
+    const ctrl = createOrcaController({ api: () => mockApi });
+    ctrl.setVaultRoot("/vault");
+    await ctrl.refreshStatus();
+
+    const baseRoadmapSnap = {
+      docId: "doc-roadmap",
+      relPath: "Roadmap.md",
+      language: "markdown",
+      dirty: false,
+      readOnly: false,
+      cursor: { line: 1, column: 1 },
+      selections: [],
+      totalLines: 4,
+      updatedAt: 1,
+    };
+    ctrl.syncFromActiveEditor(baseRoadmapSnap);
+    expect(ctrl.chips()).toHaveLength(1);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md");
+    expect(ctrl.chips()[0]?.kind === "file" && ctrl.chips()[0]?.dirty).toBe(
+      false,
+    );
+
+    // Edit makes Roadmap.md dirty
+    ctrl.syncDirtyPaths(new Set(["Roadmap.md"]));
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md · unsaved");
+    expect(ctrl.chips()[0]?.kind === "file" && ctrl.chips()[0]?.dirty).toBe(
+      true,
+    );
+
+    // Redundant syncDirtyPaths with unchanged dirty set does not replace chips array
+    const chipsRefWhileDirty = ctrl.chips();
+    ctrl.syncDirtyPaths(new Set(["Roadmap.md"]));
+    expect(ctrl.chips()).toBe(chipsRefWhileDirty);
+
+    // Save clears Roadmap.md dirty immediately
+    ctrl.syncDirtyPaths(new Set());
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md");
+    expect(ctrl.chips()[0]?.kind === "file" && ctrl.chips()[0]?.dirty).toBe(
+      false,
+    );
+
+    // Re-enabling Follow file after removing auto chip and saving never resurrects stale unsaved
+    ctrl.syncDirtyPaths(new Set(["Roadmap.md"]));
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md · unsaved");
+    ctrl.removeChip(ctrl.chips()[0]!.id);
+    expect(ctrl.followActiveFile()).toBe(false);
+    ctrl.syncDirtyPaths(new Set());
+    ctrl.setFollowActiveFile(true);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md");
+    expect(ctrl.chips()[0]?.kind === "file" && ctrl.chips()[0]?.dirty).toBe(
+      false,
+    );
+
+    // 4. Pinned file chip: edit dirty -> pin -> save clean (both active & background tab)
+    ctrl.syncDirtyPaths(new Set(["Roadmap.md"]));
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md · unsaved");
+    const roadmapChipId = ctrl.chips()[0]!.id;
+    ctrl.togglePinChip(roadmapChipId);
+    expect(ctrl.chips()[0]?.pinned).toBe(true);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md · unsaved");
+
+    // Save while Roadmap.md is active via syncFromActiveEditor also updates pinned chip
+    ctrl.syncFromActiveEditor({ ...baseRoadmapSnap, dirty: false });
+    expect(ctrl.chips()[0]?.pinned).toBe(true);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md");
+    expect(ctrl.chips()[0]?.kind === "file" && ctrl.chips()[0]?.dirty).toBe(
+      false,
+    );
+
+    // Edit Roadmap.md again -> switch active tab to Other.md -> save Roadmap.md in background
+    ctrl.syncDirtyPaths(new Set(["Roadmap.md"]));
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md · unsaved");
+    ctrl.syncFromActiveEditor({
+      docId: "doc-other",
+      relPath: "Other.md",
+      language: "markdown",
+      dirty: false,
+      readOnly: false,
+      cursor: { line: 1, column: 1 },
+      selections: [],
+      totalLines: 1,
+      updatedAt: 2,
+    });
+    expect(ctrl.chips()[0]?.id).toBe(roadmapChipId);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md · unsaved");
+
+    // Background save of Roadmap.md immediately clears unsaved on pinned chip
+    ctrl.syncDirtyPaths(new Set());
+    expect(ctrl.chips()[0]?.pinned).toBe(true);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md");
+    expect(ctrl.chips()[0]?.kind === "file" && ctrl.chips()[0]?.dirty).toBe(
+      false,
+    );
+
+    // Sending message with pinned Roadmap.md reports live dirty: false
+    ctrl.setDraft("Summarize roadmap");
+    expect(await ctrl.sendMessage()).toBe(true);
+    expect(sentTexts[0]).toContain("active_file: Roadmap.md");
+    expect(sentTexts[0]).toContain("dirty: false");
+
+    // 5. Pinned selection chip also syncs dirty -> clean on save
+    ctrl.clearChips();
+    ctrl.syncFromActiveEditor({
+      ...baseRoadmapSnap,
+      dirty: true,
+      selections: [
+        {
+          startLine: 2,
+          startColumn: 1,
+          endLine: 4,
+          endColumn: 8,
+          text: "- item 1\n- item 2",
+          isEmpty: false,
+        },
+      ],
+    });
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md L2-4 · unsaved");
+    ctrl.togglePinChip(ctrl.chips()[0]!.id);
+    ctrl.syncDirtyPaths(new Set());
+    expect(ctrl.chips()[0]?.pinned).toBe(true);
+    expect(ctrl.chips()[0]?.label).toBe("Roadmap.md L2-4");
+    expect(
+      ctrl.chips()[0]?.kind === "selection" && ctrl.chips()[0]?.dirty,
+    ).toBe(false);
 
     ctrl.dispose();
   });

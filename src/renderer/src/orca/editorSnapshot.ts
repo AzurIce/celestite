@@ -88,6 +88,35 @@ export function updateActiveEditorSnapshot(
   setActiveEditorSnapshotSignal(snapshot);
 }
 
+export function syncActiveEditorSnapshotMeta(meta: EditorSnapshotMeta): void {
+  const current = activeEditorSnapshotSignal();
+  if (!current || current.docId !== meta.docId) return;
+  const nextVirtualUri = meta.virtualUri || undefined;
+  if (
+    current.relPath === meta.relPath &&
+    current.virtualUri === nextVirtualUri &&
+    current.language === meta.language &&
+    current.dirty === meta.dirty &&
+    current.readOnly === meta.readOnly
+  ) {
+    return;
+  }
+  const next: ActiveEditorSnapshot = {
+    ...current,
+    relPath: meta.relPath,
+    language: meta.language,
+    dirty: meta.dirty,
+    readOnly: meta.readOnly,
+    updatedAt: Date.now(),
+  };
+  if (nextVirtualUri) {
+    next.virtualUri = nextVirtualUri;
+  } else {
+    delete next.virtualUri;
+  }
+  setActiveEditorSnapshotSignal(next);
+}
+
 export function clearActiveEditorSnapshotIfDoc(docId: string): void {
   const current = activeEditorSnapshotSignal();
   if (current && current.docId === docId) {

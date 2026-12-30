@@ -151,16 +151,61 @@ export function computeSelectionSignature(
   return `${target}|${parts.join("|")}`;
 }
 
+export function formatFileChipLabel(relPath: string, dirty: boolean): string {
+  const fileName = basenameOf(relPath);
+  return dirty ? `${fileName} · unsaved` : fileName;
+}
+
+export function formatSelectionChipLabel(
+  relPath: string,
+  startLine: number,
+  endLine: number,
+  dirty: boolean,
+): string {
+  const fileName = basenameOf(relPath);
+  const rangeLabel =
+    startLine > 0 && endLine > 0
+      ? startLine === endLine
+        ? `L${startLine}`
+        : `L${startLine}-${endLine}`
+      : "selection";
+  return dirty
+    ? `${fileName} ${rangeLabel} · unsaved`
+    : `${fileName} ${rangeLabel}`;
+}
+
+export function withChipDirtyState<T extends OrcaContextChip>(
+  chip: T,
+  dirty: boolean,
+): T {
+  if (chip.kind === "diagnostics") return chip;
+  const nextLabel =
+    chip.kind === "file"
+      ? formatFileChipLabel(chip.relPath, dirty)
+      : formatSelectionChipLabel(
+          chip.relPath,
+          chip.startLine,
+          chip.endLine,
+          dirty,
+        );
+  if (chip.dirty === dirty && chip.label === nextLabel) {
+    return chip;
+  }
+  return {
+    ...chip,
+    dirty,
+    label: nextLabel,
+  };
+}
+
 export function createAutoFileChipFromEditor(
   snapshot: ActiveEditorSnapshot | null,
 ): FileContextChip | null {
   if (!snapshot || !snapshot.relPath) return null;
-  const fileName = basenameOf(snapshot.relPath);
-  const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
   return {
     id: `auto-file:${snapshot.virtualUri || snapshot.relPath}`,
     kind: "file",
-    label: `${fileName}${dirtySuffix}`,
+    label: formatFileChipLabel(snapshot.relPath, snapshot.dirty),
     relPath: snapshot.relPath,
     virtualUri: snapshot.virtualUri,
     language: snapshot.language,
@@ -183,19 +228,16 @@ export function createAutoSelectionChipFromEditor(
   const first = nonEmpty[0]!;
   const last = nonEmpty[nonEmpty.length - 1]!;
   const combinedText = nonEmpty.map((s) => s.text).join("\n---\n");
-  const fileName = basenameOf(snapshot.relPath);
-  const rangeLabel =
-    first.startLine > 0 && last.endLine > 0
-      ? first.startLine === last.endLine
-        ? `L${first.startLine}`
-        : `L${first.startLine}-${last.endLine}`
-      : "selection";
-  const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
   const sig = computeSelectionSignature(snapshot) ?? undefined;
   return {
     id: `auto-sel:${snapshot.relPath}:${first.startLine}:${last.endLine}`,
     kind: "selection",
-    label: `${fileName} ${rangeLabel}${dirtySuffix}`,
+    label: formatSelectionChipLabel(
+      snapshot.relPath,
+      first.startLine,
+      last.endLine,
+      snapshot.dirty,
+    ),
     relPath: snapshot.relPath,
     virtualUri: snapshot.virtualUri,
     language: snapshot.language,
@@ -219,7 +261,6 @@ export function createChipsFromEditor(
   const chips: OrcaContextChip[] = [];
 
   if (snapshot && snapshot.relPath) {
-    const fileName = basenameOf(snapshot.relPath);
     const nonEmpty = snapshot.selections.filter(
       (s) => !s.isEmpty && s.text.length > 0,
     );
@@ -228,17 +269,15 @@ export function createChipsFromEditor(
       const first = nonEmpty[0]!;
       const last = nonEmpty[nonEmpty.length - 1]!;
       const combinedText = nonEmpty.map((s) => s.text).join("\n---\n");
-      const rangeLabel =
-        first.startLine > 0 && last.endLine > 0
-          ? first.startLine === last.endLine
-            ? `L${first.startLine}`
-            : `L${first.startLine}-${last.endLine}`
-          : "selection";
-      const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
       chips.push({
         id: `sel:${snapshot.relPath}:${first.startLine}:${last.endLine}`,
         kind: "selection",
-        label: `${fileName} ${rangeLabel}${dirtySuffix}`,
+        label: formatSelectionChipLabel(
+          snapshot.relPath,
+          first.startLine,
+          last.endLine,
+          snapshot.dirty,
+        ),
         relPath: snapshot.relPath,
         virtualUri: snapshot.virtualUri,
         language: snapshot.language,
@@ -251,11 +290,10 @@ export function createChipsFromEditor(
         charCount: combinedText.length,
       });
     } else {
-      const dirtySuffix = snapshot.dirty ? " · unsaved" : "";
       chips.push({
         id: `file:${snapshot.relPath}`,
         kind: "file",
-        label: `${fileName}${dirtySuffix}`,
+        label: formatFileChipLabel(snapshot.relPath, snapshot.dirty),
         relPath: snapshot.relPath,
         virtualUri: snapshot.virtualUri,
         language: snapshot.language,

@@ -625,6 +625,7 @@ export function buildMobileSelectionSnapshot(
 export function buildMobileFileSnapshot(
   relPath: string | null,
   rawText?: string | null,
+  options?: { dirty?: boolean },
 ): ActiveEditorSnapshot | null {
   if (!relPath) return null;
   const lang = languageForFile(relPath, rawText ?? "");
@@ -633,8 +634,8 @@ export function buildMobileFileSnapshot(
     relPath,
     virtualUri: null,
     language: lang ?? null,
-    dirty: false,
-    readOnly: true,
+    dirty: Boolean(options?.dirty),
+    readOnly: !options?.dirty,
     cursor: null,
     selections: [],
     totalLines: rawText ? rawText.split(/\r?\n/).length : 0,

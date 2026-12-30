@@ -83,7 +83,11 @@ import {
   activateOrcaNotistLink,
   classifyOrcaNotistLink,
 } from "../orca/notistRenderer";
-import { getDocPath, type WorkspaceState } from "../store/workspace";
+import {
+  getDocPath,
+  isDocDirty,
+  type WorkspaceState,
+} from "../store/workspace";
 import type { TabManager } from "../workbench/tabs";
 import { OrcaNotistCard } from "./OrcaNotistMessage";
 
@@ -96,6 +100,17 @@ interface InlineMarkdownOptions {
   vaultRoot: string | null;
   onOpenReference?: (ref: ParsedSourceReference) => void;
   onOpenEditorLink?: (target: string) => Promise<boolean> | boolean;
+}
+
+function sameStringSet(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
 }
 
 function isSupportedImageFile(file: File): boolean {
@@ -1566,19 +1581,46 @@ export function OrcaBotView(props: OrcaBotViewProps) {
     { defer: true },
   );
 
+  const dirtyDocPaths = createMemo<ReadonlySet<string>>(
+    () => {
+      const next = new Set<string>();
+      for (const doc of props.workspace.documents) {
+        if (isDocDirty(doc)) {
+          next.add(getDocPath(doc));
+        }
+      }
+      return next;
+    },
+    { equals: sameStringSet },
+  );
+
+  // Keep every Orca context chip (auto-synced, explicitly attached, and pinned —
+  // including background tabs) strictly synchronized with live workspace dirty state.
+  createEffect(
+    () => dirtyDocPaths(),
+    (dirtyPaths) => {
+      controller.syncDirtyPaths(dirtyPaths);
+    },
+  );
+
   // Non-focus-stealing live sync of active editor file and selection
   createEffect(
     () => {
       const snap = activeEditorSnapshot();
-      if (snap && snap.relPath) return snap;
       const activeDoc = props.tabs.activeDoc();
+      const dirtyPaths = dirtyDocPaths();
+      if (snap && snap.relPath && (!activeDoc || snap.docId === activeDoc.id)) {
+        const liveDirty = !snap.virtualUri && dirtyPaths.has(snap.relPath);
+        return snap.dirty === liveDirty ? snap : { ...snap, dirty: liveDirty };
+      }
       if (!activeDoc) return null;
+      const relPath = getDocPath(activeDoc);
       const fallbackSnap: ActiveEditorSnapshot = {
         docId: activeDoc.id,
-        relPath: getDocPath(activeDoc),
+        relPath,
         virtualUri: activeDoc.virtualUri ?? null,
         language: null,
-        dirty: activeDoc.loaded && activeDoc.content !== activeDoc.savedContent,
+        dirty: !activeDoc.virtualUri && dirtyPaths.has(relPath),
         readOnly: Boolean(activeDoc.readOnly || activeDoc.virtualUri),
         cursor: null,
         selections: [],
@@ -1744,16 +1786,19 @@ export function OrcaBotView(props: OrcaBotViewProps) {
   const handleAttachCurrentContext = () => {
     const root = props.workspace.rootPath();
     const snap = activeEditorSnapshot();
-    if (snap && snap.relPath) {
+    const activeDoc = props.tabs.activeDoc();
+    if (snap && snap.relPath && (!activeDoc || snap.docId === activeDoc.id)) {
+      const liveDirty = !snap.virtualUri && dirtyDocPaths().has(snap.relPath);
+      const freshSnap =
+        snap.dirty === liveDirty ? snap : { ...snap, dirty: liveDirty };
       const diag = buildDiagnosticsChipForActiveDoc(
         root,
-        snap.relPath,
-        snap.cursor?.line,
+        freshSnap.relPath,
+        freshSnap.cursor?.line,
       );
-      controller.attachFromEditor(snap, diag);
+      controller.attachFromEditor(freshSnap, diag);
       return;
     }
-    const activeDoc = props.tabs.activeDoc();
     if (activeDoc) {
       const relPath = getDocPath(activeDoc);
       const diag = buildDiagnosticsChipForActiveDoc(root, relPath);
@@ -1763,8 +1808,7 @@ export function OrcaBotView(props: OrcaBotViewProps) {
           relPath,
           virtualUri: activeDoc.virtualUri ?? null,
           language: null,
-          dirty:
-            activeDoc.loaded && activeDoc.content !== activeDoc.savedContent,
+          dirty: isDocDirty(activeDoc),
           readOnly: Boolean(activeDoc.readOnly || activeDoc.virtualUri),
           cursor: null,
           selections: [],
