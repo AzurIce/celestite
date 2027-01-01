@@ -780,4 +780,58 @@ describe("NotistClient hot-reload lifecycle", () => {
       console.warn = originalWarn;
     }
   });
+
+  test("evaluateDocument propagates LSP request errors instead of swallowing them to null while discoverDocumentViews degrades cleanly", async () => {
+    const readyStatus: LspServerStatus = {
+      serverId: "notist",
+      name: "Notist",
+      state: "ready",
+      command: "notist",
+      capabilities: {
+        experimental: {
+          notist: {
+            protocolVersion: 1,
+            editorDecor: true,
+            evalWidgets: true,
+            evaluateDocument: true,
+            inspectDocument: false,
+            readPackageAsset: false,
+            readVirtualDocument: false,
+          },
+        },
+      },
+    };
+    const api = {
+      onWorkspaceChanged: () => () => undefined,
+      lsp: {
+        listStatus: async () => [readyStatus],
+        ensureStarted: async () => readyStatus,
+        request: async (_serverId: string, method: string) => {
+          if (method === "notist/evaluateDocument") {
+            throw new Error("LSP evaluateDocument failed: 503");
+          }
+          return null;
+        },
+        notify: async () => undefined,
+        onNotification: () => () => undefined,
+        onStatusChanged: () => () => undefined,
+        onLog: () => () => undefined,
+      },
+    } as unknown as CelestiteApi;
+
+    (globalThis as { window?: unknown }).window = { celestite: api };
+    const lsp = getLspClient();
+    lsp.resetWorkspace();
+    await lsp.init();
+
+    const client = new NotistClient();
+    await expect(
+      client.evaluateDocument("/vault", "notes/broken.md"),
+    ).rejects.toThrow("LSP evaluateDocument failed: 503");
+
+    // Background view discovery remains resilient
+    expect(
+      await client.discoverDocumentViews("/vault", "notes/broken.md"),
+    ).toEqual([]);
+  });
 });

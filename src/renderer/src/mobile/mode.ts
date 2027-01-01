@@ -58,7 +58,7 @@ const READER_PREFS_KEY = "celestite.mobile.prefs.v1";
 const RECENT_READS_PREFIX = "celestite.mobile.recent.v1:";
 const MAX_RECENT_READS = 20;
 
-const NOTIST_DOC_EXTENSIONS = new Set<string>([...noteExtensions, "not"]);
+const NOTIST_DOC_EXTENSIONS = new Set<string>(noteExtensions);
 const PDF_EXT_SET = new Set<string>(PDF_EXTENSIONS);
 const OFFICE_EXT_SET = new Set<string>(OFFICE_EXTENSIONS);
 const IMAGE_EXT_SET = new Set<string>(IMAGE_EXTENSIONS);

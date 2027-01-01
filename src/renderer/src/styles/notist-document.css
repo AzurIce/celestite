@@ -492,3 +492,20 @@
 .notist-doc-prose .katex {
   font-size: 1.04em;
 }
+
+.notist-doc-prose .notist-error,
+.notist-doc-prose .notist-widget-error {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--git-conflict) 38%, var(--border));
+  background: color-mix(in srgb, var(--git-conflict) 9%, var(--bg-canvas));
+  color: var(--git-conflict);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

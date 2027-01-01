@@ -654,6 +654,41 @@ describe("SseHub multi-client watched dirs union & live SSE events", () => {
     expect(swText).toContain("/api/auth/");
     expect(swText).toContain("CLEAR_CACHES");
     expect(swText).toContain("X-Celestite-Offline-Cache");
+    expect(swText).toContain('CACHE_VERSION = "v2"');
+    // Unhashed /notist-wasm/ must never be blindly cache-first cached by sw.js
+    const staticFnMatch = swText.match(
+      /function isStaticAssetPath[\s\S]*?\n\}/,
+    );
+    expect(staticFnMatch?.[0]).not.toContain("/notist-wasm/");
+    const neverFnMatch = swText.match(/function isNeverCachedPath[\s\S]*?\n\}/);
+    expect(neverFnMatch?.[0]).toContain("/notist-wasm/");
+
+    // Unhashed /notist-wasm/* must NOT be served with immutable Cache-Control
+    const wasmDir = join(webDir, "notist-wasm");
+    await mkdir(wasmDir, { recursive: true });
+    await writeFile(
+      join(wasmDir, "notist_html_wasm_bg.wasm"),
+      new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+    );
+    const wasmRes = await fetch(
+      `${srv.baseUrl}/notist-wasm/notist_html_wasm_bg.wasm`,
+    );
+    expect(wasmRes.status).toBe(200);
+    expect(wasmRes.headers.get("content-type")).toBe("application/wasm");
+    expect(wasmRes.headers.get("cache-control")).toBe("no-cache");
+
+    // Content-hashed /assets/* stays immutable
+    const assetsDir = join(webDir, "assets");
+    await mkdir(assetsDir, { recursive: true });
+    await writeFile(
+      join(assetsDir, "notist_html_wasm_bg-deadbeef.wasm"),
+      new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+    );
+    const hashedWasmRes = await fetch(
+      `${srv.baseUrl}/assets/notist_html_wasm_bg-deadbeef.wasm`,
+    );
+    expect(hashedWasmRes.status).toBe(200);
+    expect(hashedWasmRes.headers.get("cache-control")).toContain("immutable");
   });
 });
 

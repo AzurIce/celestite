@@ -1,7 +1,8 @@
 /* Celestite PWA Service Worker */
 
-const STATIC_CACHE = "celestite-static-v1";
-const READER_CACHE = "celestite-reader-v1";
+const CACHE_VERSION = "v2";
+const STATIC_CACHE = `celestite-static-${CACHE_VERSION}`;
+const READER_CACHE = `celestite-reader-${CACHE_VERSION}`;
 const MAX_READER_ENTRIES = 50;
 const MAX_CACHED_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -10,7 +11,6 @@ function isStaticAssetPath(pathname) {
     pathname.startsWith("/assets/") ||
     pathname.startsWith("/pdfjs/") ||
     pathname.startsWith("/ooxml/") ||
-    pathname.startsWith("/notist-wasm/") ||
     pathname.startsWith("/grammars/") ||
     pathname.startsWith("/icons/") ||
     pathname === "/manifest.webmanifest"
@@ -22,6 +22,7 @@ function isNeverCachedPath(pathname) {
     pathname === "/api/events" ||
     pathname.startsWith("/api/auth/") ||
     pathname.startsWith("/auth/") ||
+    pathname.startsWith("/notist-wasm/") ||
     pathname === "/sw.js"
   );
 }

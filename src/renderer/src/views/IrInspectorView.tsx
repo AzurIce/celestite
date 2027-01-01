@@ -449,6 +449,7 @@ export function IrInspectorView(props: IrInspectorViewProps) {
               ctx.relPath,
               transientText !== undefined ? { text: transientText } : {},
             )
+            .catch(() => null)
             .then((res) => {
               if (mySeq !== reqSeq) return;
               setEvaluateRes(res);

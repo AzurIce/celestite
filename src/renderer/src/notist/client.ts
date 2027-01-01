@@ -741,7 +741,7 @@ export class NotistClient {
           rootPath,
           norm,
           content !== undefined ? { text: content } : {},
-        );
+        ).catch(() => null);
         declared = extractDeclaredViewsFromEvaluate(evalRes);
         this.recordDocumentDeclaredViews(norm, declared);
 
@@ -1077,44 +1077,32 @@ export class NotistClient {
     }
 
     const run = (async (): Promise<EvaluateDocumentResponse | null> => {
-      try {
-        let res: EvaluateDocumentResponse | null = null;
-        if (useHttp && transport.evaluateNotistDocument) {
-          res = await transport.evaluateNotistDocument(norm, options);
-        } else {
-          const uri = relPathToFileUri(rootPath, norm);
-          if (options.text === undefined) {
-            await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
-          }
-          res = (await transport.lsp.request(
-            NOTIST_SERVER_ID,
-            "notist/evaluateDocument",
-            {
-              uri,
-              ...(options.text !== undefined ? { text: options.text } : {}),
-            },
-          )) as EvaluateDocumentResponse | null;
+      let res: EvaluateDocumentResponse | null = null;
+      if (useHttp && transport.evaluateNotistDocument) {
+        res = await transport.evaluateNotistDocument(norm, options);
+      } else {
+        const uri = relPathToFileUri(rootPath, norm);
+        if (options.text === undefined) {
+          await getLspClient().awaitDocumentSynced(NOTIST_SERVER_ID, uri);
         }
-        if (res) {
-          this.putCachedEvaluation(cacheKey, res);
-          const declared = extractDeclaredViewsFromEvaluate(res);
-          this.recordDocumentDeclaredViews(norm, declared);
-          if (declared.length > 0) {
-            void this.ensureViewEntriesLoaded(declared, false);
-          }
-        }
-        return res;
-      } catch (err) {
-        if (
-          err &&
-          typeof err === "object" &&
-          "status" in err &&
-          (err as { status?: number }).status === 401
-        ) {
-          throw err;
-        }
-        return null;
+        res = (await transport.lsp.request(
+          NOTIST_SERVER_ID,
+          "notist/evaluateDocument",
+          {
+            uri,
+            ...(options.text !== undefined ? { text: options.text } : {}),
+          },
+        )) as EvaluateDocumentResponse | null;
       }
+      if (res) {
+        this.putCachedEvaluation(cacheKey, res);
+        const declared = extractDeclaredViewsFromEvaluate(res);
+        this.recordDocumentDeclaredViews(norm, declared);
+        if (declared.length > 0) {
+          void this.ensureViewEntriesLoaded(declared, false);
+        }
+      }
+      return res;
     })().finally(() => {
       if (this.inflightEvaluations.get(cacheKey) === run) {
         this.inflightEvaluations.delete(cacheKey);

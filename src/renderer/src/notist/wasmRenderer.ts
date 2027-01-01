@@ -10,8 +10,10 @@ import type {
   RenderOptions as WasmRenderOptions,
   RenderPreset,
 } from "@notist/html-wasm";
+import bundledNotistHtmlWasmUrl from "@notist/html-wasm/wasm?url";
 import { codeHighlightCache } from "../highlighting/codeBlocks";
 import { getTransport } from "../transport";
+import { HttpStatusError } from "../transport/httpTransport";
 import type { WidgetIrPayload } from "./types";
 
 export type NotistHtmlWasmModule = typeof import("@notist/html-wasm");
@@ -19,12 +21,61 @@ export type NotistHtmlWasmModule = typeof import("@notist/html-wasm");
 let loadedModule: NotistHtmlWasmModule | null = null;
 let loadPromise: Promise<NotistHtmlWasmModule> | null = null;
 
+export function getBundledNotistHtmlWasmUrl(): string {
+  return bundledNotistHtmlWasmUrl;
+}
+
+/**
+ * Fetches the Notist HTML WASM binary over HTTP(S) with cookies included and
+ * surfaces 401/HTTP failures as `HttpStatusError` so auth middleware can
+ * trigger re-authentication instead of silently falling back to Markdown.
+ */
+export async function fetchNotistWasmResponse(
+  url: string | URL,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<Response> {
+  const res = await fetchImpl(url, { credentials: "include" });
+  if (res.status === 401) {
+    throw new HttpStatusError(401, "Unauthorized fetching Notist WASM");
+  }
+  if (!res.ok) {
+    throw new HttpStatusError(
+      res.status,
+      `Failed to fetch Notist WASM: ${res.status} ${res.statusText}`,
+    );
+  }
+  return res;
+}
+
+/**
+ * Resolves the browser WASM input for `@notist/html-wasm`:
+ * - Electron / desktop-remote (`celestite-file://notist-wasm/...`): passes URL directly.
+ * - Web / Mobile: fetches Vite's content-hashed WASM asset URL with
+ *   `credentials: "include"` and throws `HttpStatusError(401)` on auth expiry.
+ */
+export async function resolveBrowserNotistWasmInput(options?: {
+  assetUrl?: string | URL;
+  fetchImpl?: typeof fetch;
+}): Promise<string | Response> {
+  const resolvedUrl =
+    options?.assetUrl ??
+    getTransport().assets.notistHtmlWasmUrl() ??
+    bundledNotistHtmlWasmUrl;
+  const urlStr =
+    typeof resolvedUrl === "string" ? resolvedUrl : resolvedUrl.toString();
+  if (urlStr.startsWith("celestite-file://")) {
+    return urlStr;
+  }
+  return fetchNotistWasmResponse(resolvedUrl, options?.fetchImpl);
+}
+
 /**
  * Lazily loads and initializes the singleton `@notist/html-wasm` instance.
  * - Never imported eagerly on app startup (keeps first paint unblocked).
  * - Shared across reader, live preview, Orca cards, and all dynamic package views.
  * - Uses `celestite-file://notist-wasm/...` in Electron / desktop-remote and
- *   `/notist-wasm/...` in headless web/mobile; falls back to Bun's file loader in tests.
+ *   Vite's content-hashed `@notist/html-wasm/wasm?url` in headless web/mobile;
+ *   falls back to Bun's file loader in tests.
  */
 export async function getNotistHtmlWasm(
   explicitInput?:
@@ -43,7 +94,7 @@ export async function getNotistHtmlWasm(
         typeof window !== "undefined" &&
         !isBunRuntime
       ) {
-        input = getTransport().assets.notistHtmlWasmUrl();
+        input = await resolveBrowserNotistWasmInput();
       }
       await mod.initNotistHtml(input);
       loadedModule = mod;

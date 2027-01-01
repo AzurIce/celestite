@@ -39,7 +39,7 @@ export interface AssetUrlResolver {
   notistAssetBaseUrl(): string;
   pdfjsAssetBaseUrl(category: PdfJsAssetCategory): string;
   ooxmlWasmUrl(format: OfficeWasmFormat): string;
-  notistHtmlWasmUrl(): string;
+  notistHtmlWasmUrl(): string | undefined;
   orcaAttachmentUrl(filename: string): string;
   isWorkspaceAssetUrl(url: string): boolean;
 }

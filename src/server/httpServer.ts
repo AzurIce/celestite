@@ -798,7 +798,6 @@ export async function startCelestiteServer(
       : cleanPath.startsWith("assets/") ||
           cleanPath.startsWith("pdfjs/") ||
           cleanPath.startsWith("ooxml/") ||
-          cleanPath.startsWith("notist-wasm/") ||
           cleanPath.startsWith("grammars/")
         ? "public, max-age=31536000, immutable"
         : cleanPath.startsWith("icons/")

@@ -136,6 +136,26 @@ export interface RenderManifest {
   missingAssets?: string[];
 }
 
+export interface EvalDiskFiles {
+  workspaceRoot: string;
+  projectRoot: string;
+  docPath: string;
+  docRelPath: string;
+  packageMounts: Record<string, string>;
+  componentEntries: Record<string, string>;
+}
+
+export interface CliEvaluateDocumentResponse {
+  irVersion: number;
+  ir: BlockWire | null;
+  title: string | null;
+  manifest: RenderManifest;
+  files: EvalDiskFiles;
+  error: string | null;
+  missingImports: string[];
+  missingData: string[];
+}
+
 export interface HtmlAttrPatch {
   id?: string;
   classes?: string[];

@@ -80,10 +80,10 @@ export function createHttpAssetUrlResolver(
         ? `celestite-file://ooxml/${format}_parser_bg.wasm`
         : `${prefix}/ooxml/${format}_parser_bg.wasm`;
     },
-    notistHtmlWasmUrl(): string {
+    notistHtmlWasmUrl(): string | undefined {
       return useLocalBundled
         ? "celestite-file://notist-wasm/notist_html_wasm_bg.wasm"
-        : `${prefix}/notist-wasm/notist_html_wasm_bg.wasm`;
+        : undefined;
     },
     orcaAttachmentUrl(filename: string): string {
       return `${prefix}/api/orca/attachments/${encodeURIComponent(filename)}`;

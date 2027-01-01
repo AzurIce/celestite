@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { resolveMarkdownAssetUrl } from "../editors/media";
+import { sanitizeNotistHtml } from "../notist/documentHost";
 import {
   createHttpTransport,
   HttpStatusError,
@@ -12,6 +15,7 @@ import {
   classifyMobileDocumentKind,
   extractMarkdownHeadings,
   fuzzyFilterFilePaths,
+  isMobileEditableDocumentKind,
   parseReaderLocation,
   readReaderPreferences,
   readRecentReads,
@@ -20,6 +24,15 @@ import {
   resolveShellMode,
   writeReaderPreferences,
 } from "./mode";
+import {
+  classifyNotistFallbackReason,
+  formatFallbackReasonText,
+  isDynamicChunkLoadError,
+  isEmptyOrFrontmatterOnlyDocument,
+  isOfflineOrNetworkError,
+  shouldOverwriteOfflineCacheEntry,
+  shouldPreferOfflineNotistSnapshot,
+} from "./notistFallback";
 
 const origLocalStorage = (globalThis as { localStorage?: Storage })
   .localStorage;
@@ -121,7 +134,14 @@ describe("Mobile reader shell routing & URL state", () => {
 describe("Mobile reader document classification, search, outline, and link resolution", () => {
   test("classifies Notist, PDF, Office, media, EML, CSV, and code formats accurately", () => {
     expect(classifyMobileDocumentKind("notes/hello.md")).toBe("notist");
-    expect(classifyMobileDocumentKind("lib/comp.not")).toBe("notist");
+    expect(classifyMobileDocumentKind("notes/hello.markdown")).toBe("notist");
+    expect(classifyMobileDocumentKind("notes/hello.nmd")).toBe("notist");
+    expect(classifyMobileDocumentKind("notes/hello.notmd")).toBe("notist");
+    expect(classifyMobileDocumentKind("lib/comp.not")).toBe("code");
+    expect(classifyMobileDocumentKind("scopes/graphe/tool_board.not")).toBe(
+      "code",
+    );
+    expect(isMobileEditableDocumentKind("code")).toBe(true);
     expect(classifyMobileDocumentKind("papers/icml.pdf")).toBe("pdf");
     expect(classifyMobileDocumentKind("slides/deck.pptx")).toBe("office");
     expect(classifyMobileDocumentKind("sheet/data.xlsx")).toBe("office");
@@ -418,5 +438,210 @@ describe("HttpTransport auth 401, POST /api/notist/evaluate, and offline cache s
     unsubAuth?.();
     unsubOffline?.();
     transport.dispose?.();
+  });
+
+  test("evaluateNotistDocument propagates HTTP 503/500/404 and network errors instead of swallowing to null", async () => {
+    const transport = createHttpTransport({
+      baseUrl: "http://127.0.0.1:4711",
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          relPath?: string;
+        };
+        if (body.relPath === "null-doc.not") {
+          return new Response("null", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (body.relPath === "lsp-down.md") {
+          return new Response(
+            JSON.stringify({ error: "Notist LSP is not available" }),
+            { status: 503, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (body.relPath === "server-err.md") {
+          return new Response(JSON.stringify({ error: "LSP timed out" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (body.relPath === "missing-route.md") {
+          return new Response(JSON.stringify({ error: "Not Found" }), {
+            status: 404,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch,
+    });
+
+    expect(await transport.evaluateNotistDocument?.("null-doc.not")).toBeNull();
+
+    let err503: unknown;
+    try {
+      await transport.evaluateNotistDocument?.("lsp-down.md");
+    } catch (err) {
+      err503 = err;
+    }
+    expect(err503).toBeInstanceOf(HttpStatusError);
+    expect((err503 as HttpStatusError).status).toBe(503);
+    expect((err503 as HttpStatusError).message).toContain(
+      "Notist LSP is not available",
+    );
+
+    let err500: unknown;
+    try {
+      await transport.evaluateNotistDocument?.("server-err.md");
+    } catch (err) {
+      err500 = err;
+    }
+    expect(err500).toBeInstanceOf(HttpStatusError);
+    expect((err500 as HttpStatusError).status).toBe(500);
+    expect((err500 as HttpStatusError).message).toContain("LSP timed out");
+
+    let err404: unknown;
+    try {
+      await transport.evaluateNotistDocument?.("missing-route.md");
+    } catch (err) {
+      err404 = err;
+    }
+    expect(err404).toBeInstanceOf(HttpStatusError);
+    expect((err404 as HttpStatusError).status).toBe(404);
+
+    let errNet: unknown;
+    try {
+      await transport.evaluateNotistDocument?.("offline.md");
+    } catch (err) {
+      errNet = err;
+    }
+    expect(errNet).toBeInstanceOf(TypeError);
+    expect((errNet as TypeError).message).toContain("Failed to fetch");
+
+    transport.dispose?.();
+  });
+});
+
+describe("Notist mobile fallback helpers (empty docs, diagnostics, offline snapshot protection)", () => {
+  test("detects empty, whitespace-only, and frontmatter-only documents accurately", () => {
+    expect(isEmptyOrFrontmatterOnlyDocument("")).toBe(true);
+    expect(isEmptyOrFrontmatterOnlyDocument("   \n\t\r\n")).toBe(true);
+    expect(
+      isEmptyOrFrontmatterOnlyDocument("---\ntitle: Empty\ntags: [a]\n---\n"),
+    ).toBe(true);
+    expect(
+      isEmptyOrFrontmatterOnlyDocument("\uFEFF---\ntitle: BOM\n---\n  \n"),
+    ).toBe(true);
+    expect(isEmptyOrFrontmatterOnlyDocument("---\n---\n")).toBe(true);
+    expect(
+      isEmptyOrFrontmatterOnlyDocument("---\ntitle: Real\n---\n\nHello"),
+    ).toBe(false);
+    expect(isEmptyOrFrontmatterOnlyDocument("# Heading")).toBe(false);
+  });
+
+  test("classifies chunk 404, WASM errors, HTTP 503/500, eval errors, and offline errors clearly", () => {
+    const chunkErr = new TypeError(
+      "Failed to fetch dynamically imported module: http://127.0.0.1:4711/assets/dist-OLD.js",
+    );
+    expect(isDynamicChunkLoadError(chunkErr)).toBe(true);
+    expect(isOfflineOrNetworkError(chunkErr, true)).toBe(false);
+    const chunkDiag = classifyNotistFallbackReason({ err: chunkErr });
+    expect(chunkDiag.kind).toBe("chunk-stale");
+    expect(chunkDiag.summary).toContain("前端资源已更新，请刷新页面");
+    expect(chunkDiag.action).toBe("reload");
+
+    const safariChunkErr = new TypeError("Importing a module script failed.");
+    expect(isDynamicChunkLoadError(safariChunkErr)).toBe(true);
+    expect(classifyNotistFallbackReason({ err: safariChunkErr }).action).toBe(
+      "reload",
+    );
+
+    const evalDiag = classifyNotistFallbackReason({
+      evalError: "missing imported module `foo/bar.not`",
+    });
+    expect(evalDiag.kind).toBe("eval");
+    expect(evalDiag.detail).toContain("missing imported module");
+    expect(evalDiag.action).toBe("retry");
+    expect(formatFallbackReasonText(evalDiag)).toContain(
+      "missing imported module",
+    );
+
+    const lsp503Diag = classifyNotistFallbackReason({
+      err: new HttpStatusError(503, "Notist LSP is not available"),
+    });
+    expect(lsp503Diag.kind).toBe("http");
+    expect(lsp503Diag.summary).toContain("503");
+    expect(lsp503Diag.detail).toContain("Notist LSP is not available");
+
+    const wasmDiag = classifyNotistFallbackReason({
+      err: new WebAssembly.CompileError("invalid magic word"),
+    });
+    expect(wasmDiag.kind).toBe("wasm");
+    expect(wasmDiag.summary).toContain("WASM");
+    expect(wasmDiag.detail).toContain("invalid magic word");
+
+    const netErr = new TypeError("Failed to fetch");
+    expect(isOfflineOrNetworkError(netErr, true)).toBe(true);
+    const netDiag = classifyNotistFallbackReason({ err: netErr, online: true });
+    expect(netDiag.kind).toBe("network");
+    expect(netDiag.action).toBe("retry");
+  });
+
+  test("prefers IndexedDB Notist snapshot when offline or readFile hits sw.js cache, and never overwrites it with fallback", () => {
+    expect(
+      shouldPreferOfflineNotistSnapshot({
+        isOfflineOrNetworkFailure: true,
+        readFromSwOfflineCache: false,
+        cachedSnapshot: { fallback: false },
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldPreferOfflineNotistSnapshot({
+        isOfflineOrNetworkFailure: false,
+        readFromSwOfflineCache: true,
+        cachedSnapshot: { fallback: false },
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldPreferOfflineNotistSnapshot({
+        isOfflineOrNetworkFailure: false,
+        readFromSwOfflineCache: false,
+        cachedSnapshot: { fallback: false },
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldPreferOfflineNotistSnapshot({
+        isOfflineOrNetworkFailure: true,
+        readFromSwOfflineCache: true,
+        cachedSnapshot: { fallback: true },
+      }),
+    ).toBe(false);
+
+    expect(shouldOverwriteOfflineCacheEntry({ fallback: false }, true)).toBe(
+      false,
+    );
+    expect(shouldOverwriteOfflineCacheEntry({ fallback: false }, false)).toBe(
+      true,
+    );
+    expect(shouldOverwriteOfflineCacheEntry({ fallback: true }, true)).toBe(
+      true,
+    );
+    expect(shouldOverwriteOfflineCacheEntry(null, true)).toBe(true);
+  });
+
+  test("preserves inline notist-error markup for native rendering instead of forcing whole-document Markdown fallback", () => {
+    const htmlWithLocalError =
+      '<p>Before <span class="notist-error">unknown identifier `foo`</span> after</p>';
+    const sanitized = sanitizeNotistHtml(htmlWithLocalError);
+    expect(sanitized).toContain('class="notist-error"');
+    expect(sanitized).toContain("unknown identifier `foo`");
+
+    const readerSource = readFileSync(
+      resolve(import.meta.dirname, "NotistReaderView.tsx"),
+      "utf8",
+    );
+    expect(readerSource).not.toContain("hasNotistErrorMarkup");
   });
 });

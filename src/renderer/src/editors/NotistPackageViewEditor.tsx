@@ -266,11 +266,13 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
               const currentRoot = props.ctx.workspace.rootPath();
               const currentDoc = props.ctx.workspace.getDocument(targetDocId);
               if (!currentRoot || !currentDoc) return Promise.resolve(null);
-              return notistClient.evaluateDocument(
-                currentRoot,
-                getDocPath(currentDoc),
-                currentDoc.loaded ? { text: currentDoc.content } : {},
-              );
+              return notistClient
+                .evaluateDocument(
+                  currentRoot,
+                  getDocPath(currentDoc),
+                  currentDoc.loaded ? { text: currentDoc.content } : {},
+                )
+                .catch(() => null);
             },
             ensureComponents: (components) =>
               notistClient.ensureComponentsRegistered(components),

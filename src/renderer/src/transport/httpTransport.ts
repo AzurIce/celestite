@@ -730,21 +730,16 @@ export function createHttpWsTransport(
       relPath: string,
       evalOpts: EvaluateDocumentOptions = {},
     ): Promise<EvaluateDocumentResponse | null> => {
-      try {
-        return await requestJson<EvaluateDocumentResponse>(
-          "/api/notist/evaluate",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              relPath,
-              ...(evalOpts.text !== undefined ? { text: evalOpts.text } : {}),
-            }),
-          },
-        );
-      } catch (err) {
-        if (isAuthStatusError(err)) throw err;
-        return null;
-      }
+      return await requestJson<EvaluateDocumentResponse | null>(
+        "/api/notist/evaluate",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            relPath,
+            ...(evalOpts.text !== undefined ? { text: evalOpts.text } : {}),
+          }),
+        },
+      );
     },
     getOutline: (relPath: string) =>
       requestJson<DocumentOutlineResponse>(

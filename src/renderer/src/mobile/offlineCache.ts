@@ -67,26 +67,45 @@ export async function putCachedRenderedDoc(
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
-      store.put({
-        ...entry,
-        cachedAt: Date.now(),
-      } satisfies CachedRenderedDoc);
+      const writeEntry = () => {
+        store.put({
+          ...entry,
+          cachedAt: Date.now(),
+        } satisfies CachedRenderedDoc);
 
-      const countReq = store.count();
-      countReq.onsuccess = () => {
-        const excess = countReq.result - MAX_CACHED_DOCS;
-        if (excess <= 0) return;
-        const idx = store.index("cachedAt");
-        let deleted = 0;
-        const cursorReq = idx.openCursor();
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result;
-          if (!cursor || deleted >= excess) return;
-          cursor.delete();
-          deleted += 1;
-          cursor.continue();
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          const excess = countReq.result - MAX_CACHED_DOCS;
+          if (excess <= 0) return;
+          const idx = store.index("cachedAt");
+          let deleted = 0;
+          const cursorReq = idx.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor || deleted >= excess) return;
+            cursor.delete();
+            deleted += 1;
+            cursor.continue();
+          };
         };
       };
+
+      if (entry.fallback) {
+        const existingReq = store.get(entry.path);
+        existingReq.onsuccess = () => {
+          const existing = existingReq.result as CachedRenderedDoc | undefined;
+          // Never overwrite a high-fidelity Notist snapshot with a degraded fallback snapshot.
+          if (existing && !existing.fallback) {
+            return;
+          }
+          writeEntry();
+        };
+        existingReq.onerror = () => {
+          writeEntry();
+        };
+      } else {
+        writeEntry();
+      }
 
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();

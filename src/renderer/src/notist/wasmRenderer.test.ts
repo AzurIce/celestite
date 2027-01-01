@@ -8,6 +8,7 @@ import {
   createElectronAssetUrlResolver,
   createHttpAssetUrlResolver,
 } from "../transport/assets";
+import { HttpStatusError, isAuthStatusError } from "../transport/httpTransport";
 import {
   createCelestiteViewHost,
   extractDeclaredViewsFromEvaluate,
@@ -20,9 +21,12 @@ import type {
 } from "./types";
 import {
   buildTagOverrideHook,
+  fetchNotistWasmResponse,
+  getBundledNotistHtmlWasmUrl,
   getNotistHtmlWasm,
   renderEvaluatedDocumentWithWasm,
   renderEvaluatedWidgetWithWasm,
+  resolveBrowserNotistWasmInput,
 } from "./wasmRenderer";
 
 function sampleDocWire(): BlockWire {
@@ -190,6 +194,89 @@ describe("@notist/html-wasm singleton renderer & tag override", () => {
     expect(hook?.("ui.not", "Box")).toBe("notist-ui-box-r2");
     expect(hook?.("ui.not", "Special")).toBe("custom-special");
     expect(hook?.("ui.not", "Unknown")).toBeNull();
+  });
+
+  test("resolves local celestite-file WASM only for Electron/localBundledAssets and uses bundled hashed URL + 401 auth detection for web/mobile", async () => {
+    const electronAssets = createElectronAssetUrlResolver();
+    expect(electronAssets.notistHtmlWasmUrl()).toBe(
+      "celestite-file://notist-wasm/notist_html_wasm_bg.wasm",
+    );
+
+    const desktopRemoteAssets = createHttpAssetUrlResolver(
+      "https://vault.example",
+      { localBundledAssets: true },
+    );
+    expect(desktopRemoteAssets.notistHtmlWasmUrl()).toBe(
+      "celestite-file://notist-wasm/notist_html_wasm_bg.wasm",
+    );
+
+    const webAssets = createHttpAssetUrlResolver("");
+    expect(webAssets.notistHtmlWasmUrl()).toBeUndefined();
+    expect(getBundledNotistHtmlWasmUrl()).toContain("notist_html_wasm_bg.wasm");
+
+    // Electron celestite-file:// URL bypasses HTTP fetch helper
+    let fetchCalls = 0;
+    const electronInput = await resolveBrowserNotistWasmInput({
+      assetUrl: "celestite-file://notist-wasm/notist_html_wasm_bg.wasm",
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response(null, { status: 200 });
+      }) as typeof fetch,
+    });
+    expect(electronInput).toBe(
+      "celestite-file://notist-wasm/notist_html_wasm_bg.wasm",
+    );
+    expect(fetchCalls).toBe(0);
+
+    // Web/mobile fetch sends credentials: "include" and converts 401 to HttpStatusError(401)
+    let seenCredentials: RequestCredentials | undefined;
+    let err401: unknown;
+    try {
+      await fetchNotistWasmResponse(
+        "/assets/notist_html_wasm_bg-abc123.wasm",
+        (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          seenCredentials = init?.credentials;
+          return new Response(JSON.stringify({ error: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
+        }) as typeof fetch,
+      );
+    } catch (err) {
+      err401 = err;
+    }
+    expect(seenCredentials).toBe("include");
+    expect(err401).toBeInstanceOf(HttpStatusError);
+    expect(isAuthStatusError(err401)).toBe(true);
+
+    // Non-401 error preserves HTTP status
+    let err500: unknown;
+    try {
+      await fetchNotistWasmResponse(
+        "/assets/notist_html_wasm_bg-abc123.wasm",
+        (async () =>
+          new Response("Server Error", {
+            status: 500,
+            statusText: "Internal Server Error",
+          })) as typeof fetch,
+      );
+    } catch (err) {
+      err500 = err;
+    }
+    expect(err500).toBeInstanceOf(HttpStatusError);
+    expect((err500 as HttpStatusError).status).toBe(500);
+    expect(isAuthStatusError(err500)).toBe(false);
+
+    // Successful 200 returns the Response for streaming WASM instantiation
+    const okRes = await resolveBrowserNotistWasmInput({
+      assetUrl: "/assets/notist_html_wasm_bg-abc123.wasm",
+      fetchImpl: (async () =>
+        new Response(new Uint8Array([0, 97, 115, 109]), {
+          status: 200,
+          headers: { "Content-Type": "application/wasm" },
+        })) as typeof fetch,
+    });
+    expect(okRes).toBeInstanceOf(Response);
   });
 });
 
