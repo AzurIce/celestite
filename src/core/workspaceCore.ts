@@ -21,6 +21,7 @@ import {
   DEFAULT_SHORTCUTS,
   DEFAULT_WORKSPACE_SETTINGS,
   EMPTY_WORKSPACE_SESSION_STATE,
+  MAX_PERSISTED_FILE_PROVIDERS,
   type AutoSaveMode,
   type ExternalMemoryFileInput,
   type FileStatInfo,
@@ -543,6 +544,42 @@ function sanitizeEditorLayout(raw: unknown): PersistedEditorLayout | undefined {
   return { root, activePaneId };
 }
 
+function normalizeSafeFileProviderPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed || trimmed.includes("\0") || trimmed.includes("\\")) return null;
+  const segments = trimmed.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") return null;
+  }
+  return segments.join("/");
+}
+
+function sanitizeFileProviders(
+  raw: unknown,
+): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const ordered = new Map<string, string>();
+  for (const [rawPath, rawEditorId] of Object.entries(
+    raw as Record<string, unknown>,
+  )) {
+    const cleanPath = normalizeSafeFileProviderPath(rawPath);
+    if (!cleanPath) continue;
+    if (typeof rawEditorId !== "string") continue;
+    const cleanEditorId = rawEditorId.trim();
+    if (!cleanEditorId) continue;
+    ordered.delete(cleanPath);
+    ordered.set(cleanPath, cleanEditorId);
+  }
+  if (ordered.size === 0) return undefined;
+  const entries = Array.from(ordered.entries());
+  const bounded =
+    entries.length > MAX_PERSISTED_FILE_PROVIDERS
+      ? entries.slice(-MAX_PERSISTED_FILE_PROVIDERS)
+      : entries;
+  return Object.fromEntries(bounded);
+}
+
 function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
   if (!raw || typeof raw !== "object") {
     return {
@@ -598,6 +635,7 @@ function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
 
   const layout = sanitizeDockLayout(obj.layout);
   const editorLayout = sanitizeEditorLayout(obj.editorLayout);
+  const fileProviders = sanitizeFileProviders(obj.fileProviders);
   const rawTerminal =
     obj.terminal && typeof obj.terminal === "object"
       ? (obj.terminal as Record<string, unknown>)
@@ -624,6 +662,7 @@ function sanitizeSessionState(raw: unknown): WorkspaceSessionState {
   };
   if (layout) result.layout = layout;
   if (editorLayout) result.editorLayout = editorLayout;
+  if (fileProviders) result.fileProviders = fileProviders;
   if (terminal) result.terminal = terminal;
   return result;
 }

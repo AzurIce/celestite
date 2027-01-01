@@ -56,7 +56,10 @@ export const READER_FONT_SIZE_PX: Record<ReaderFontSize, number> = {
 
 const READER_PREFS_KEY = "celestite.mobile.prefs.v1";
 const RECENT_READS_PREFIX = "celestite.mobile.recent.v1:";
+const MOBILE_FILE_VIEWS_PREFIX = "celestite.mobile.views.v1:";
+const MOBILE_PACKAGE_VIEW_PREFIX = "notist-pkg-view:";
 const MAX_RECENT_READS = 20;
+const MAX_MOBILE_FILE_VIEWS = 200;
 
 const NOTIST_DOC_EXTENSIONS = new Set<string>(noteExtensions);
 const PDF_EXT_SET = new Set<string>(PDF_EXTENSIONS);
@@ -332,6 +335,147 @@ export function renameRecentReadsByPrefix(
     });
   }
   return writeRecentReadsList(vaultKey, next);
+}
+
+function isValidMobilePackageViewId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith(MOBILE_PACKAGE_VIEW_PREFIX) &&
+    value.length > MOBILE_PACKAGE_VIEW_PREFIX.length
+  );
+}
+
+function writeMobileFileViewsMap(
+  vaultKey: string,
+  views: Record<string, string>,
+): Record<string, string> {
+  const entries = Object.entries(views);
+  const bounded =
+    entries.length > MAX_MOBILE_FILE_VIEWS
+      ? Object.fromEntries(entries.slice(-MAX_MOBILE_FILE_VIEWS))
+      : views;
+  if (typeof localStorage !== "undefined" && vaultKey) {
+    try {
+      const storageKey = `${MOBILE_FILE_VIEWS_PREFIX}${vaultKey}`;
+      if (Object.keys(bounded).length === 0) {
+        localStorage.removeItem(storageKey);
+      } else {
+        localStorage.setItem(storageKey, JSON.stringify(bounded));
+      }
+    } catch {
+      // Ignore quota errors
+    }
+  }
+  return bounded;
+}
+
+export function readMobileFileViews(vaultKey: string): Record<string, string> {
+  if (typeof localStorage === "undefined" || !vaultKey) return {};
+  try {
+    const raw = localStorage.getItem(`${MOBILE_FILE_VIEWS_PREFIX}${vaultKey}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const ordered = new Map<string, string>();
+    for (const [rawPath, rawViewId] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      const cleanPath = normalizeReaderRelPath(rawPath);
+      if (!cleanPath || !isValidMobilePackageViewId(rawViewId)) continue;
+      ordered.delete(cleanPath);
+      ordered.set(cleanPath, rawViewId);
+    }
+    const entries = Array.from(ordered.entries());
+    const bounded =
+      entries.length > MAX_MOBILE_FILE_VIEWS
+        ? entries.slice(-MAX_MOBILE_FILE_VIEWS)
+        : entries;
+    return Object.fromEntries(bounded);
+  } catch {
+    return {};
+  }
+}
+
+export function setMobileFileView(
+  vaultKey: string,
+  relPath: string,
+  viewId: string,
+): Record<string, string> {
+  const clean = normalizeReaderRelPath(relPath);
+  const current = readMobileFileViews(vaultKey);
+  if (!clean) return current;
+
+  if (viewId === "reader" || !isValidMobilePackageViewId(viewId)) {
+    if (!(clean in current)) return current;
+    const next = { ...current };
+    delete next[clean];
+    return writeMobileFileViewsMap(vaultKey, next);
+  }
+
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries(current)) {
+    if (k === clean) continue;
+    next[k] = v;
+  }
+  next[clean] = viewId;
+  return writeMobileFileViewsMap(vaultKey, next);
+}
+
+export function removeMobileFileViewsByPrefix(
+  vaultKey: string,
+  deletedPath: string,
+): Record<string, string> {
+  const clean = normalizeReaderRelPath(deletedPath);
+  const current = readMobileFileViews(vaultKey);
+  if (!clean) return current;
+  const prefix = `${clean}/`;
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries(current)) {
+    if (k === clean || k.startsWith(prefix)) {
+      changed = true;
+      continue;
+    }
+    next[k] = v;
+  }
+  return changed ? writeMobileFileViewsMap(vaultKey, next) : current;
+}
+
+export function renameMobileFileViewsByPrefix(
+  vaultKey: string,
+  oldPath: string,
+  newPath: string,
+): Record<string, string> {
+  const cleanOld = normalizeReaderRelPath(oldPath);
+  const cleanNew = normalizeReaderRelPath(newPath);
+  const current = readMobileFileViews(vaultKey);
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) {
+    return current;
+  }
+  const prefix = `${cleanOld}/`;
+  let changed = false;
+  const ordered = new Map<string, string>();
+  for (const [k, v] of Object.entries(current)) {
+    const mappedPath =
+      k === cleanOld
+        ? cleanNew
+        : k.startsWith(prefix)
+          ? `${cleanNew}${k.slice(cleanOld.length)}`
+          : k;
+    if (mappedPath !== k) {
+      changed = true;
+      if (classifyMobileDocumentKind(mappedPath) !== "notist") {
+        continue;
+      }
+    }
+    ordered.delete(mappedPath);
+    ordered.set(mappedPath, v);
+  }
+  return changed
+    ? writeMobileFileViewsMap(vaultKey, Object.fromEntries(ordered))
+    : current;
 }
 
 /**

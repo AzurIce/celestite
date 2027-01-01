@@ -731,17 +731,24 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       const doc = props.workspace.getDocument(target.docId);
       const relPath = doc ? getDocPath(doc) : "";
       const availableEditors = doc ? props.tabs.getAvailableEditors(doc) : [];
+      const primaryEditorId = doc
+        ? (props.tabs.resolvePreferredProvider(doc)?.id ??
+          availableEditors[0]?.id)
+        : undefined;
       const alternateItems: ContextMenuItem[] =
         availableEditors.length > 1
-          ? availableEditors.slice(1).map((provider) => ({
-              id: `open-with-${provider.id}`,
-              label: `Open as ${provider.label}`,
-              onSelect: () =>
-                props.tabs.openFile(target.docId, {
-                  editorId: provider.id,
-                  preview: false,
-                }),
-            }))
+          ? availableEditors
+              .filter((provider) => provider.id !== primaryEditorId)
+              .map((provider) => ({
+                id: `open-with-${provider.id}`,
+                label: `Open as ${provider.label}`,
+                onSelect: () =>
+                  props.tabs.openFile(target.docId, {
+                    editorId: provider.id,
+                    preview: false,
+                    rememberEditor: true,
+                  }),
+              }))
           : [];
 
       const pathItems = relPath

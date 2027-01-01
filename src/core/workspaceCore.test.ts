@@ -163,6 +163,60 @@ describe("WorkspaceCore desktop dataDir & persisted history recovery", () => {
 
     core.dispose();
   });
+
+  test("persists and sanitizes fileProviders with safe relative paths and 300-entry LRU bound", async () => {
+    const root = await makeTempDir("celestite-file-providers-");
+    const dataDir = join(root, "userData");
+    const vault = join(root, "vault");
+    await mkdir(dataDir, { recursive: true });
+    await mkdir(vault, { recursive: true });
+
+    const core = new WorkspaceCore({
+      dataDir,
+      enableGit: false,
+    });
+
+    const opened = await core.openWorkspace(vault);
+    expect(opened).not.toBeNull();
+    const realVault = opened!.rootPath;
+
+    const oversized: Record<string, string> = {
+      "../escape.md": "plain-text",
+      "bad\\path.md": "markdown",
+      "notes/empty-editor.md": "   ",
+      "": "plain-text",
+    };
+    for (let i = 0; i < 310; i += 1) {
+      oversized[`notes/doc-${i}.md`] =
+        i % 2 === 0 ? "plain-text" : "notist-pkg-view:view:timeline";
+    }
+    oversized["/notes/leading-slash.md/"] = "markdown";
+
+    await core.saveWorkspaceState(realVault, {
+      expandedFolders: [],
+      tabs: [],
+      activeTabPath: null,
+      fileProviders: oversized,
+    });
+    await core.flushSessionSaves();
+
+    const reloaded = await core.openWorkspace(vault);
+    expect(reloaded).not.toBeNull();
+    const fp = reloaded!.sessionState.fileProviders ?? {};
+    const keys = Object.keys(fp);
+    expect(keys).toHaveLength(300);
+    // Unsafe paths and oldest entries evicted; newest 300 preserved in LRU order
+    expect(fp["../escape.md"]).toBeUndefined();
+    expect(fp["bad\\path.md"]).toBeUndefined();
+    expect(fp["notes/empty-editor.md"]).toBeUndefined();
+    expect(fp["notes/doc-0.md"]).toBeUndefined();
+    expect(fp["notes/doc-10.md"]).toBeUndefined();
+    expect(fp["notes/doc-11.md"]).toBe("notist-pkg-view:view:timeline");
+    expect(fp["notes/leading-slash.md"]).toBe("markdown");
+    expect(keys[keys.length - 1]).toBe("notes/leading-slash.md");
+
+    core.dispose();
+  });
 });
 
 async function waitForCondition(

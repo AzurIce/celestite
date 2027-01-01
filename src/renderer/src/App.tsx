@@ -204,11 +204,13 @@ export default function App() {
       activeTabPath,
       editorLayout,
     } = tabs.serializeTabs();
+    const fileProviders = tabs.fileProviders();
     return {
       expandedFolders: workspace.getExpandedFolderPaths(),
       tabs: serializedTabs,
       activeTabPath,
       editorLayout,
+      ...(Object.keys(fileProviders).length > 0 ? { fileProviders } : {}),
       activeScopePath: workspace.activeScopePath(),
       scopeViewMode: workspace.scopeViewMode(),
       scopeTreeCollapsed: workspace.scopeTreeCollapsed(),
@@ -407,6 +409,7 @@ export default function App() {
 
   const rebindSubsystemsAfterTransportSwitch = () => {
     tabs.closeAllTabs();
+    tabs.restoreFileProviders(undefined);
     getAssetHotReload().rebindTransport();
     getNotistClient().rebindTransport();
     getLspClient().rebindTransport();
@@ -731,6 +734,7 @@ export default function App() {
         resetDesktopRecentFiles();
         orca.setVaultRoot(switchedRoot);
         tabs.closeAllTabs();
+        tabs.restoreFileProviders(sessionState.fileProviders);
         layout.restoreLayout(sessionState.layout);
         void terminal.resetAllSessions().then(() => {
           if (myEpoch !== sessionRestoreEpoch) return;
@@ -779,11 +783,20 @@ export default function App() {
       getLspClient().resetWorkspace();
       orca.setVaultRoot(null);
       tabs.closeAllTabs();
+      tabs.restoreFileProviders(undefined);
       void terminal.resetAllSessions();
       terminal.closePanel();
     });
     const unsubRemoved = workspace.onDocsRemoved((ids) => {
       tabs.closeTabsForDocs(ids);
+    });
+    const unsubPathsRenamed = workspace.onPathsRenamed(
+      ({ oldPath, newPath, isFolder }) => {
+        tabs.handlePathsRenamed(oldPath, newPath, isFolder);
+      },
+    );
+    const unsubPathsDeleted = workspace.onPathsDeleted(({ path, isFolder }) => {
+      tabs.handlePathsDeleted(path, isFolder);
     });
     const unsubEdited = workspace.onDocEdited((docId) => {
       tabs.pinTabsForDoc(docId);
@@ -1009,6 +1022,8 @@ export default function App() {
       unsubSwitch();
       unsubClosed();
       unsubRemoved();
+      unsubPathsRenamed();
+      unsubPathsDeleted();
       unsubEdited();
       window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("blur", handleWindowBlur);

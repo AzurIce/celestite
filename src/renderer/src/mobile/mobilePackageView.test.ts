@@ -126,4 +126,75 @@ describe("MobilePackageViewHost & HTTP view discovery", () => {
       "/api/files/_notist/pkgs/demo-view-abcdef12/dist/view.js",
     ]);
   });
+
+  test("probeDocumentViews distinguishes authoritative view removal from evaluation errors", async () => {
+    (globalThis as { window?: unknown }).window = {};
+    let evalImpl: () => Promise<EvaluateDocumentResponse | null> =
+      async () => ({
+        version: 1,
+        irVersion: 1,
+        ir: {
+          kind: "document",
+          span: { start: 0, end: 5 },
+          attrs: [],
+          body: {
+            kind: "paragraph",
+            span: { start: 0, end: 5 },
+            content: {
+              kind: "text",
+              value: "Plain",
+              span: { start: 0, end: 5 },
+            },
+          },
+        },
+        title: "Plain",
+        manifest: {},
+        error: null,
+        missingImports: [],
+        missingData: [],
+      });
+
+    const base = getTransport();
+    setTransport({
+      ...base,
+      capabilities: createWebCapabilities({
+        readOnly: true,
+        lspFull: false,
+        notistRender: true,
+      }),
+      assets: createHttpAssetUrlResolver(""),
+      evaluateNotistDocument: async () => evalImpl(),
+    });
+
+    const client = new NotistClient();
+
+    // Clean evaluation with no @!View -> authoritative: true (safe to fall back & clear stale view)
+    const removedRes = await client.probeDocumentViews("/vault", "notes/a.md");
+    expect(removedRes).toEqual({
+      views: [],
+      authoritative: true,
+      declaredEditorIds: [],
+    });
+
+    // Evaluation error -> authoritative: false (preserve persisted view preference)
+    evalImpl = async () => ({
+      version: 1,
+      irVersion: 1,
+      ir: null,
+      title: null,
+      manifest: {},
+      error: "Transient parse error",
+      missingImports: [],
+      missingData: [],
+    });
+    const errorRes = await client.probeDocumentViews("/vault", "notes/b.md");
+    expect(errorRes.authoritative).toBe(false);
+
+    // Network/transport rejection -> authoritative: false
+    evalImpl = async () => {
+      throw new Error("Offline");
+    };
+    const netErrRes = await client.probeDocumentViews("/vault", "notes/c.md");
+    expect(netErrRes.authoritative).toBe(false);
+  });
 });

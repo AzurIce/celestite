@@ -23,7 +23,11 @@ import {
 import { renderFileTypeIcon } from "../components/FileIcons";
 import { OutlineRailIcon } from "../components/Icons";
 import { getNotistClient } from "../notist/client";
-import type { DiscoveredPackageView } from "../notist/packageViews";
+import {
+  isNotistPackageViewEditorId,
+  parseNotistPackageViewKey,
+  type DiscoveredPackageView,
+} from "../notist/packageViews";
 import { getAssetHotReload } from "../store/assetHotReload";
 import { scrollNotistHostToHeading } from "../notist/documentHost";
 import type { RenderedHeading } from "../notist/types";
@@ -65,12 +69,16 @@ import {
   isMobileEditableDocumentKind,
   parseReaderLocation,
   READER_FONT_SIZE_PX,
+  readMobileFileViews,
   readReaderPreferences,
   readRecentReads,
   recordRecentRead,
+  removeMobileFileViewsByPrefix,
   removeRecentReadsByPrefix,
+  renameMobileFileViewsByPrefix,
   renameRecentReadsByPrefix,
   resolveMobileLinkTarget,
+  setMobileFileView,
   writeReaderPreferences,
   type ReaderFontSize,
   type ReaderPreferences,
@@ -408,11 +416,52 @@ export default function MobileReaderApp() {
   const isPackageViewActive = createMemo(
     () =>
       currentDocKind() === "notist" &&
-      activePackageViewId() !== "reader" &&
-      availablePackageViews().some((v) => v.editorId === activePackageViewId()),
+      isNotistPackageViewEditorId(activePackageViewId()),
   );
 
-  const selectDocumentView = (viewId: string) => {
+  const mobileSwitcherViews = createMemo<
+    Array<{ editorId: string; title: string }>
+  >(() => {
+    const discovered = availablePackageViews().map((v) => ({
+      editorId: v.editorId,
+      title: v.definition.title,
+    }));
+    const activeId = activePackageViewId();
+    if (
+      isPackageViewActive() &&
+      !discovered.some((v) => v.editorId === activeId)
+    ) {
+      const viewKey = parseNotistPackageViewKey(activeId) ?? activeId;
+      const colonIdx = viewKey.lastIndexOf(":");
+      const fallbackTitle =
+        colonIdx >= 0 && colonIdx < viewKey.length - 1
+          ? viewKey.slice(colonIdx + 1)
+          : viewKey;
+      return [...discovered, { editorId: activeId, title: fallbackTitle }];
+    }
+    return discovered;
+  });
+
+  const resolveInitialMobileViewId = (
+    vKey: string,
+    relPath: string | null,
+  ): string => {
+    if (!relPath || classifyMobileDocumentKind(relPath) !== "notist") {
+      return "reader";
+    }
+    const saved = readMobileFileViews(vKey)[relPath];
+    return saved && isNotistPackageViewEditorId(saved) ? saved : "reader";
+  };
+
+  const selectDocumentView = (
+    viewId: string,
+    options: { persist?: boolean } = {},
+  ) => {
+    const persist = options.persist ?? true;
+    const path = currentPath();
+    if (persist && path && currentDocKind() === "notist") {
+      setMobileFileView(vaultKey(), path, viewId);
+    }
     if (viewId === activePackageViewId()) return;
     if (viewId !== "reader") {
       window.getSelection()?.removeAllRanges();
@@ -694,6 +743,9 @@ export default function MobileReaderApp() {
       const initialPath = currentPath();
       if (initialPath) {
         setRecentReads(recordRecentRead(vKey, initialPath));
+        if (!pendingAnchor() && !targetLine()) {
+          setActivePackageViewId(resolveInitialMobileViewId(vKey, initialPath));
+        }
       } else {
         setRecentReads(readRecentReads(vKey));
       }
@@ -731,6 +783,13 @@ export default function MobileReaderApp() {
     }
 
     if (relPath && relPath === prevPath) {
+      if (options.anchor || options.line) {
+        // Navigating to a heading/source line temporarily displays the reader
+        // without overwriting the user's persisted package view preference.
+        if (activePackageViewId() !== "reader") {
+          setActivePackageViewId("reader");
+        }
+      }
       if (options.anchor) {
         setPendingAnchor(options.anchor);
       }
@@ -745,8 +804,12 @@ export default function MobileReaderApp() {
       setEditingDirty(false);
     }
 
+    const nextViewId =
+      options.anchor || options.line
+        ? "reader"
+        : resolveInitialMobileViewId(vaultKey(), relPath);
     setCurrentPath(relPath);
-    setActivePackageViewId("reader");
+    setActivePackageViewId(nextViewId);
     setAvailablePackageViews([]);
     setPendingAnchor(options.anchor ?? null);
     setTargetLine(options.line ?? null);
@@ -1446,7 +1509,7 @@ export default function MobileReaderApp() {
               !editing() &&
               currentPath() &&
               currentDocKind() === "notist" &&
-              availablePackageViews().length > 0
+              mobileSwitcherViews().length > 0
             }
           >
             <div
@@ -1468,7 +1531,7 @@ export default function MobileReaderApp() {
               >
                 阅读
               </button>
-              <For each={availablePackageViews()}>
+              <For each={mobileSwitcherViews()}>
                 {(view) => (
                   <button
                     type="button"
@@ -1483,7 +1546,7 @@ export default function MobileReaderApp() {
                     }}
                     onClick={() => selectDocumentView(view.editorId)}
                   >
-                    {view.definition.title}
+                    {view.title}
                   </button>
                 )}
               </For>
@@ -1689,15 +1752,15 @@ export default function MobileReaderApp() {
                       onHeadingsChange={setHeadings}
                       onAvailableViewsChange={(views) => {
                         setAvailablePackageViews(views);
-                        const cur = activePackageViewId();
-                        if (
-                          cur !== "reader" &&
-                          !views.some((v) => v.editorId === cur)
-                        ) {
-                          setActivePackageViewId("reader");
-                        }
                       }}
-                      onSelectView={selectDocumentView}
+                      onSelectView={(viewId) => selectDocumentView(viewId)}
+                      onViewMissingAuthoritatively={() => {
+                        const p = currentPath();
+                        if (p) {
+                          setMobileFileView(vaultKey(), p, "reader");
+                        }
+                        setActivePackageViewId("reader");
+                      }}
                       onNavigateLink={handleNavigateLink}
                       onOpenLocation={(path, line) =>
                         openFile(path, { line: line ?? null })
@@ -1972,6 +2035,7 @@ export default function MobileReaderApp() {
             setRecentReads(
               renameRecentReadsByPrefix(vaultKey(), oldPath, newPath),
             );
+            renameMobileFileViewsByPrefix(vaultKey(), oldPath, newPath);
             const cur = currentPath();
             if (cur) {
               const remapped = remapPathAfterRename(cur, oldPath, newPath);
@@ -1983,6 +2047,7 @@ export default function MobileReaderApp() {
           }}
           onDeletedEntry={(relPath) => {
             setRecentReads(removeRecentReadsByPrefix(vaultKey(), relPath));
+            removeMobileFileViewsByPrefix(vaultKey(), relPath);
             if (isPathAffectedByDelete(currentPath(), relPath)) {
               setEditing(false);
               setEditingDirty(false);

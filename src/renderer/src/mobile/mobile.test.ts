@@ -17,11 +17,15 @@ import {
   fuzzyFilterFilePaths,
   isMobileEditableDocumentKind,
   parseReaderLocation,
+  readMobileFileViews,
   readReaderPreferences,
   readRecentReads,
   recordRecentRead,
+  removeMobileFileViewsByPrefix,
+  renameMobileFileViewsByPrefix,
   resolveMobileLinkTarget,
   resolveShellMode,
+  setMobileFileView,
   writeReaderPreferences,
 } from "./mode";
 import {
@@ -332,6 +336,67 @@ describe("Mobile reader document classification, search, outline, and link resol
     const updated = readRecentReads("vault-a");
     expect(updated).toHaveLength(20);
     expect(updated[0]?.path).toBe("notes/doc-10.md");
+  });
+
+  test("persists mobile per-file package views with LRU 200 bound, reader deletion, and rename/delete sync", () => {
+    installMemoryStorage();
+
+    // Only notist-pkg-view:* entries are persisted; reader deletes key
+    setMobileFileView(
+      "vault-a",
+      "notes/timeline.md",
+      "notist-pkg-view:view:timeline",
+    );
+    setMobileFileView("vault-a", "notes/ignored.md", "plain-text");
+    expect(readMobileFileViews("vault-a")).toEqual({
+      "notes/timeline.md": "notist-pkg-view:view:timeline",
+    });
+
+    // Rename folder migrates prefix; renaming extension to non-notist drops entry
+    setMobileFileView(
+      "vault-a",
+      "notes/sub/slides.md",
+      "notist-pkg-view:view:slides",
+    );
+    renameMobileFileViewsByPrefix("vault-a", "notes/sub", "decks");
+    expect(readMobileFileViews("vault-a")).toEqual({
+      "notes/timeline.md": "notist-pkg-view:view:timeline",
+      "decks/slides.md": "notist-pkg-view:view:slides",
+    });
+
+    renameMobileFileViewsByPrefix(
+      "vault-a",
+      "decks/slides.md",
+      "decks/slides.txt",
+    );
+    expect(readMobileFileViews("vault-a")).toEqual({
+      "notes/timeline.md": "notist-pkg-view:view:timeline",
+    });
+
+    // Switching back to reader deletes entry
+    setMobileFileView("vault-a", "notes/timeline.md", "reader");
+    expect(readMobileFileViews("vault-a")).toEqual({});
+
+    // Enforce 200-entry LRU bound
+    for (let i = 0; i < 205; i += 1) {
+      setMobileFileView(
+        "vault-a",
+        `notes/v-${i}.md`,
+        "notist-pkg-view:view:demo",
+      );
+    }
+    // Touch oldest surviving entry (v-5) to promote to tail
+    setMobileFileView("vault-a", "notes/v-5.md", "notist-pkg-view:view:demo");
+    const bounded = readMobileFileViews("vault-a");
+    const keys = Object.keys(bounded);
+    expect(keys).toHaveLength(200);
+    expect(bounded["notes/v-0.md"]).toBeUndefined();
+    expect(bounded["notes/v-4.md"]).toBeUndefined();
+    expect(keys[keys.length - 1]).toBe("notes/v-5.md");
+
+    // Prefix delete cleans folder entries
+    removeMobileFileViewsByPrefix("vault-a", "notes");
+    expect(readMobileFileViews("vault-a")).toEqual({});
   });
 });
 

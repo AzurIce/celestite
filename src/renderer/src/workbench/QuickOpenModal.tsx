@@ -151,7 +151,12 @@ export function QuickOpenModal(props: QuickOpenModalProps) {
       void props.workspace.ensureDocumentByPath(item.path).then((doc) => {
         if (!doc) return;
         const editorId =
-          props.tabs.getAvailableEditors(doc)[0]?.id ?? "plain-text";
+          props.tabs.resolvePreferredProvider(doc, {
+            preferTextEditor: p.line !== null,
+            touchLru: true,
+          })?.id ??
+          props.tabs.getAvailableEditors(doc)[0]?.id ??
+          "plain-text";
         props.tabs.openSplitEditor(doc.id, editorId, "right");
         if (p.line !== null) {
           props.tabs.openLocation(

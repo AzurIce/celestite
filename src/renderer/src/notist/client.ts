@@ -198,6 +198,14 @@ function doesAssetPathMatchComponent(
  * renders HTML client-side via `@notist/html-wasm`, and registers required Web
  * Components on demand in the renderer.
  */
+export interface DocumentViewProbeResult {
+  views: DiscoveredPackageView[];
+  /** True when the document evaluated cleanly (no top-level eval error) so view absence is authoritative. */
+  authoritative: boolean;
+  /** Editor IDs declared by the document (even if ESM import failed), when authoritative. */
+  declaredEditorIds: string[];
+}
+
 export class NotistClient {
   private readonly componentStates = new Map<string, InternalComponentState>();
   private readonly loadingComponents = new Map<string, Promise<void>>();
@@ -211,7 +219,7 @@ export class NotistClient {
   private readonly usedViewEntryRevs = new Map<string, number>();
   private readonly inflightProbes = new Map<
     string,
-    { key: string; promise: Promise<DiscoveredPackageView[]> }
+    { key: string; promise: Promise<DocumentViewProbeResult> }
   >();
   private readonly evalCache = new Map<string, EvalCacheEntry>();
   private readonly inflightEvaluations = new Map<
@@ -714,14 +722,16 @@ export class NotistClient {
    * 2. Legacy `inspectDocument({ stages: ["evaluated"], maxNodes: 0 })`.
    * 3. Legacy `renderDocument` fallback for `[[component]]` `celestiteView` exports.
    */
-  async discoverDocumentViews(
+  async probeDocumentViews(
     rootPath: string,
     relPath: string,
     content?: string,
     options: { forceReload?: boolean } = {},
-  ): Promise<DiscoveredPackageView[]> {
+  ): Promise<DocumentViewProbeResult> {
     const norm = normalizeNotistRelPath(relPath);
-    if (!rootPath || !norm) return [];
+    if (!rootPath || !norm) {
+      return { views: [], authoritative: false, declaredEditorIds: [] };
+    }
 
     const forceReload = Boolean(options.forceReload);
     const probeKey = `${this.workspaceEpoch}\0${this.hotReloadVersion}\0${forceReload ? "force" : "normal"}\0${rootPath}\0${norm}\0${content ?? "\x01disk"}`;
@@ -730,7 +740,7 @@ export class NotistClient {
       return inflight.promise;
     }
 
-    const promise = (async () => {
+    const promise = (async (): Promise<DocumentViewProbeResult> => {
       let declared: DeclaredViewAnnotation[] = [];
 
       if (this.supportsEvaluateDocument()) {
@@ -742,12 +752,20 @@ export class NotistClient {
           norm,
           content !== undefined ? { text: content } : {},
         ).catch(() => null);
+        const authoritative = Boolean(evalRes && !evalRes.error);
         declared = extractDeclaredViewsFromEvaluate(evalRes);
         this.recordDocumentDeclaredViews(norm, declared);
 
         if (declared.length > 0) {
           await this.ensureViewEntriesLoaded(declared, forceReload);
-          return this.getDocumentPackageViews(norm);
+          const views = this.getDocumentPackageViews(norm);
+          const declaredEditorIds = Array.from(
+            new Set([
+              ...declared.map((d) => buildPackageViewEditorId(d.viewKey)),
+              ...views.map((v) => v.editorId),
+            ]),
+          );
+          return { views, authoritative, declaredEditorIds };
         }
 
         const comps = evalRes?.manifest?.components ?? [];
@@ -761,7 +779,12 @@ export class NotistClient {
           await this.ensureComponentsRegistered(comps);
           this.recordDocumentComponents(norm, comps, "render");
         }
-        return this.getDocumentPackageViews(norm);
+        const views = this.getDocumentPackageViews(norm);
+        return {
+          views,
+          authoritative,
+          declaredEditorIds: views.map((v) => v.editorId),
+        };
       }
 
       if (this.supportsInspectDocument()) {
@@ -778,16 +801,31 @@ export class NotistClient {
           });
         }
 
+        const authoritative = Boolean(
+          inspectRes?.stages?.evaluated && !inspectRes.truncated,
+        );
         declared = extractDeclaredViewsFromInspect(inspectRes);
         this.recordDocumentDeclaredViews(norm, declared);
 
         if (declared.length > 0) {
           await this.ensureViewEntriesLoaded(declared, forceReload);
-          return this.getDocumentPackageViews(norm);
         }
+        const views = this.getDocumentPackageViews(norm);
+        const declaredEditorIds = Array.from(
+          new Set([
+            ...declared.map((d) => buildPackageViewEditorId(d.viewKey)),
+            ...views.map((v) => v.editorId),
+          ]),
+        );
+        return { views, authoritative, declaredEditorIds };
       }
 
-      return this.getDocumentPackageViews(norm);
+      const views = this.getDocumentPackageViews(norm);
+      return {
+        views,
+        authoritative: false,
+        declaredEditorIds: views.map((v) => v.editorId),
+      };
     })().finally(() => {
       if (this.inflightProbes.get(norm)?.promise === promise) {
         this.inflightProbes.delete(norm);
@@ -796,6 +834,21 @@ export class NotistClient {
 
     this.inflightProbes.set(norm, { key: probeKey, promise });
     return promise;
+  }
+
+  async discoverDocumentViews(
+    rootPath: string,
+    relPath: string,
+    content?: string,
+    options: { forceReload?: boolean } = {},
+  ): Promise<DiscoveredPackageView[]> {
+    const res = await this.probeDocumentViews(
+      rootPath,
+      relPath,
+      content,
+      options,
+    );
+    return res.views;
   }
 
   /**
@@ -833,6 +886,19 @@ export class NotistClient {
 
   supportsViewDiscovery(): boolean {
     return this.supportsEvaluateDocument() || this.supportsInspectDocument();
+  }
+
+  /**
+   * True when view discovery is not yet ready because the Notist LSP server
+   * is still starting or its initial status snapshot has not arrived yet.
+   */
+  isViewDiscoveryPending(notistLspEnabled = true): boolean {
+    if (this.supportsViewDiscovery()) return false;
+    const transport = getTransport();
+    if (!transport.capabilities.lspFull || !notistLspEnabled) return false;
+    const status = getLspClient().statuses()[NOTIST_SERVER_ID];
+    if (!status) return true;
+    return status.state === "idle" || status.state === "starting";
   }
 
   supportsVirtualDocuments(): boolean {

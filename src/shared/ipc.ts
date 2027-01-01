@@ -400,12 +400,16 @@ export interface PersistedEditorLayout {
   activePaneId: string | null;
 }
 
+export const MAX_PERSISTED_FILE_PROVIDERS = 300;
+
 export interface WorkspaceSessionState {
   expandedFolders: string[];
   tabs: PersistedTabState[];
   activeTabPath: string | null;
   /** Multi-pane editor split tree (falls back to legacy flat `tabs` when absent) */
   editorLayout?: PersistedEditorLayout;
+  /** Per-file remembered non-default editor providers (relPath -> editorId, LRU-ordered) */
+  fileProviders?: Record<string, string>;
   /** Active scope relative folder path within this vault ("" = vault root) */
   activeScopePath?: string;
   /** Preferred scope UI presentation for this vault ("pills" or "tree") */

@@ -5,6 +5,7 @@ import type {
   PersistedTabState,
   WorkspaceSessionState,
 } from "@shared/ipc";
+import { MAX_PERSISTED_FILE_PROVIDERS } from "../../../shared/ipc";
 import { getLspClient } from "../lsp/client";
 import { getNotistClient } from "../notist/client";
 import {
@@ -60,6 +61,69 @@ export interface OpenFileOptions {
   editorId?: string;
   preview?: boolean;
   paneId?: string;
+  /** Persist explicit `editorId` choice as the file's remembered provider (e.g. context menu "Open as ..."). */
+  rememberEditor?: boolean;
+}
+
+function touchFileProviderEntry(
+  prev: Record<string, string>,
+  relPath: string,
+  editorId: string,
+  maxEntries = MAX_PERSISTED_FILE_PROVIDERS,
+): Record<string, string> {
+  const keys = Object.keys(prev);
+  if (
+    prev[relPath] === editorId &&
+    keys.length > 0 &&
+    keys[keys.length - 1] === relPath &&
+    keys.length <= maxEntries
+  ) {
+    return prev;
+  }
+  const next: Record<string, string> = {};
+  for (const k of keys) {
+    if (k === relPath) continue;
+    next[k] = prev[k];
+  }
+  next[relPath] = editorId;
+  const nextKeys = Object.keys(next);
+  if (nextKeys.length > maxEntries) {
+    const excess = nextKeys.length - maxEntries;
+    for (let i = 0; i < excess; i += 1) {
+      delete next[nextKeys[i]];
+    }
+  }
+  return next;
+}
+
+function deleteFileProviderEntry(
+  prev: Record<string, string>,
+  relPath: string,
+): Record<string, string> {
+  if (!(relPath in prev)) return prev;
+  const next = { ...prev };
+  delete next[relPath];
+  return next;
+}
+
+function sanitizeFileProvidersMap(
+  raw: Record<string, string> | undefined,
+  maxEntries = MAX_PERSISTED_FILE_PROVIDERS,
+): Record<string, string> {
+  if (!raw) return {};
+  const ordered = new Map<string, string>();
+  for (const [rawPath, rawEditorId] of Object.entries(raw)) {
+    const cleanPath = rawPath.trim().replace(/^\/+|\/+$/g, "");
+    const cleanEditorId =
+      typeof rawEditorId === "string" ? rawEditorId.trim() : "";
+    if (!cleanPath || !cleanEditorId) continue;
+    ordered.delete(cleanPath);
+    ordered.set(cleanPath, cleanEditorId);
+  }
+  const entries = Array.from(ordered.entries());
+  const bounded =
+    entries.length > maxEntries ? entries.slice(-maxEntries) : entries;
+  return Object.fromEntries(bounded);
 }
 
 export function collectPersistedTabPaths(
@@ -106,6 +170,9 @@ export function createTabManager(
   const [layoutState, setLayoutState] = createSignal<EditorLayoutState>(
     createInitialEditorLayout("pane-1"),
   );
+  const [fileProviders, setFileProviders] = createSignal<
+    Record<string, string>
+  >({});
   const [statusItemsMap, setStatusItemsMap] = createSignal<
     Record<string, StatusItem[]>
   >({});
@@ -343,12 +410,65 @@ export function createTabManager(
     });
   };
 
+  const isTextEditorTab = (editorId: string): boolean => {
+    const provider = resolver.getProvider(editorId);
+    return Boolean(
+      provider &&
+      provider.isTextEditor !== false &&
+      provider.loadsText !== false,
+    );
+  };
+
+  const rememberFileProvider = (doc: NoteDocument, editorId: string) => {
+    if (doc.virtualUri) return;
+    const relPath = getDocPath(doc);
+    if (!relPath) return;
+    const defaultId = resolver.resolveDefault(doc)?.id;
+    if (defaultId && editorId === defaultId) {
+      setFileProviders((prev) => deleteFileProviderEntry(prev, relPath));
+      return;
+    }
+    setFileProviders((prev) => touchFileProviderEntry(prev, relPath, editorId));
+  };
+
+  const clearFileProvider = (relPath: string) => {
+    if (!relPath) return;
+    setFileProviders((prev) => deleteFileProviderEntry(prev, relPath));
+  };
+
+  const resolvePreferredProvider = (
+    doc: NoteDocument,
+    options: { preferTextEditor?: boolean; touchLru?: boolean } = {},
+  ): EditorProviderDefinition | undefined => {
+    if (!doc.virtualUri) {
+      const relPath = getDocPath(doc);
+      const rememberedId = relPath ? fileProviders()[relPath] : undefined;
+      if (rememberedId) {
+        if (!options.preferTextEditor || isTextEditorTab(rememberedId)) {
+          if (resolver.canOpenWith(rememberedId, doc)) {
+            const provider = resolver.getProvider(rememberedId);
+            if (provider) {
+              if (options.touchLru) {
+                setFileProviders((prev) =>
+                  touchFileProviderEntry(prev, relPath, rememberedId),
+                );
+              }
+              return provider;
+            }
+          }
+        }
+      }
+    }
+    return resolver.resolveDefault(doc);
+  };
+
   const openFile = (docId: string, options: OpenFileOptions = {}) => {
     const doc = workspace.getDocument(docId);
     if (!doc) return;
 
     const preview = options.preview ?? false;
     const preferredEditorId = options.editorId;
+    const rememberEditor = options.rememberEditor ?? false;
     const state = layoutState();
     const targetPaneId =
       options.paneId && state.panes[options.paneId]
@@ -372,10 +492,16 @@ export function createTabManager(
     if (existing) {
       if (
         preferredEditorId &&
-        resolver.getProvider(preferredEditorId) &&
-        existing.editorId !== preferredEditorId
+        resolver.canOpenWith(preferredEditorId, doc) &&
+        resolver.getProvider(preferredEditorId)
       ) {
-        switchTabEditor(existing.id, preferredEditorId);
+        if (existing.editorId !== preferredEditorId) {
+          switchTabEditor(existing.id, preferredEditorId, {
+            remember: rememberEditor,
+          });
+        } else if (rememberEditor) {
+          rememberFileProvider(doc, preferredEditorId);
+        }
       }
       if (!preview && existing.preview) {
         pinTab(existing.id);
@@ -384,10 +510,19 @@ export function createTabManager(
       return;
     }
 
-    const provider = preferredEditorId
-      ? resolver.getProvider(preferredEditorId)
-      : resolver.resolveDefault(doc);
+    const explicitValid = Boolean(
+      preferredEditorId &&
+      resolver.canOpenWith(preferredEditorId, doc) &&
+      resolver.getProvider(preferredEditorId),
+    );
+    const provider = explicitValid
+      ? resolver.getProvider(preferredEditorId!)
+      : resolvePreferredProvider(doc, { touchLru: true });
     if (!provider) return;
+
+    if (explicitValid && rememberEditor) {
+      rememberFileProvider(doc, provider.id);
+    }
 
     ensureLoadedForProvider(docId, provider.id);
 
@@ -433,15 +568,6 @@ export function createTabManager(
     if (replacedPreviewId) {
       cleanupClosedTabResources([replacedPreviewId]);
     }
-  };
-
-  const isTextEditorTab = (editorId: string): boolean => {
-    const provider = resolver.getProvider(editorId);
-    return Boolean(
-      provider &&
-      provider.isTextEditor !== false &&
-      provider.loadsText !== false,
-    );
   };
 
   const openLocation = (
@@ -492,19 +618,16 @@ export function createTabManager(
       if (matchedExistingTab) {
         activateTab(matchedExistingTab.id, targetPaneId);
       } else {
-        const currentPane = layoutState().panes[targetPaneId];
-        const currentActive = currentPane?.tabs.find(
-          (t) => t.id === currentPane.activeTabId,
-        );
-        const preferredEditorId =
-          opts.preferTextEditorPane &&
-          currentActive &&
-          !isTextEditorTab(currentActive.editorId)
-            ? resolver.resolveDefault(doc)?.id
-            : undefined;
+        const preferredEditorId = opts.preferTextEditorPane
+          ? resolvePreferredProvider(doc, {
+              preferTextEditor: true,
+              touchLru: true,
+            })?.id
+          : undefined;
         openFile(doc.id, {
           preview: false,
           paneId: targetPaneId,
+          rememberEditor: false,
           ...(preferredEditorId ? { editorId: preferredEditorId } : {}),
         });
       }
@@ -567,12 +690,22 @@ export function createTabManager(
     setPendingLocation((prev) => (prev && prev.seq === seq ? null : prev));
   };
 
-  const switchTabEditor = (tabId: string, editorId: string) => {
+  const switchTabEditor = (
+    tabId: string,
+    editorId: string,
+    options?: { remember?: boolean },
+  ) => {
     if (!resolver.getProvider(editorId)) return;
     const found = findPaneForTab(layoutState(), tabId);
     if (!found) return;
     ensureLoadedForProvider(found.tab.target.docId, editorId);
     viewStateByTab.delete(tabId);
+    if (options?.remember !== false) {
+      const doc = workspace.getDocument(found.tab.target.docId);
+      if (doc) {
+        rememberFileProvider(doc, editorId);
+      }
+    }
     setLayoutState((prev) =>
       updatePaneTabs(
         prev,
@@ -708,6 +841,78 @@ export function createTabManager(
       }
     }
     return unreferenced;
+  };
+
+  const handlePathsRenamed = (
+    oldPath: string,
+    newPath: string,
+    isFolder: boolean,
+  ) => {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    setFileProviders((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      const prefix = `${oldPath}/`;
+      let changed = false;
+      const ordered = new Map<string, string>();
+
+      for (const key of keys) {
+        const editorId = prev[key];
+        let nextKey = key;
+        if (!isFolder && key === oldPath) {
+          nextKey = newPath;
+          changed = true;
+        } else if (isFolder && key.startsWith(prefix)) {
+          nextKey = `${newPath}/${key.slice(prefix.length)}`;
+          changed = true;
+        }
+
+        if (nextKey !== key) {
+          const doc = workspace.documents.find(
+            (d) => !d.virtualUri && getDocPath(d) === nextKey,
+          );
+          if (doc) {
+            if (
+              !resolver.canOpenWith(editorId, doc) ||
+              editorId === resolver.resolveDefault(doc)?.id
+            ) {
+              continue;
+            }
+          }
+        }
+
+        ordered.delete(nextKey);
+        ordered.set(nextKey, editorId);
+      }
+
+      return changed ? Object.fromEntries(ordered) : prev;
+    });
+  };
+
+  const handlePathsDeleted = (path: string, isFolder: boolean) => {
+    if (!path) return;
+    setFileProviders((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      const prefix = `${path}/`;
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const key of keys) {
+        const matches = isFolder
+          ? key === path || key.startsWith(prefix)
+          : key === path;
+        if (matches) {
+          changed = true;
+          continue;
+        }
+        next[key] = prev[key];
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const restoreFileProviders = (saved?: Record<string, string>) => {
+    setFileProviders(sanitizeFileProvidersMap(saved));
   };
 
   const handleFileRenamed = (docId: string) => {
@@ -1057,7 +1262,9 @@ export function createTabManager(
     const draggedDocId = draggingFileDocId();
     if (draggedDocId) {
       const doc = workspace.getDocument(draggedDocId);
-      const provider = doc ? resolver.resolveDefault(doc) : undefined;
+      const provider = doc
+        ? resolvePreferredProvider(doc, { touchLru: true })
+        : undefined;
       if (doc && provider) {
         if (
           target.kind === "tabbar" ||
@@ -1432,6 +1639,7 @@ export function createTabManager(
     setStatusItems,
     setTabStatusItems,
     getAvailableEditors,
+    resolvePreferredProvider,
     getProviderLabel,
     multiViewDocIds,
     findTabById,
@@ -1455,6 +1663,9 @@ export function createTabManager(
     closeTabsForDocs,
     getUnreferencedDocIdsAfterClose,
     handleFileRenamed,
+    handlePathsRenamed,
+    handlePathsDeleted,
+    clearFileProvider,
     // Multi-pane & drag-drop
     moveTab,
     splitTab,
@@ -1487,6 +1698,8 @@ export function createTabManager(
     saveActiveTab,
     isTabDirty,
     // Persistence
+    fileProviders,
+    restoreFileProviders,
     serializeTabs,
     restoreTabs,
   };

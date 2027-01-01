@@ -62,6 +62,7 @@ export interface MobileDocumentViewProps {
   onHeadingsChange: (headings: RenderedHeading[]) => void;
   onAvailableViewsChange?: (views: DiscoveredPackageView[]) => void;
   onSelectView?: (viewId: string) => void;
+  onViewMissingAuthoritatively?: () => void;
   onNavigateLink: (rawTarget: string) => void;
   onOpenLocation: (relPath: string, line?: number) => void;
   onAuthRequired: () => void;
@@ -257,6 +258,9 @@ export function MobileDocumentView(props: MobileDocumentViewProps) {
                 sourceText={props.sourceText}
                 onOpenLocation={props.onOpenLocation}
                 onSwitchToReader={() => props.onSelectView?.("reader")}
+                onViewMissingAuthoritatively={
+                  props.onViewMissingAuthoritatively
+                }
                 onAuthRequired={props.onAuthRequired}
               />
             );

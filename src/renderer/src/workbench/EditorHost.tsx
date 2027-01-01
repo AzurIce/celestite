@@ -150,7 +150,24 @@ export function EditorHost(props: EditorHostProps) {
       const plain = props.tabs.getPaneActiveProvider(props.paneId);
       return plain ? [plain] : [];
     }
-    return props.tabs.getPaneAvailableEditors(props.paneId);
+    const editors = props.tabs.getPaneAvailableEditors(props.paneId);
+    const activeProvider = props.tabs.getPaneActiveProvider(props.paneId);
+    if (activeProvider && !editors.some((e) => e.id === activeProvider.id)) {
+      // Insert placeholder dynamic provider before fallback providers to match
+      // ROLE_ORDER and avoid button jump once discovery completes.
+      if (activeProvider.role !== "fallback") {
+        const fallbackIdx = editors.findIndex((e) => e.role === "fallback");
+        if (fallbackIdx !== -1) {
+          return [
+            ...editors.slice(0, fallbackIdx),
+            activeProvider,
+            ...editors.slice(fallbackIdx),
+          ];
+        }
+      }
+      return [...editors, activeProvider];
+    }
+    return editors;
   };
 
   return (

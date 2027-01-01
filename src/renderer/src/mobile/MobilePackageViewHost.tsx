@@ -23,6 +23,7 @@ export interface MobilePackageViewHostProps {
   sourceText?: string | null;
   onOpenLocation: (relPath: string, line?: number) => void;
   onSwitchToReader: () => void;
+  onViewMissingAuthoritatively?: () => void;
   onAuthRequired: () => void;
 }
 
@@ -45,6 +46,7 @@ export function MobilePackageViewHost(props: MobilePackageViewHostProps) {
 
   const [mountError, setMountError] = createSignal<string | null>(null);
   const [probing, setProbing] = createSignal(false);
+  const [hasProbedOnce, setHasProbedOnce] = createSignal(false);
   const [mountNonce, setMountNonce] = createSignal(0);
   const [rawText, setRawText] = createSignal<string>(props.sourceText ?? "");
   const [containerEl, setContainerEl] = createSignal<
@@ -119,27 +121,54 @@ export function MobilePackageViewHost(props: MobilePackageViewHostProps) {
     },
   );
 
-  // Ensure the declared view definition is loaded when entering directly.
+  // Reset initial-probe state when switching files or views.
+  createEffect(
+    () => ({ path: props.relPath, editorId: props.editorId }),
+    () => {
+      setHasProbedOnce(false);
+    },
+  );
+
+  // Ensure the declared view definition is loaded when entering directly,
+  // and silently fall back to reader if an authoritative evaluation confirms
+  // the document no longer declares this view.
   createEffect(
     () => ({
       root: props.vaultRoot,
       path: props.relPath,
+      editorId: props.editorId,
       hasView: Boolean(resolvedView()),
       tick: props.refreshTick,
     }),
-    ({ root, path, hasView }) => {
-      if (!root || !path || hasView) return;
+    ({ root, path, editorId, hasView }) => {
+      if (!root || !path) return;
+      if (hasView) {
+        setHasProbedOnce(true);
+        return;
+      }
       setProbing(true);
       let cancelled = false;
       void notistClient
-        .discoverDocumentViews(root, path)
+        .probeDocumentViews(root, path)
+        .then((result) => {
+          if (cancelled) return;
+          const stillDeclared =
+            result.views.some((v) => v.editorId === editorId) ||
+            result.declaredEditorIds.includes(editorId);
+          if (result.authoritative && !stillDeclared) {
+            props.onViewMissingAuthoritatively?.();
+          }
+        })
         .catch((err) => {
           if (isAuthStatusError(err)) {
             props.onAuthRequired();
           }
         })
         .finally(() => {
-          if (!cancelled) setProbing(false);
+          if (!cancelled) {
+            setProbing(false);
+            setHasProbedOnce(true);
+          }
         });
       return () => {
         cancelled = true;
@@ -206,7 +235,6 @@ export function MobilePackageViewHost(props: MobilePackageViewHostProps) {
             readPackageAsset: (assetPath) =>
               notistClient.readPackageAsset(assetPath),
             openLocation: (relPath, line) => {
-              props.onSwitchToReader();
               props.onOpenLocation(relPath, line + 1);
             },
             setHoverHighlight: () => {
@@ -253,6 +281,10 @@ export function MobilePackageViewHost(props: MobilePackageViewHostProps) {
     setMountNonce((n) => n + 1);
   };
 
+  const waitingForProbe = () =>
+    !resolvedView() &&
+    (probing() || (notistClient.supportsViewDiscovery() && !hasProbedOnce()));
+
   return (
     <div class="mobile-pkg-view-shell">
       <div
@@ -291,11 +323,11 @@ export function MobilePackageViewHost(props: MobilePackageViewHostProps) {
         )}
       </Show>
 
-      <Show when={!mountError() && !resolvedView() && probing()}>
+      <Show when={!mountError() && !resolvedView() && waitingForProbe()}>
         <div class="mobile-reader-status">正在加载交互视图…</div>
       </Show>
 
-      <Show when={!mountError() && !resolvedView() && !probing()}>
+      <Show when={!mountError() && !resolvedView() && !waitingForProbe()}>
         <div class="mobile-reader-error">
           <p class="mobile-reader-error-title">交互视图暂不可用</p>
           <p class="mobile-reader-error-detail">

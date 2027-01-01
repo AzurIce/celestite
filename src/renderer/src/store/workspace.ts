@@ -171,6 +171,17 @@ function findFolderNode(
   return null;
 }
 
+export interface WorkspacePathRenameEvent {
+  oldPath: string;
+  newPath: string;
+  isFolder: boolean;
+}
+
+export interface WorkspacePathDeleteEvent {
+  path: string;
+  isFolder: boolean;
+}
+
 export function getDocPath(doc: NoteDocument): string {
   return doc.folder ? `${doc.folder}/${doc.name}` : doc.name;
 }
@@ -458,6 +469,12 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   >();
   const workspaceCloseListeners = new Set<() => void>();
   const removedDocsListeners = new Set<(docIds: string[]) => void>();
+  const pathsRenamedListeners = new Set<
+    (event: WorkspacePathRenameEvent) => void
+  >();
+  const pathsDeletedListeners = new Set<
+    (event: WorkspacePathDeleteEvent) => void
+  >();
   const editedDocListeners = new Set<(docId: string) => void>();
   const docContentChangeListeners = new Set<
     (event: DocChangeBroadcast) => void
@@ -498,6 +515,20 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
   const onDocsRemoved = (listener: (docIds: string[]) => void) => {
     removedDocsListeners.add(listener);
     return () => removedDocsListeners.delete(listener);
+  };
+
+  const onPathsRenamed = (
+    listener: (event: WorkspacePathRenameEvent) => void,
+  ) => {
+    pathsRenamedListeners.add(listener);
+    return () => pathsRenamedListeners.delete(listener);
+  };
+
+  const onPathsDeleted = (
+    listener: (event: WorkspacePathDeleteEvent) => void,
+  ) => {
+    pathsDeletedListeners.add(listener);
+    return () => pathsDeletedListeners.delete(listener);
   };
 
   const onDocEdited = (listener: (docId: string) => void) => {
@@ -1886,6 +1917,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     if (currentRoot) {
       renameUnsavedDraft(currentRoot, oldPath, newPath, draftStorage);
     }
+    for (const listener of pathsRenamedListeners) {
+      listener({ oldPath, newPath, isFolder: false });
+    }
     void refreshGitStatus();
     return true;
   };
@@ -1987,6 +2021,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         draftStorage,
       );
     }
+    for (const listener of pathsRenamedListeners) {
+      listener({ oldPath, newPath, isFolder: true });
+    }
     void refreshGitStatus();
     return true;
   };
@@ -2008,6 +2045,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       removeUnsavedDraft(currentRoot, relPath, draftStorage);
     }
     setDocuments((draft) => draft.filter((d) => d.id !== docId));
+    for (const listener of pathsDeletedListeners) {
+      listener({ path: relPath, isFolder: false });
+    }
     void refreshGitStatus();
     return [docId];
   };
@@ -2061,6 +2101,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       void updateSettings({ scopes: remainingScopes });
     }
 
+    for (const listener of pathsDeletedListeners) {
+      listener({ path: folderPath, isFolder: true });
+    }
     void refreshGitStatus();
     return removedIds;
   };
@@ -2110,6 +2153,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
       if (currentRoot) {
         renameUnsavedDraft(currentRoot, oldPath, newPath, draftStorage);
       }
+      for (const listener of pathsRenamedListeners) {
+        listener({ oldPath, newPath, isFolder: false });
+      }
       expandAncestors(targetFolder);
       void refreshGitStatus();
       return true;
@@ -2133,6 +2179,9 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
         newPath,
         draftStorage,
       );
+    }
+    for (const listener of pathsRenamedListeners) {
+      listener({ oldPath, newPath, isFolder: true });
     }
     expandAncestors(targetFolder);
     void refreshGitStatus();
@@ -2551,6 +2600,8 @@ export function createWorkspaceState(options?: CreateWorkspaceStateOptions) {
     onWorkspaceSwitched,
     onWorkspaceClosed,
     onDocsRemoved,
+    onPathsRenamed,
+    onPathsDeleted,
     onDocEdited,
     onDocContentChanged,
     getDocument,

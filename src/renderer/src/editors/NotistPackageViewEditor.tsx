@@ -9,6 +9,7 @@ import {
   clearInspectHoverHighlightIfDoc,
   setInspectHoverHighlight,
 } from "./cm/inspectHighlight";
+import { getLspClient } from "../lsp/client";
 import { getNotistClient } from "../notist/client";
 import {
   createCelestiteViewHost,
@@ -49,6 +50,7 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
 
   const [mountError, setMountError] = createSignal<string | null>(null);
   const [probing, setProbing] = createSignal(false);
+  const [hasProbedOnce, setHasProbedOnce] = createSignal(false);
   const [mountNonce, setMountNonce] = createSignal(0);
   const [hotReloadTick, setHotReloadTick] = createSignal(0);
   const [containerEl, setContainerEl] = createSignal<
@@ -74,6 +76,40 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
     if (!path) return undefined;
     return notistClient.getPackageViewByEditorId(props.editorId, path);
   });
+
+  const isNotistLspEnabled = createMemo(() => {
+    const server = getLspClient()
+      .getAllServers(props.ctx.workspace.settings())
+      .find((s) => s.id === "notist");
+    return Boolean(server?.enabled);
+  });
+
+  const discoveryPending = createMemo(() =>
+    notistClient.isViewDiscoveryPending(isNotistLspEnabled()),
+  );
+
+  // Reset probe tracking when switching to a different document or editorId.
+  createEffect(
+    () => ({ path: docPath(), editorId: props.editorId }),
+    () => {
+      setHasProbedOnce(false);
+    },
+  );
+
+  // Ensure the Notist LSP server is started when a package view tab opens while
+  // LSP is still idle.
+  createEffect(
+    () => ({
+      pending: discoveryPending(),
+      enabled: isNotistLspEnabled(),
+      statusState: getLspClient().statuses().notist?.state,
+    }),
+    ({ pending, enabled, statusState }) => {
+      if (pending && enabled && statusState === "idle") {
+        void getLspClient().ensureStarted("notist");
+      }
+    },
+  );
 
   const disposeMountedView = () => {
     const instance = activeInstance;
@@ -129,25 +165,41 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
     () => ({
       root: rootPath(),
       path: docPath(),
+      editorId: props.editorId,
       canDiscover: notistClient.supportsViewDiscovery(),
       hasView: Boolean(resolvedView()),
       hotReload: hotReloadTick(),
       loaded: docLoaded(),
     }),
-    ({ root, path, canDiscover, hasView, hotReload }) => {
+    ({ root, path, editorId, canDiscover, hasView, hotReload }) => {
       if (!root || !path || !canDiscover) return;
-      if (hasView && hotReload === 0) return;
+      if (hasView && hotReload === 0) {
+        setHasProbedOnce(true);
+        return;
+      }
       const currentDoc = doc();
       const text = currentDoc?.loaded ? currentDoc.content : undefined;
       if (!hasView) {
         setProbing(true);
       }
       let cancelled = false;
-      void notistClient.discoverDocumentViews(root, path, text).finally(() => {
-        if (!cancelled) {
-          setProbing(false);
-        }
-      });
+      void notistClient
+        .probeDocumentViews(root, path, text)
+        .then((result) => {
+          if (cancelled) return;
+          const stillDeclared =
+            result.views.some((v) => v.editorId === editorId) ||
+            result.declaredEditorIds.includes(editorId);
+          if (result.authoritative && !stillDeclared) {
+            props.ctx.switchEditor?.("notist");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setProbing(false);
+            setHasProbedOnce(true);
+          }
+        });
       return () => {
         cancelled = true;
       };
@@ -352,8 +404,14 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
     }
   };
 
+  const waitingForProbe = () =>
+    !resolvedView() &&
+    (discoveryPending() ||
+      probing() ||
+      (notistClient.supportsViewDiscovery() && !hasProbedOnce()));
+
   const showUnavailable = () =>
-    docLoaded() && !resolvedView() && !probing() && !mountError();
+    docLoaded() && !resolvedView() && !waitingForProbe() && !mountError();
 
   return (
     <div class="notist-pkg-view-shell">
@@ -401,7 +459,11 @@ export function NotistPackageViewEditor(props: NotistPackageViewEditorProps) {
       </Show>
 
       <Show
-        when={!mountError() && !resolvedView() && (!docLoaded() || probing())}
+        when={
+          !mountError() &&
+          !resolvedView() &&
+          (!docLoaded() || waitingForProbe())
+        }
       >
         <div class="notist-pkg-view-state" role="status">
           <p class="notist-pkg-view-state-detail">Loading package view…</p>
