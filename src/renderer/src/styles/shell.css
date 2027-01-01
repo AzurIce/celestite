@@ -1358,6 +1358,7 @@ body.is-vault-rail-dragging * {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 2px 8px 24px;
   transition: background-color var(--dur-fast) var(--ease);
 }
@@ -6081,6 +6082,7 @@ body.is-view-dragging * {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 6px 6px 14px;
 }
 

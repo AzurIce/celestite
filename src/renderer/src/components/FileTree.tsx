@@ -6,6 +6,8 @@ import type {
   InlineCreateState,
   InlineRenameState,
   NoteDocument,
+  TreeFile,
+  TreeFolder,
   TreeNode,
 } from "../types";
 import { renderFileTypeIcon, renderFolderTypeIcon } from "./FileIcons";
@@ -192,18 +194,21 @@ export function FileTree(props: FileTreeProps) {
         />
       </Show>
 
-      <For each={props.nodes}>
-        {(node) => {
-          if (node.kind === "folder") {
-            const isExpanded = () => Boolean(props.expandedFolders[node.path]);
+      <For each={props.nodes} keyed={(node) => `${node.kind}:${node.path}`}>
+        {(nodeAccessor) => {
+          const initialNode = nodeAccessor();
+          if (initialNode.kind === "folder") {
+            const folderNode = () => nodeAccessor() as TreeFolder;
+            const folderPath = initialNode.path;
+            const isExpanded = () => Boolean(props.expandedFolders[folderPath]);
             const isRenaming = () =>
               props.inlineRename?.kind === "folder" &&
-              props.inlineRename.path === node.path;
-            const isDropTarget = () => props.dropTarget === node.path;
-            const isSelected = () => props.selectedPaths.has(node.path);
-            const isDragging = () => props.draggedPaths.has(node.path);
-            const git = () => props.getGitStatus(node.path);
-            const diag = () => props.getDiagnosticSummary?.(node.path);
+              props.inlineRename.path === folderPath;
+            const isDropTarget = () => props.dropTarget === folderPath;
+            const isSelected = () => props.selectedPaths.has(folderPath);
+            const isDragging = () => props.draggedPaths.has(folderPath);
+            const git = () => props.getGitStatus(folderPath);
+            const diag = () => props.getDiagnosticSummary?.(folderPath);
 
             return (
               <div
@@ -211,8 +216,8 @@ export function FileTree(props: FileTreeProps) {
                   "tree-folder-group": true,
                   "is-drop-target": isDropTarget(),
                 }}
-                onDragOver={(e) => props.onDragOverFolder(e, node.path)}
-                onDrop={(e) => props.onDropOnFolder(e, node.path)}
+                onDragOver={(e) => props.onDragOverFolder(e, folderPath)}
+                onDrop={(e) => props.onDropOnFolder(e, folderPath)}
               >
                 <div
                   class={{
@@ -222,7 +227,7 @@ export function FileTree(props: FileTreeProps) {
                     "is-selected-folder":
                       !isSelected() &&
                       props.selectedPaths.size === 0 &&
-                      props.selectedFolder === node.path &&
+                      props.selectedFolder === folderPath &&
                       props.activeDocId === null,
                     "git-added": git() === "added",
                     "git-modified": git() === "modified",
@@ -230,7 +235,7 @@ export function FileTree(props: FileTreeProps) {
                     "git-ignored": git() === "ignored",
                   }}
                   style={{ "padding-left": `${6 + depth() * 14}px` }}
-                  data-tree-path={node.path}
+                  data-tree-path={folderPath}
                   role="treeitem"
                   tabindex={0}
                   aria-expanded={isExpanded() ? "true" : "false"}
@@ -239,21 +244,21 @@ export function FileTree(props: FileTreeProps) {
                   onMouseDown={(e) => {
                     if (e.shiftKey) e.preventDefault();
                   }}
-                  onClick={(e) => props.onClickNode(node, e)}
+                  onClick={(e) => props.onClickNode(folderNode(), e)}
                   onKeyDown={(e) => {
                     if (isRenaming()) return;
-                    props.onKeyDownNode(node, e);
+                    props.onKeyDownNode(folderNode(), e);
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    props.onContextMenuNode(node, e);
+                    props.onContextMenuNode(folderNode(), e);
                   }}
                   onDragStart={(e) => {
                     e.stopPropagation();
-                    e.dataTransfer?.setData("text/plain", node.path);
+                    e.dataTransfer?.setData("text/plain", folderPath);
                     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                    props.onDragStartNode(node);
+                    props.onDragStartNode(folderNode());
                   }}
                   onDragEnd={() => props.onDragEndItem()}
                 >
@@ -270,14 +275,16 @@ export function FileTree(props: FileTreeProps) {
                   </span>
                   <Show
                     when={isRenaming()}
-                    fallback={<span class="tree-label">{node.name}</span>}
+                    fallback={
+                      <span class="tree-label">{folderNode().name}</span>
+                    }
                   >
                     <InlineNameInput
-                      initialValue={node.name}
+                      initialValue={folderNode().name}
                       placeholder="Folder name"
                       onCommit={(name) =>
                         props.onCommitRename(
-                          { kind: "folder", path: node.path },
+                          { kind: "folder", path: folderPath },
                           name,
                         )
                       }
@@ -307,7 +314,7 @@ export function FileTree(props: FileTreeProps) {
                       style={{ left: `${12 + depth() * 14}px` }}
                     />
                     <FileTree
-                      nodes={node.children}
+                      nodes={folderNode().children}
                       documents={props.documents}
                       activeDocId={props.activeDocId}
                       selectedFolder={props.selectedFolder}
@@ -319,7 +326,7 @@ export function FileTree(props: FileTreeProps) {
                       dropTarget={props.dropTarget}
                       getGitStatus={props.getGitStatus}
                       getDiagnosticSummary={props.getDiagnosticSummary}
-                      parentPath={node.path}
+                      parentPath={folderPath}
                       depth={depth() + 1}
                       onClickNode={props.onClickNode}
                       onPinFile={props.onPinFile}
@@ -340,19 +347,22 @@ export function FileTree(props: FileTreeProps) {
             );
           }
 
-          const doc = () => props.documents.find((d) => d.id === node.docId);
-          const isActive = () => props.activeDocId === node.docId;
-          const isSelected = () => props.selectedPaths.has(node.path);
+          const fileNode = () => nodeAccessor() as TreeFile;
+          const filePath = initialNode.path;
+          const doc = () =>
+            props.documents.find((d) => d.id === fileNode().docId);
+          const isActive = () => props.activeDocId === fileNode().docId;
+          const isSelected = () => props.selectedPaths.has(filePath);
           const isRenaming = () =>
             props.inlineRename?.kind === "file" &&
-            props.inlineRename.docId === node.docId;
-          const isDragging = () => props.draggedPaths.has(node.path);
+            props.inlineRename.docId === fileNode().docId;
+          const isDragging = () => props.draggedPaths.has(filePath);
           const dirty = () => {
             const d = doc();
             return d ? isDocDirty(d) : false;
           };
-          const git = () => props.getGitStatus(node.path);
-          const diag = () => props.getDiagnosticSummary?.(node.path);
+          const git = () => props.getGitStatus(filePath);
+          const diag = () => props.getDiagnosticSummary?.(filePath);
 
           return (
             <div
@@ -367,7 +377,7 @@ export function FileTree(props: FileTreeProps) {
                 "git-ignored": git() === "ignored",
               }}
               style={{ "padding-left": `${6 + depth() * 14}px` }}
-              data-tree-path={node.path}
+              data-tree-path={filePath}
               role="treeitem"
               tabindex={0}
               aria-selected={isSelected() || isActive() ? "true" : "false"}
@@ -375,43 +385,46 @@ export function FileTree(props: FileTreeProps) {
               onMouseDown={(e) => {
                 if (e.shiftKey) e.preventDefault();
               }}
-              onClick={(e) => props.onClickNode(node, e)}
+              onClick={(e) => props.onClickNode(fileNode(), e)}
               onDblClick={(e) => {
                 if (e.ctrlKey || e.metaKey || e.shiftKey) return;
-                props.onPinFile(node.docId, node.folder);
+                const current = fileNode();
+                props.onPinFile(current.docId, current.folder);
               }}
               onKeyDown={(e) => {
                 if (isRenaming()) return;
-                props.onKeyDownNode(node, e);
+                props.onKeyDownNode(fileNode(), e);
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                props.onContextMenuNode(node, e);
+                props.onContextMenuNode(fileNode(), e);
               }}
               onDragStart={(e) => {
                 e.stopPropagation();
-                e.dataTransfer?.setData("text/plain", node.path);
+                e.dataTransfer?.setData("text/plain", filePath);
                 if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                props.onDragStartNode(node);
+                props.onDragStartNode(fileNode());
               }}
-              onDragOver={(e) => props.onDragOverFolder(e, node.folder)}
-              onDrop={(e) => props.onDropOnFolder(e, node.folder)}
+              onDragOver={(e) => props.onDragOverFolder(e, fileNode().folder)}
+              onDrop={(e) => props.onDropOnFolder(e, fileNode().folder)}
               onDragEnd={() => props.onDragEndItem()}
             >
               <span class="tree-chevron-slot" />
-              <span class="tree-icon">{renderFileTypeIcon(node.name)}</span>
+              <span class="tree-icon">
+                {renderFileTypeIcon(fileNode().name)}
+              </span>
               <Show
                 when={isRenaming()}
-                fallback={<span class="tree-label">{node.name}</span>}
+                fallback={<span class="tree-label">{fileNode().name}</span>}
               >
                 <InlineNameInput
-                  initialValue={node.name}
+                  initialValue={fileNode().name}
                   placeholder="file-name.md"
                   selectStem
                   onCommit={(name) =>
                     props.onCommitRename(
-                      { kind: "file", docId: node.docId },
+                      { kind: "file", docId: fileNode().docId },
                       name,
                     )
                   }

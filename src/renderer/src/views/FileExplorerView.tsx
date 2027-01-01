@@ -2,11 +2,18 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  flush,
   onSettled,
   Show,
 } from "solid-js";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { FileTree } from "../components/FileTree";
+import {
+  captureCollapseAllAnchor,
+  captureTreeRowAnchor,
+  findTreeRowByPath,
+  restoreTreeRowAnchor,
+} from "../components/treeScrollAnchor";
 import {
   CollapseAllIcon,
   FilePlusIcon,
@@ -195,17 +202,24 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   };
 
   const focusTreePath = (path: string, scrollIntoView = false) => {
-    if (!scrollEl) return;
-    const rows = scrollEl.querySelectorAll<HTMLElement>("[data-tree-path]");
-    for (const row of rows) {
-      if (row.dataset.treePath === path) {
-        if (scrollIntoView) {
-          row.scrollIntoView({ block: "nearest" });
-        }
-        row.focus();
-        break;
-      }
+    const row = findTreeRowByPath(scrollEl, path);
+    if (!row) return;
+    if (scrollIntoView) {
+      row.scrollIntoView({ block: "nearest" });
     }
+    row.focus({ preventScroll: true });
+  };
+
+  const getFocusedTreePath = (): string | null => {
+    const active = document.activeElement;
+    if (
+      !scrollEl ||
+      !(active instanceof HTMLElement) ||
+      !scrollEl.contains(active)
+    ) {
+      return null;
+    }
+    return active.dataset.treePath ?? null;
   };
 
   onSettled(() => {
@@ -239,10 +253,16 @@ export function FileExplorerView(props: FileExplorerViewProps) {
   );
 
   const handleToggleFolder = (folderPath: string) => {
+    const anchor = captureTreeRowAnchor(scrollEl, folderPath);
+    const focusedPath = getFocusedTreePath();
     const wasExpanded = Boolean(props.workspace.expandedFolders()[folderPath]);
+    const prefix = `${folderPath}/`;
+    const hadFocusedDescendant = Boolean(
+      wasExpanded && focusedPath?.startsWith(prefix),
+    );
+
     props.workspace.toggleFolder(folderPath);
     if (wasExpanded) {
-      const prefix = `${folderPath}/`;
       setSelectedPaths((prev) => {
         let changed = false;
         const next = new Set<string>();
@@ -259,16 +279,32 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         setAnchorPath(folderPath);
       }
     }
+
+    flush();
+    restoreTreeRowAnchor(scrollEl, anchor);
+    if (hadFocusedDescendant) {
+      focusTreePath(folderPath, false);
+    }
   };
 
   const handleCollapseAll = () => {
     const base = baseFolder();
-    props.workspace.collapseAllFolders(base);
+    const focusedPath = getFocusedTreePath();
+    const anchor = captureCollapseAllAnchor(scrollEl, base, [
+      focusedPath,
+      anchorPath(),
+      activeDocPath(),
+    ]);
     const isNestedInBase = (p: string) => {
       const rel =
         base && p.startsWith(`${base}/`) ? p.slice(base.length + 1) : p;
       return rel.includes("/");
     };
+    const hadFocusedNested = Boolean(
+      focusedPath && isNestedInBase(focusedPath),
+    );
+
+    props.workspace.collapseAllFolders(base);
     setSelectedPaths((prev) => {
       let changed = false;
       const next = new Set<string>();
@@ -281,9 +317,15 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       }
       return changed ? next : prev;
     });
-    const anchor = anchorPath();
-    if (anchor && isNestedInBase(anchor)) {
+    const currentAnchor = anchorPath();
+    if (currentAnchor && isNestedInBase(currentAnchor)) {
       setAnchorPath(null);
+    }
+
+    flush();
+    restoreTreeRowAnchor(scrollEl, anchor);
+    if (hadFocusedNested && anchor) {
+      focusTreePath(anchor.path, false);
     }
   };
 
@@ -392,7 +434,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
       } else {
         selectSingleNode(nextNode);
       }
-      focusTreePath(nextNode.path);
+      focusTreePath(nextNode.path, true);
       return;
     }
 
@@ -404,7 +446,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         } else if (node.children.length > 0) {
           const firstChild = node.children[0];
           selectSingleNode(firstChild);
-          focusTreePath(firstChild.path);
+          focusTreePath(firstChild.path, true);
         }
       }
       return;
@@ -425,7 +467,7 @@ export function FileExplorerView(props: FileExplorerViewProps) {
         const parentNode = visibleNodes().find((n) => n.path === parent);
         if (parentNode) {
           selectSingleNode(parentNode);
-          focusTreePath(parentNode.path);
+          focusTreePath(parentNode.path, true);
         }
       }
       return;

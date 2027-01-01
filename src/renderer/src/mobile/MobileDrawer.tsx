@@ -1,5 +1,12 @@
 import type { GitFileStatus, VaultScope, WorkspaceEntry } from "@shared/ipc";
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  flush,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import {
   getGitStatusBadge,
   getGitStatusLabel,
@@ -13,6 +20,10 @@ import {
   ChevronRightIcon,
   CloseIcon,
 } from "../components/Icons";
+import {
+  captureTreeRowAnchor,
+  restoreTreeRowAnchor,
+} from "../components/treeScrollAnchor";
 import { getTransport, isAuthStatusError } from "../transport";
 import {
   buildNewFolderPath,
@@ -111,6 +122,7 @@ export function MobileDrawer(props: MobileDrawerProps) {
   const [deleteError, setDeleteError] = createSignal<string | null>(null);
   const [mutating, setMutating] = createSignal(false);
 
+  let scrollEl: HTMLDivElement | undefined;
   let createInputEl: HTMLInputElement | undefined;
   let renameInputEl: HTMLInputElement | undefined;
 
@@ -257,10 +269,23 @@ export function MobileDrawer(props: MobileDrawerProps) {
   });
 
   const toggleFolder = (folderPath: string) => {
+    const anchor = captureTreeRowAnchor(scrollEl, folderPath);
     const currentlyOpen = Boolean(expandedDirs()[folderPath]);
     setExpandedDirs((prev) => ({ ...prev, [folderPath]: !currentlyOpen }));
+    flush();
+    const settledScrollTop = restoreTreeRowAnchor(scrollEl, anchor);
     if (!currentlyOpen && !dirChildren()[folderPath]) {
-      void loadDirectory(folderPath);
+      void loadDirectory(folderPath).then(() => {
+        if (
+          !scrollEl ||
+          settledScrollTop === null ||
+          Math.abs(scrollEl.scrollTop - settledScrollTop) >= 1
+        ) {
+          return;
+        }
+        flush();
+        restoreTreeRowAnchor(scrollEl, anchor);
+      });
     }
   };
 
@@ -441,13 +466,18 @@ export function MobileDrawer(props: MobileDrawerProps) {
     entries.filter((entry) => !entry.name.startsWith("."));
 
   const renderTree = (entries: readonly WorkspaceEntry[], depth: number) => (
-    <For each={visibleEntries(entries)}>
-      {(entry) => {
-        if (entry.kind === "folder") {
-          const isExpanded = () => Boolean(expandedDirs()[entry.path]);
-          const isLoading = () => Boolean(loadingDirs()[entry.path]);
-          const children = () => dirChildren()[entry.path] ?? [];
-          const git = () => props.getGitStatus?.(entry.path);
+    <For
+      each={visibleEntries(entries)}
+      keyed={(entry) => `${entry.kind}:${entry.path}`}
+    >
+      {(entryAccessor) => {
+        const initialEntry = entryAccessor();
+        const entryPath = initialEntry.path;
+        if (initialEntry.kind === "folder") {
+          const isExpanded = () => Boolean(expandedDirs()[entryPath]);
+          const isLoading = () => Boolean(loadingDirs()[entryPath]);
+          const children = () => dirChildren()[entryPath] ?? [];
+          const git = () => props.getGitStatus?.(entryPath);
           const hasDirtyDot = () => {
             const st = git();
             return st === "added" || st === "modified" || st === "conflict";
@@ -468,10 +498,10 @@ export function MobileDrawer(props: MobileDrawerProps) {
                     "git-ignored": git() === "ignored",
                   }}
                   style={{ "padding-left": `${14 + depth * 16}px` }}
-                  data-tree-path={entry.path}
+                  data-tree-path={entryPath}
                   data-git-status={git()}
                   aria-expanded={isExpanded() ? "true" : "false"}
-                  onClick={() => toggleFolder(entry.path)}
+                  onClick={() => toggleFolder(entryPath)}
                 >
                   <span class="mobile-tree-chevron" aria-hidden="true">
                     <Show
@@ -484,7 +514,7 @@ export function MobileDrawer(props: MobileDrawerProps) {
                   <span class="mobile-tree-icon" aria-hidden="true">
                     {renderFolderTypeIcon(isExpanded())}
                   </span>
-                  <span class="mobile-tree-label">{entry.name}</span>
+                  <span class="mobile-tree-label">{entryAccessor().name}</span>
                   <Show when={hasDirtyDot()}>
                     <span
                       class="mobile-git-slot"
@@ -506,11 +536,11 @@ export function MobileDrawer(props: MobileDrawerProps) {
                   <button
                     type="button"
                     class="mobile-tree-more-btn"
-                    aria-label={`更多操作：${entry.name}`}
-                    data-tree-more={entry.path}
+                    aria-label={`更多操作：${entryAccessor().name}`}
+                    data-tree-more={entryPath}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setActionEntry(entry);
+                      setActionEntry(entryAccessor());
                     }}
                   >
                     <MoreHorizontalIcon />
@@ -549,8 +579,8 @@ export function MobileDrawer(props: MobileDrawerProps) {
           );
         }
 
-        const isActive = () => props.currentFilePath === entry.path;
-        const git = () => props.getGitStatus?.(entry.path);
+        const isActive = () => props.currentFilePath === entryPath;
+        const git = () => props.getGitStatus?.(entryPath);
         const badge = () => getGitStatusBadge(git());
         const gitLabel = () => getGitStatusLabel(git(), "file");
         return (
@@ -572,17 +602,17 @@ export function MobileDrawer(props: MobileDrawerProps) {
                 "git-ignored": git() === "ignored",
               }}
               style={{ "padding-left": `${30 + depth * 16}px` }}
-              data-tree-path={entry.path}
+              data-tree-path={entryPath}
               data-git-status={git()}
               onClick={() => {
-                props.onSelectFile(entry.path);
+                props.onSelectFile(entryPath);
                 props.onClose();
               }}
             >
               <span class="mobile-tree-icon" aria-hidden="true">
-                {renderFileTypeIcon(entry.name)}
+                {renderFileTypeIcon(entryAccessor().name)}
               </span>
-              <span class="mobile-tree-label">{entry.name}</span>
+              <span class="mobile-tree-label">{entryAccessor().name}</span>
               <Show when={badge()}>
                 {(letter) => (
                   <span
@@ -608,11 +638,11 @@ export function MobileDrawer(props: MobileDrawerProps) {
               <button
                 type="button"
                 class="mobile-tree-more-btn"
-                aria-label={`更多操作：${entry.name}`}
-                data-tree-more={entry.path}
+                aria-label={`更多操作：${entryAccessor().name}`}
+                data-tree-more={entryPath}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setActionEntry(entry);
+                  setActionEntry(entryAccessor());
                 }}
               >
                 <MoreHorizontalIcon />
@@ -698,7 +728,12 @@ export function MobileDrawer(props: MobileDrawerProps) {
             </div>
           </Show>
 
-          <div class="mobile-drawer-scroll">
+          <div
+            ref={(el) => {
+              scrollEl = el;
+            }}
+            class="mobile-drawer-scroll"
+          >
             <Show when={props.recentReads.length > 0}>
               <div class="mobile-drawer-section">
                 <div class="mobile-drawer-section-label">最近阅读</div>
