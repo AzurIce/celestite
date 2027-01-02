@@ -473,7 +473,7 @@ describe("Notist Live Preview list hierarchy, continuation lines, and block widg
     expect((trayDeco!.widget as { listDepth?: number }).listDepth).toBe(1);
   });
 
-  test("removes focus-within lock-in and default gray boxes from Notist & Mermaid block widgets", () => {
+  test("removes focus-within lock-in, anchors block toolbars to outer card top-right, and keeps math blocks clear of toolbar", () => {
     const cmDir = resolve(import.meta.dir);
     const notistSrc = readFileSync(resolve(cmDir, "notistPreview.ts"), "utf8");
     const mermaidSrc = readFileSync(
@@ -483,12 +483,28 @@ describe("Notist Live Preview list hierarchy, continuation lines, and block widg
 
     expect(notistSrc).not.toContain(":focus-within");
     expect(mermaidSrc).not.toContain(":focus-within");
-    expect(notistSrc).toContain("--widget-content-w");
+    expect(notistSrc).not.toContain("--widget-content-w");
     expect(notistSrc).toContain("cm-notist-block-action:focus-visible");
     expect(notistSrc).toContain(
       'padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))"',
     );
     expect(mermaidSrc).toContain('backgroundColor: "transparent"');
+
+    const blockWidgetMatch =
+      /"\.cm-notist-block-widget"\s*:\s*\{([\s\S]*?)\n\s*\},/.exec(notistSrc);
+    expect(blockWidgetMatch?.[1]).toContain('position: "relative"');
+    expect(blockWidgetMatch?.[1]).toContain('width: "100%"');
+    expect(blockWidgetMatch?.[1]).toContain('boxSizing: "border-box"');
+
+    const blockToolbarMatch =
+      /"\.cm-notist-block-toolbar"\s*:\s*\{([\s\S]*?)\n\s*\},/.exec(notistSrc);
+    expect(blockToolbarMatch?.[1]).toContain('position: "absolute"');
+    expect(blockToolbarMatch?.[1]).toContain('top: "8px"');
+    expect(blockToolbarMatch?.[1]).toContain('right: "8px"');
+
+    const mathBlockMatch =
+      /"\.cm-notist-block-math"\s*:\s*\{([\s\S]*?)\n\s*\},/.exec(notistSrc);
+    expect(mathBlockMatch?.[1]).toContain('padding: "8px 46px"');
   });
 });
 

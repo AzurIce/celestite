@@ -129,109 +129,52 @@ function addWidgetCleanup(rootEl: HTMLElement, fn: () => void): void {
   });
 }
 
-function measureWidgetContentWidth(bodyEl: HTMLElement): number | null {
-  const bodyRect = bodyEl.getBoundingClientRect();
-  if (bodyRect.width <= 0) return null;
+const BLOCK_MATH_TAG_RE = /(?:^|-)math(?:-block)?$/;
 
-  let firstEl: Element | null = null;
+function isSingleBlockMathElement(bodyEl: HTMLElement): boolean {
+  let contentChild: Element | null = null;
   for (let i = 0; i < bodyEl.children.length; i++) {
     const child = bodyEl.children[i]!;
     const tag = child.tagName.toUpperCase();
     if (tag === "STYLE" || tag === "SCRIPT") continue;
-    firstEl = child;
-    break;
+    if (contentChild !== null) return false;
+    contentChild = child;
   }
-  if (!firstEl) return null;
-
-  let rightEdge = firstEl.getBoundingClientRect().right - bodyRect.left;
-
-  // Custom elements (e.g. Pele / Lit components) may have a full-width block
-  // host whose inner Shadow DOM card has a narrower visual max-width.
-  if (firstEl instanceof HTMLElement && firstEl.shadowRoot) {
-    let shadowMaxRight = 0;
-    for (let i = 0; i < firstEl.shadowRoot.children.length; i++) {
-      const sc = firstEl.shadowRoot.children[i]!;
-      const tag = sc.tagName.toUpperCase();
-      if (tag === "STYLE" || tag === "SCRIPT") continue;
-      const scRect = sc.getBoundingClientRect();
-      if (scRect.width > 0 && scRect.height > 0) {
-        shadowMaxRight = Math.max(shadowMaxRight, scRect.right - bodyRect.left);
-      }
-    }
-    if (shadowMaxRight > 0 && shadowMaxRight < rightEdge - 2) {
-      rightEdge = shadowMaxRight;
-    }
-  }
-
-  if (rightEdge <= 0 || rightEdge >= bodyRect.width - 2) {
-    return null;
-  }
-  return Math.max(
-    48,
-    Math.min(Math.round(rightEdge), Math.round(bodyRect.width)),
+  if (!contentChild) return false;
+  const tag = contentChild.tagName.toLowerCase();
+  return (
+    BLOCK_MATH_TAG_RE.test(tag) ||
+    contentChild.classList.contains("math-block") ||
+    contentChild.classList.contains("katex-display") ||
+    contentChild.getAttribute("data-math-block") === "true"
   );
 }
 
 /**
  * Preserves rendered widget body height across collapsed <-> expanded swaps so
  * async Web Components (e.g. Pele / KaTeX / Mermaid) do not momentarily flash
- * to 0px and clamp `scrollTop`. When `widthAnchorEl` is provided, also syncs
- * `--widget-content-w` from the rendered child width so the hover-only `</>`
- * badge stays anchored to the widget's real right edge.
+ * to 0px and clamp `scrollTop`.
  */
 function attachWidgetHeightCache(
   rootEl: HTMLElement,
   bodyEl: HTMLElement,
   slotId: number,
   heightCache: Map<number, number>,
-  widthAnchorEl?: HTMLElement,
 ): void {
   const cached = heightCache.get(slotId);
   if (cached && cached > 0) {
     bodyEl.style.minHeight = `${cached}px`;
   }
 
-  const syncContentWidth = () => {
-    if (!widthAnchorEl) return;
-    const measured = measureWidgetContentWidth(bodyEl);
-    if (measured !== null) {
-      widthAnchorEl.style.setProperty("--widget-content-w", `${measured}px`);
-    } else {
-      widthAnchorEl.style.removeProperty("--widget-content-w");
-    }
-  };
-
   let settled = false;
   const releaseMinHeight = () => {
     if (settled) return;
     settled = true;
     bodyEl.style.minHeight = "";
-    syncContentWidth();
   };
 
   const settleTimer = window.setTimeout(releaseMinHeight, 260);
   let observer: ResizeObserver | null = null;
-  const observedTargets = new Set<Element>();
-
-  const observeChildTargets = () => {
-    if (!observer) return;
-    const first = bodyEl.firstElementChild;
-    if (first && !observedTargets.has(first)) {
-      observedTargets.add(first);
-      observer.observe(first);
-    }
-    if (first instanceof HTMLElement && first.shadowRoot) {
-      for (let i = 0; i < first.shadowRoot.children.length; i++) {
-        const sc = first.shadowRoot.children[i]!;
-        const tag = sc.tagName.toUpperCase();
-        if (tag === "STYLE" || tag === "SCRIPT") continue;
-        if (!observedTargets.has(sc)) {
-          observedTargets.add(sc);
-          observer.observe(sc);
-        }
-      }
-    }
-  };
 
   if (typeof ResizeObserver !== "undefined") {
     observer = new ResizeObserver((entries) => {
@@ -243,28 +186,16 @@ function attachWidgetHeightCache(
           }
         }
       }
-      observeChildTargets();
-      syncContentWidth();
       if (!settled && bodyEl.scrollHeight > 20) {
         window.requestAnimationFrame(releaseMinHeight);
       }
     });
-    observedTargets.add(bodyEl);
     observer.observe(bodyEl);
-    observeChildTargets();
-  }
-
-  if (widthAnchorEl && typeof window !== "undefined") {
-    window.requestAnimationFrame(() => {
-      observeChildTargets();
-      syncContentWidth();
-    });
   }
 
   addWidgetCleanup(rootEl, () => {
     window.clearTimeout(settleTimer);
     observer?.disconnect();
-    observedTargets.clear();
     const rect = bodyEl.getBoundingClientRect();
     if (rect.height > 20) {
       heightCache.set(slotId, Math.round(rect.height));
@@ -652,6 +583,9 @@ export class NotistHtmlWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-notist-block-body";
       body.innerHTML = this.html;
+      if (this.kind !== "math-block" && isSingleBlockMathElement(body)) {
+        el.classList.add("cm-notist-block-math");
+      }
       upgradeNotistAudioImages(body);
       let widgetDisposed = false;
       const pendingCodeTargets: Array<{
@@ -719,7 +653,7 @@ export class NotistHtmlWidget extends WidgetType {
       el.appendChild(body);
       wrap.appendChild(el);
 
-      attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache, el);
+      attachWidgetHeightCache(wrap, body, this.slotId, this.heightCache);
 
       body.addEventListener("click", (e) => {
         const target = findNotistHrefInEvent(e);
@@ -1945,9 +1879,13 @@ const notistLivePreviewTheme = EditorView.theme({
   ".cm-notist-block-wrap": {
     margin: "0",
     padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
+    width: "100%",
+    boxSizing: "border-box",
   },
   ".cm-notist-block-widget": {
     position: "relative",
+    width: "100%",
+    boxSizing: "border-box",
     margin: "0",
     borderRadius: "6px",
     border: "none",
@@ -1967,19 +1905,35 @@ const notistLivePreviewTheme = EditorView.theme({
   ".cm-notist-block-interactive": {
     cursor: "default",
   },
-  ".cm-notist-block-math > .cm-notist-block-body": {
-    display: "flex",
-    justifyContent: "center",
-    padding: "4px 0",
-  },
   ".cm-notist-block-body": {
+    width: "100%",
+    boxSizing: "border-box",
     padding: "0",
     overflowX: "auto",
   },
+  ".cm-notist-block-math": {
+    display: "flex",
+    alignItems: "center",
+    minHeight: "42px",
+    padding: "8px 46px",
+  },
+  ".cm-notist-block-math > .cm-notist-block-body": {
+    display: "flex",
+    alignItems: "center",
+    padding: "0",
+    overflowX: "auto",
+  },
+  ".cm-notist-block-math > .cm-notist-block-body > *": {
+    flex: "0 0 auto",
+    marginTop: "0",
+    marginBottom: "0",
+    marginLeft: "auto",
+    marginRight: "auto",
+  },
   ".cm-notist-block-toolbar": {
     position: "absolute",
-    top: "4px",
-    right: "calc(100% - min(var(--widget-content-w, 100%), 100%) + 4px)",
+    top: "8px",
+    right: "8px",
     zIndex: "5",
     display: "flex",
     alignItems: "center",
@@ -2065,8 +2019,8 @@ const notistLivePreviewTheme = EditorView.theme({
   },
   ".cm-notist-media-toolbar": {
     position: "absolute",
-    top: "6px",
-    right: "6px",
+    top: "8px",
+    right: "8px",
     zIndex: "5",
     display: "flex",
     alignItems: "center",
@@ -2085,13 +2039,13 @@ const notistLivePreviewTheme = EditorView.theme({
     flexShrink: "0",
   },
   ".cm-notist-block-audio": {
-    paddingRight: "36px",
+    paddingRight: "44px",
     boxSizing: "border-box",
     cursor: "default",
   },
   ".cm-notist-block-audio > .cm-notist-block-toolbar": {
     top: "50%",
-    right: "4px",
+    right: "8px",
     transform: "translateY(-50%)",
   },
   ".cm-notist-inline-media:hover .cm-notist-media-toolbar, .cm-notist-media-toolbar:has(.cm-notist-block-action:focus-visible)":

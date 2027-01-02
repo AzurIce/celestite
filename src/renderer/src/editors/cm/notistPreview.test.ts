@@ -23,6 +23,7 @@ import type {
 import {
   buildNotistDecorSet,
   createNotistLivePreviewExtension,
+  NotistHtmlWidget,
 } from "./notistPreview";
 
 interface RecordedCall {
@@ -719,5 +720,178 @@ describe("notistPreview indented leading @Attr alignment", () => {
         )?.attributes,
       ).toEqual({ style: "--list-depth: 1" });
     }
+  });
+});
+
+describe("notistPreview block widget toolbar anchoring & math classification", () => {
+  let restoreDom: (() => void) | null = null;
+
+  afterEach(() => {
+    restoreDom?.();
+    restoreDom = null;
+  });
+
+  test("marks math-block and single block math custom elements with cm-notist-block-math without shrinking toolbar width", () => {
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    const origWin = (globalThis as Record<string, unknown>).window;
+    const setProps: Array<{ name: string; value: string }> = [];
+
+    class MinimalEl {
+      readonly children: MinimalEl[] = [];
+      readonly attrs = new Map<string, string>();
+      private _cls = new Set<string>();
+      private _html = "";
+      readonly style = {
+        minHeight: "",
+        setProperty: (name: string, value: string) => {
+          setProps.push({ name, value });
+        },
+        removeProperty: () => {},
+      };
+      readonly classList = {
+        add: (...tokens: string[]) => {
+          for (const t of tokens) this._cls.add(t);
+        },
+        remove: (...tokens: string[]) => {
+          for (const t of tokens) this._cls.delete(t);
+        },
+        contains: (t: string) => this._cls.has(t),
+      };
+      parentNode: MinimalEl | null = null;
+      type = "";
+      title = "";
+      constructor(readonly tagName: string) {}
+      get className() {
+        return Array.from(this._cls).join(" ");
+      }
+      set className(v: string) {
+        this._cls = new Set(v.split(/\s+/).filter(Boolean));
+      }
+      get innerHTML() {
+        return this._html;
+      }
+      set innerHTML(v: string) {
+        this._html = v;
+        this.children.length = 0;
+        const m = /^<([a-z0-9-]+)([^>]*)>/i.exec(v.trim());
+        if (m) {
+          const child = new MinimalEl(m[1]!.toUpperCase());
+          const attrRe = /([a-z0-9_-]+)="([^"]*)"/gi;
+          let am: RegExpExecArray | null;
+          while ((am = attrRe.exec(m[2] ?? "")) !== null) {
+            child.setAttribute(am[1]!, am[2]!);
+          }
+          this.appendChild(child);
+        }
+      }
+      setAttribute(name: string, value: string) {
+        if (name === "class") this.className = value;
+        else this.attrs.set(name, value);
+      }
+      getAttribute(name: string) {
+        return this.attrs.get(name) ?? null;
+      }
+      appendChild<T extends MinimalEl>(c: T): T {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      }
+      addEventListener() {}
+      querySelector() {
+        return null;
+      }
+      querySelectorAll() {
+        return [];
+      }
+      getBoundingClientRect() {
+        return {
+          top: 0,
+          left: 0,
+          right: 320,
+          bottom: 48,
+          width: 320,
+          height: 48,
+        };
+      }
+    }
+
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => new MinimalEl(tag.toUpperCase()),
+    };
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      requestAnimationFrame: () => 1,
+    };
+    restoreDom = () => {
+      if (origDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDoc;
+      }
+      if (origWin === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWin;
+      }
+    };
+
+    const fakeView = {
+      posAtDOM: () => 0,
+      dispatch: () => {},
+      contentDOM: { focus: () => {} },
+      scrollDOM: {
+        getBoundingClientRect: () => ({
+          top: 0,
+          left: 0,
+          width: 800,
+          height: 600,
+        }),
+      },
+    } as unknown as EditorView;
+
+    // 1. Standard math-block
+    const mathWidget = new NotistHtmlWidget(
+      1,
+      "math-block",
+      '<div class="notist-math" data-math-block="true">C_v = C_p \\cap C_i</div>',
+      true,
+      new Map(),
+    );
+    const mathWrap = mathWidget.toDOM(fakeView) as unknown as MinimalEl;
+    const mathCard = mathWrap.children[0]!;
+    expect(mathCard.classList.contains("cm-notist-block-widget")).toBe(true);
+    expect(mathCard.classList.contains("cm-notist-block-math")).toBe(true);
+    mathWidget.destroy(mathWrap as unknown as HTMLElement);
+
+    // 2. Typst block math rendered via notist-block-expr custom element
+    const typstExprWidget = new NotistHtmlWidget(
+      2,
+      "notist-block-expr",
+      '<notist-typst-93fe1f7d-math notist-content="block" notist-text="C_v = C_p inter C_i"></notist-typst-93fe1f7d-math>',
+      true,
+      new Map(),
+    );
+    const typstWrap = typstExprWidget.toDOM(fakeView) as unknown as MinimalEl;
+    const typstCard = typstWrap.children[0]!;
+    expect(typstCard.classList.contains("cm-notist-block-math")).toBe(true);
+    typstExprWidget.destroy(typstWrap as unknown as HTMLElement);
+
+    // 3. General custom Web Component must NOT be treated as centered math
+    const customWidget = new NotistHtmlWidget(
+      3,
+      "notist-block-expr",
+      '<notist-pele-diagram notist-source="a -> b"></notist-pele-diagram>',
+      true,
+      new Map(),
+    );
+    const customWrap = customWidget.toDOM(fakeView) as unknown as MinimalEl;
+    const customCard = customWrap.children[0]!;
+    expect(customCard.classList.contains("cm-notist-block-widget")).toBe(true);
+    expect(customCard.classList.contains("cm-notist-block-math")).toBe(false);
+    customWidget.destroy(customWrap as unknown as HTMLElement);
+
+    // Never sets --widget-content-w to pull toolbar over inner content
+    expect(setProps.some((p) => p.name === "--widget-content-w")).toBe(false);
   });
 });

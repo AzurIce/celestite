@@ -902,8 +902,8 @@ const markdownLivePreviewTheme = EditorView.theme({
   },
   ".cm-md-media-toolbar": {
     position: "absolute",
-    top: "6px",
-    right: "6px",
+    top: "8px",
+    right: "8px",
     zIndex: "5",
     display: "flex",
     alignItems: "center",

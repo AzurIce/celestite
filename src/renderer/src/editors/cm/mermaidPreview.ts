@@ -460,9 +460,13 @@ const mermaidPreviewTheme = EditorView.theme({
   ".cm-md-mermaid-block-wrap": {
     margin: "0",
     padding: "4px 0 4px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
+    width: "100%",
+    boxSizing: "border-box",
   },
   ".cm-md-mermaid-block": {
     position: "relative",
+    width: "100%",
+    boxSizing: "border-box",
     margin: "0",
     padding: "8px 0",
     borderRadius: "6px",
@@ -479,8 +483,8 @@ const mermaidPreviewTheme = EditorView.theme({
   },
   ".cm-md-mermaid-toolbar": {
     position: "absolute",
-    top: "4px",
-    right: "4px",
+    top: "8px",
+    right: "8px",
     display: "flex",
     alignItems: "center",
     gap: "4px",

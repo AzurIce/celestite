@@ -1635,9 +1635,13 @@ const tablePreviewTheme = EditorView.theme({
   ".cm-md-table-block": {
     margin: "0",
     padding: "6px 0 6px calc(var(--list-depth, 0) * var(--list-step, 1.5em))",
+    width: "100%",
+    boxSizing: "border-box",
   },
   ".cm-md-table-card": {
     position: "relative",
+    width: "100%",
+    boxSizing: "border-box",
     margin: "0",
     borderRadius: "8px",
     border: "1px solid var(--border-subtle)",
